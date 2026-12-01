@@ -6,6 +6,8 @@ require "utils/popen"
 
 # Various helper functions for interacting with TTYs.
 module Tty
+  @height = T.let(nil, T.nilable(Integer))
+  @width = T.let(nil, T.nilable(Integer))
   @stream = T.let($stdout, T.nilable(T.any(IO, StringIO)))
 
   COLOR_CODES = T.let(
@@ -133,6 +135,18 @@ module Tty
       "\033[?25h"
     end
 
+    # Save auto-wrap mode and disable it so echoed input cannot wrap a progress row.
+    sig { returns(String) }
+    def disable_line_wrap
+      "\033[?7s\033[?7l"
+    end
+
+    # Enable wrapping as a fallback for terminals that ignore mode save/restore.
+    sig { returns(String) }
+    def restore_line_wrap
+      "\033[?7h\033[?7r"
+    end
+
     sig { returns(String) }
     def begin_synchronized_update
       "\033[?2026h"
@@ -146,7 +160,7 @@ module Tty
     sig { returns(T.nilable([Integer, Integer])) }
     def size
       clear_stale_size!
-      @size ||= T.let(($stdin.winsize if $stdin.tty?), T.nilable([Integer, Integer]))
+      @size ||= ($stdin.winsize if $stdin.tty?)
     rescue IOError, SystemCallError
       nil
     end
@@ -161,13 +175,13 @@ module Tty
 
     sig { returns(Integer) }
     def height
-      size&.first || (@height ||= T.let(tput("lines", default: 40), T.nilable(Integer))) || 40
+      size&.first || (@height ||= tput("lines", default: 40)) || 40
     end
 
     # Keep in sync with `columns` in Library/Homebrew/utils/tty.sh.
     sig { returns(Integer) }
     def width
-      size&.second || (@width ||= T.let(tput("cols", default: 80), T.nilable(Integer))) || 80
+      size&.second || (@width ||= tput("cols", default: 80)) || 80
     end
 
     # Returns `nil` without caching when `tput` cannot be run, e.g. when the
@@ -185,7 +199,10 @@ module Tty
 
     sig { params(string: String).returns(String) }
     def truncate(string)
-      (w = width).zero? ? string.to_s : (string.to_s[0, w - 4] || "")
+      w = width
+      return string.to_s if w.zero?
+
+      string.to_s[0, w - 4] || ""
     end
 
     sig { returns(String) }
@@ -246,7 +263,7 @@ module Tty
       return unless @size_stale
 
       @size_stale = false
-      @size = nil
+      @size = T.let(nil, T.nilable([Integer, Integer]))
       @height = nil
       @width = nil
     end
