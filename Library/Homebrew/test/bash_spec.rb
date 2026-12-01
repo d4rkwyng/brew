@@ -4,6 +4,8 @@
 require "open3"
 
 RSpec.describe "Bash" do
+  include Test::Helper::Dependencies
+
   matcher :have_valid_bash_syntax do
     T.bind(self, T.class_of(RSpec::Matchers::DSL::Matcher))
     match do |file|
@@ -101,6 +103,24 @@ RSpec.describe "Bash" do
         expect([stdout, stderr, status.success?]).to eq(["#{command}\n", "", true])
       end
 
+      it "exits with the status of the Ruby fallback without jq" do
+        stdout, stderr, status = Open3.capture3(
+          "/bin/bash", "-c", <<~BASH, "bash", command
+            source() {
+              builtin source "$@"
+              case "$1" in
+                */items.sh) homebrew-trusted-items() { return 1; } ;;
+              esac
+            }
+            HOMEBREW_BREW_FILE=/usr/bin/false
+            source "${HOMEBREW_LIBRARY}/Homebrew/brew.sh" "$1"
+          BASH
+        )
+
+        expect([stdout, stderr, status.exitstatus])
+          .to eq(["", "Warning: jq is unavailable; falling back to Ruby to apply tap trust.\n", 1])
+      end
+
       it "lists items without jq, Ruby or a blank line when no taps are installed" do
         cache = mktmpdir
         ENV["HOMEBREW_NO_INSTALL_FROM_API"] = nil
@@ -125,6 +145,37 @@ RSpec.describe "Bash" do
 
         expect(outputs).to eq([["item1\nitem2\n", ""], ["item1\nitem2\n", ""], ["", ""]])
       end
+
+      it "lists official tap items by name only" do
+        ensure_test_dependency!(which("jq"), "jq is not installed.")
+        repository = mktmpdir
+        config_home = mktmpdir
+        ENV["HOMEBREW_NO_INSTALL_FROM_API"] = "1"
+        ENV["HOMEBREW_REPOSITORY"] = repository.to_s
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = config_home.to_s
+        ENV["HOMEBREW_MACOS"] = "1" if OS.mac?
+        official_tap, item_dir = if command == "formulae"
+          ["homebrew-core", "Formula"]
+        else
+          ["homebrew-cask", "Casks/i"]
+        end
+        { "homebrew/#{official_tap}" => "item1", "user/homebrew-tap" => "item2" }.each do |tap, item|
+          path = repository/"Library/Taps/#{tap}/#{item_dir}/#{item}.rb"
+          path.dirname.mkpath
+          FileUtils.touch path
+        end
+        (config_home/"trust.json").write('{"trustedtaps":["user/tap"]}')
+
+        stdout, stderr, status = Open3.capture3(
+          "/bin/bash", "-c", <<~BASH, "bash", command
+            source "${HOMEBREW_LIBRARY}/Homebrew/cmd/$1.sh"
+            HOMEBREW_BREW_FILE=/bin/echo
+            "homebrew-$1"
+          BASH
+        )
+
+        expect([stdout, stderr, status.success?]).to eq(["item1\nitem2\nuser/tap/item2\n", "", true])
+      end
     end
   end
 
@@ -139,6 +190,26 @@ RSpec.describe "Bash" do
               /inherited/command.sh) echo 'Inherited command'; exit 1 ;;
               */utils/analytics.sh) setup-analytics() { :; } ;;
               */utils/ruby.sh) echo 'Ruby fallback'; exit 0 ;;
+              *) builtin source "$@" ;;
+            esac
+          }
+          source "${HOMEBREW_LIBRARY}/Homebrew/brew.sh" "$1"
+        BASH
+      )
+
+      expect([stdout, stderr, status.success?]).to eq(["Ruby fallback\n", "", true])
+    end
+
+    it "forces Ruby for the current command but not for the `brew` commands it runs" do
+      ENV["HOMEBREW_LIBRARY"] = HOMEBREW_LIBRARY_PATH.parent.to_s
+      ENV["HOMEBREW_FORCE_RUBY_COMMAND"] = "1"
+      stdout, stderr, status = Open3.capture3(
+        "/bin/bash", "-c", <<~BASH, "bash", "which-formula"
+          source() {
+            case "$1" in
+              */cmd/which-formula.sh) echo 'Bash command'; exit 1 ;;
+              */utils/analytics.sh) setup-analytics() { :; } ;;
+              */utils/ruby.sh) /usr/bin/printenv HOMEBREW_FORCE_RUBY_COMMAND || echo 'Ruby fallback'; exit 0 ;;
               *) builtin source "$@" ;;
             esac
           }
