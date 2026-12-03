@@ -687,6 +687,12 @@ RSpec.describe Homebrew::FormulaAuditor do
         expect(fa.problems.first[:message]).to match audit_message
       end
 
+      it "detects unacceptable npm packages in node_modules elsewhere in libexec" do
+        (fa.formula.libexec/"node_modules"/reject_package).mkpath
+        fa.audit_node_modules
+        expect(fa.problems.first[:message]).to match audit_message
+      end
+
       it "skips audit when no node_modules" do
         fa.formula.libexec.mkpath
         fa.audit_node_modules
@@ -1208,6 +1214,20 @@ RSpec.describe Homebrew::FormulaAuditor do
       expect(fa.problems).to include(
         a_hash_including(message: a_string_including("must have a working HTTP mirror")),
       )
+    end
+
+    it "passes only HTTP request options when checking a HEAD URL with a branch" do
+      head_url = "https://github.com/Homebrew/brew"
+      fa = formula_auditor "foo", <<~RUBY, online: true, only: ["urls"]
+        class Foo < Formula
+          head "#{head_url}", branch: "main", header: "Accept: text/html"
+        end
+      RUBY
+      allow(Homebrew::ResourceAuditor).to receive(:curl_deps).and_return([])
+      expect_any_instance_of(Homebrew::ResourceAuditor).to receive(:curl_check_http_content)
+        .with(head_url, "source URL", hash_including(specs: { header: "Accept: text/html" }))
+
+      fa.audit_specs
     end
 
     it "requires `branch:` to be specified for Git head URLs" do

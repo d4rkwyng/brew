@@ -497,10 +497,10 @@ module Cask
     # Whether the cask has a version that can be checked against a single self-updating app.
     sig { returns(T::Boolean) }
     def auto_updates_app?
-      auto_updates == true && version.present? && !version.latest? && artifacts.one?(Artifact::App)
+      !!(auto_updates == true && version.present? && !version.latest? && artifacts.one?(Artifact::App))
     end
 
-    # Upgrade callers can handle an exact bundle match without reinstalling the app.
+    # Upgrade callers can record a current or newer app without reinstalling it.
     sig {
       params(greedy: T::Boolean, greedy_latest: T.nilable(T::Boolean), greedy_auto_updates: T.nilable(T::Boolean),
              on_self_update: T.nilable(T.proc.params(cask: Cask, installed: Cask).void)).returns(T.nilable(String))
@@ -516,12 +516,14 @@ module Cask
       end
 
       installed = installed_version
-      return if installed.nil?
+      return if installed.nil? || installed == version
 
       if auto_updates_app?
-        return if !greedy && !greedy_auto_updates && !Homebrew::EnvConfig.upgrade_auto_updates_casks?
-        return installed if auto_updates_bundle_outdated?(installed, &on_self_update)
-      elsif installed != version && (!auto_updates || greedy || greedy_auto_updates)
+        upgrade = greedy || greedy_auto_updates || Homebrew::EnvConfig.upgrade_auto_updates_casks?
+        # A self-update is still recorded for a cask that must not be upgraded.
+        return if !upgrade && on_self_update.nil?
+        return installed if auto_updates_bundle_outdated?(installed, &on_self_update) && upgrade
+      elsif !auto_updates || greedy || greedy_auto_updates
         return installed
       end
 
@@ -682,6 +684,10 @@ module Cask
 
     AUTO_UPDATES_BAD_BUNDLE_VERSIONS = %w[0 0.0].freeze
     private_constant :AUTO_UPDATES_BAD_BUNDLE_VERSIONS
+
+    # Dot-separated numbers such as 4.1.4, the only version format that can be ordered reliably.
+    PLAIN_VERSION_REGEX = /\A\d+(?:\.\d+)*\z/
+    private_constant :PLAIN_VERSION_REGEX
 
     sig { returns(T::Hash[String, T.untyped]) }
     def to_hash_with_variations
@@ -888,11 +894,6 @@ module Cask
       nil
     end
 
-    sig { params(bundle: T.nilable(String), tap: String).returns(T::Boolean) }
-    def same_version_format?(bundle, tap)
-      bundle&.gsub(/\d+/, "#") == tap.gsub(/\d+/, "#")
-    end
-
     sig {
       params(installed_version: String, on_self_update: T.nilable(T.proc.params(cask: Cask, installed: Cask).void))
         .returns(T::Boolean)
@@ -923,33 +924,23 @@ module Cask
       tap_builds = tap_versions.drop(1)
       installed_bundle_version = raw_bundle_version
       # JetBrains apps prefix the numeric bundle build with a product code.
-      if tap_builds.present? && tap_builds.all?(/\A\d+(?:\.\d+)*\z/)
+      if tap_builds.present? && tap_builds.all?(PLAIN_VERSION_REGEX)
         installed_bundle_version = raw_bundle_version&.sub(/\A[A-Z]+-(\d+(?:\.\d+)*)\z/, '\1')
         exact_versions << [installed_short_version, installed_bundle_version].compact.join(",") if tap_builds.one?
       end
 
-      current_receipt = installed_version == version
+      refresh = on_self_update && !pinned? && Version.new(installed_version) < Version.new(version)
       if exact_versions.include?(version)
-        return false if !on_self_update || current_receipt || pinned?
-
-        yield self, installed_cask if Version.new(installed_version) < Version.new(version)
+        yield self, installed_cask if refresh
         return false
       end
 
       tap_short_version = tap_versions.first.to_s.presence || version.to_s
       short_comparison = compare_version_strings(installed_short_version, tap_short_version)
-      if tap_builds.present?
-        # A current receipt can contain download identifiers. Require a comparable
-        # release and, if it matches, a comparable build before inferring an upgrade.
-        return false if current_receipt && !same_version_format?(installed_short_version, tap_short_version)
-
-        if short_comparison&.zero?
-          return false if current_receipt && !same_version_format?(installed_bundle_version, version.after_comma)
-
-          comparisons = tap_builds.map { |build| compare_version_strings(installed_bundle_version, build) }
-          return false if comparisons.intersect?([0, 1])
-          return true if comparisons.all?(-1)
-        end
+      if tap_builds.present? && short_comparison&.zero?
+        comparisons = tap_builds.map { |build| compare_version_strings(installed_bundle_version, build) }
+        return false if comparisons.intersect?([0, 1])
+        return true if comparisons.all?(-1)
       end
 
       # An exact match with the recorded short version and build identifies the cask's version scheme.
@@ -958,6 +949,14 @@ module Cask
          [raw_bundle_version, installed_bundle_version].include?(recorded_build)
         return Version.new(installed_version) < Version.new(version)
       end
+
+      # An app that updated itself past the cask cannot be reinstalled at its own version, so
+      # its stale record moves to the cask's version, the newest one Homebrew can describe.
+      # Version order is only trusted between plain versions with the same number of parts:
+      # `0.8.2 EAP 1` sorts above `0.8.2` but is an older release.
+      versions = [installed_version, installed_short_version.to_s, version.to_s]
+      order_trusted = versions.all?(PLAIN_VERSION_REGEX) && versions.map { it.count(".") }.uniq.one?
+      yield self, installed_cask if refresh && order_trusted && short_comparison&.positive?
 
       # Some apps split a cask version like 2.61-2057 across the short
       # version and bundle version fields.
