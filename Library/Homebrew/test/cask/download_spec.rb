@@ -26,7 +26,7 @@ RSpec.describe Cask::Download, :cask do
       end
     end
 
-    context "when the URL basename would create a long symlink name" do
+    shared_context "when the URL basename would create a long symlink name" do
       let(:version) do
         "1.2.3,kch23dmbz6whmoogcbss45yi4c2kkq15gmemwys0hgwd3l7cahmx2ciagrlrgppatxaxarzazmdoerzmiisuf7mul4lgcays2dl3nl"
       end
@@ -34,17 +34,23 @@ RSpec.describe Cask::Download, :cask do
         query = Array.new(50) { |i| "param#{i}=value#{i}" }.join("&")
         "https://example.com/app.dmg?#{query}"
       end
+    end
+
+    context "when the URL basename would create a long symlink name" do
+      include_context "when the URL basename would create a long symlink name"
 
       it "returns the cask token" do
         expect(download_name).to eq "example-cask"
       end
+    end
 
-      context "when the cask is in a third-party tap" do
-        let(:full_token) { "third-party/tap/example-cask" }
+    context "when the URL basename would create a long symlink name and the cask is in a third-party tap" do
+      include_context "when the URL basename would create a long symlink name"
 
-        it "returns the cask token" do
-          expect(download_name).to eq "example-cask"
-        end
+      let(:full_token) { "third-party/tap/example-cask" }
+
+      it "returns the cask token" do
+        expect(download_name).to eq "example-cask"
       end
     end
   end
@@ -90,6 +96,47 @@ RSpec.describe Cask::Download, :cask do
 
       expect(download.stage_from_download_queue?(TEST_FIXTURE_DIR/"cask/caffeine.zip", pour: true)).to be(true)
       expect(cask.download).to be_nil
+    end
+  end
+
+  describe "#stage_from_download_queue", :needs_macos do
+    let(:download) { described_class.new(Cask::CaskLoader.from_path(cask_path("local-caffeine"))) }
+    let(:installer_zip) do
+      source = mktmpdir
+      source.chmod(0711)
+      (source/"__MACOSX").mkdir
+      (source/"Installer.pkg").write("package")
+      (source/"settings.xml").write("settings")
+      archive = mktmpdir/"installer.zip"
+      system "/usr/bin/tar", "--format", "zip", "--no-recursion", "-cf", archive.to_s, "-C", source.to_s,
+             ".", "__MACOSX", "Installer.pkg", "settings.xml", exception: true
+      archive
+    end
+
+    it "stages a ZIP without moving the extracted installer individually" do
+      allow(FileUtils).to receive(:mv).and_call_original
+      allow(FileUtils).to receive(:mv).with(an_object_having_attributes(basename: Pathname("Installer.pkg")),
+                                            anything, any_args).and_raise(Errno::EPERM)
+
+      download.stage_from_download_queue(installer_zip, pour: true)
+
+      staged = download.staged_path_from_download_queue
+      expect([(staged/"Installer.pkg").read, (staged/"settings.xml").read]).to eq(%w[package settings])
+    end
+
+    it "unpacks a lone nested archive from a queued ZIP" do
+      archive = mktmpdir/"nested.zip"
+      system "ditto", "-c", "-k", (TEST_FIXTURE_DIR/"cask/container.tar.gz").to_s, archive.to_s, exception: true
+
+      download.stage_from_download_queue(archive, pour: true)
+
+      expect(download.staged_path_from_download_queue.children(false)).to contain_exactly(Pathname("container"))
+    end
+
+    it "preserves the staging directory permissions when the ZIP specifies its root mode" do
+      download.stage_from_download_queue(installer_zip, pour: true)
+
+      expect(download.staged_path_from_download_queue.stat.mode & 0777).to eq(0777 & ~File.umask)
     end
   end
 
@@ -152,13 +199,15 @@ RSpec.describe Cask::Download, :cask do
       it "warns about skipping the check" do
         expect { verification }.to output(/skipping verification/).to_stderr
       end
+    end
 
-      context "with an official tap" do
-        let(:tap) { CoreCaskTap.instance }
+    context "when the expected checksum is :no_check with an official tap" do
+      let(:expected_sha256) { :no_check }
 
-        it "does not warn about skipping the check" do
-          expect { verification }.not_to output(/skipping verification/).to_stderr
-        end
+      let(:tap) { CoreCaskTap.instance }
+
+      it "does not warn about skipping the check" do
+        expect { verification }.not_to output(/skipping verification/).to_stderr
       end
     end
 

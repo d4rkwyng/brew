@@ -39,8 +39,11 @@ module Homebrew
     # @api private
     GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
 
+    # Few enough for GitHub to list every attestation of: it lists no more than
+    # a page of the newest and gives no cursor for the rest.
+    #
     # @api private
-    BULK_LIST_MAX_DIGESTS = 1024
+    BULK_LIST_MAX_DIGESTS = 32
 
     # @api private
     BULK_LIST_PAGE_SIZE = 100
@@ -161,40 +164,56 @@ module Homebrew
     end
 
     # Returns inline bundles as JSON lines keyed by digest; a digest held only
-    # as `bundle_url` attestations maps to an empty array.
+    # as `bundle_url` attestations maps to an empty array. GitHub lists an
+    # attestation of several of the digests for one of them alone, so a bundle
+    # is returned for each of the digests its statement names.
     #
     # @api private
     sig { params(organisation: String, digests: T::Array[String]).returns(T::Hash[String, T::Array[String]]) }
     def self.bulk_list_bundles(organisation, digests)
       url = "#{GitHub::API_URL}/orgs/#{organisation}/attestations/bulk-list?per_page=#{BULK_LIST_PAGE_SIZE}"
       bundles = {}
-      digests.each_slice(BULK_LIST_MAX_DIGESTS) do |slice|
+      slices = digests.each_slice(BULK_LIST_MAX_DIGESTS).to_a
+      while (slice = slices.shift)
         data = { subject_digests: slice.map { |digest| "sha256:#{digest}" } }
-        page_url = url
-        loop do
-          response = GitHub::API.open_rest(page_url, data:, request_method: :POST)
-          break unless response.is_a?(Hash)
+        response = begin
+          GitHub::API.open_rest(url, data:, request_method: :POST)
+        rescue GitHub::API::HTTPNotFoundError
+          # How GitHub answers if the organisation has an attestation of none of the digests.
+          nil
+        end
+        next unless response.is_a?(Hash)
 
-          listed = response["attestations_subject_digests"]
-          listed = {} unless listed.is_a?(Hash)
-          listed.each do |subject_digest, attestations|
-            next if !attestations.is_a?(Array) || attestations.empty?
+        matches = 0
+        listed = response["attestations_subject_digests"]
+        listed = {} unless listed.is_a?(Hash)
+        listed.each do |subject_digest, attestations|
+          next if !attestations.is_a?(Array) || attestations.empty?
 
-            lines = attestations.filter_map do |attestation|
-              bundle = attestation["bundle"] if attestation.is_a?(Hash)
-              JSON.generate(bundle) if bundle.is_a?(Hash)
+          listed_digest = subject_digest.to_s.delete_prefix("sha256:")
+          bundles[listed_digest] ||= []
+          attestations.each do |attestation|
+            bundle = attestation["bundle"] if attestation.is_a?(Hash)
+            next unless bundle.is_a?(Hash)
+
+            attested_digests = begin
+              JSON.parse(bundle.dig("dsseEnvelope", "payload").to_s.unpack1("m"))
+                  .fetch("subject")
+                  .map { |subject| subject.dig("digest", "sha256") }
+            rescue JSON::ParserError, KeyError, TypeError, NoMethodError
+              []
             end
-            (bundles[subject_digest.to_s.delete_prefix("sha256:")] ||= []).concat(lines)
+            line = JSON.generate(bundle)
+            [listed_digest, *(digests & attested_digests)].uniq.each do |digest|
+              lines = (bundles[digest] ||= [])
+              lines << line if lines.exclude?(line)
+              matches += 1 if slice.include?(digest)
+            end
           end
-
-          page_info = response["page_info"]
-          cursor = page_info["next"] if page_info.is_a?(Hash) && page_info["has_next"]
-          break if cursor.blank?
-
-          next_url = "#{url}&after=#{URI.encode_www_form_component(cursor)}"
-          break if next_url == page_url
-
-          page_url = next_url
+        end
+        # A listing near a full page may have been cut short, so each half is listed again.
+        if matches > BULK_LIST_PAGE_SIZE / 2 && slice.size > 1
+          slices.unshift(*slice.each_slice(slice.size.fdiv(2).ceil))
         end
       end
       bundles
@@ -203,6 +222,19 @@ module Homebrew
     # @api private
     sig { params(signing_repo: String).returns(String) }
     def self.signing_organisation(signing_repo) = signing_repo.split("/").fetch(0)
+
+    # Whether a Homebrew/core bottle of `formula_name` for, or poured on, the system
+    # of `tag` must have an attestation. Homebrew no longer builds bottles for Intel
+    # macOS or for macOS versions it does not support, so there a bottle that
+    # was published without an attestation cannot be replaced by one that has
+    # one. `portable-ruby` is the exception: its bottles are still built for them.
+    #
+    # @api private
+    sig { params(tag: Utils::Bottles::Tag, formula_name: String).returns(T::Boolean) }
+    def self.required?(tag, formula_name)
+      formula_name == "portable-ruby" || !tag.macos? ||
+        (tag.standardized_arch == :arm64 && !tag.to_macos_version.outdated_release?)
+    end
 
     # Verifies the given bottle against a cryptographic attestation of build provenance.
     #
@@ -238,16 +270,7 @@ module Homebrew
       attestations = if (lines = prefetched_bundle_lines(bottle, digest, signing_organisation(signing_repo)))
         count = Utils.pluralize("listed attestation", lines.count, include_count: true)
         odebug "Verifying #{bottle.filename} against #{count} from #{signing_repo}"
-        rejections = []
-        verified = lines.filter_map do |line|
-          verify_bundle(line, digest, signing_repo)
-        rescue InvalidAttestationError => e
-          rejections << e.message
-          nil
-        end
-        raise InvalidAttestationError, rejections.uniq.join("\n") if verified.empty?
-
-        verified
+        return verify_bottle_bundles(lines, digest, bottle.filename, signing_repo, subject).last
       else
         begin
           result = system_command!(gh_executable, args: cmd,
@@ -286,38 +309,122 @@ module Homebrew
       # `gh attestation verify` returns a JSON array of one or more results,
       # for all attestations that match the input's digest. We want to additionally
       # filter these down to just the attestation whose subject(s) contain the bottle's name.
-      # As of 2024-12-04 GitHub's Artifact Attestation feature can put multiple subjects
-      # in a single attestation, so we check every subject in each attestation
-      # and select the first attestation with a matching subject.
-      # In particular, this happens with v2.0.0 and later of the
-      # `actions/attest` action.
       subject = bottle.filename.to_s if subject.blank?
 
-      attestation = attestations.find do |a|
-        a.dig("verificationResult", "statement", "subject").any? do |candidate|
-          next false if candidate.dig("digest", "sha256") != digest
-
-          if bottle.tag.to_sym == :all && signing_repo != BACKFILL_REPO
-            # :all-tagged bottles are created by `brew bottle --merge`, and are not directly
-            # bound to their own filename (since they're created by deduplicating other filenames).
-            # To verify these, we parse each attestation subject and look for one with a matching
-            # formula (name, version), but not an exact tag match.
-            # This is sound insofar as the signature has already been verified. However,
-            # longer term, we should also directly attest to `:all`-tagged bottles.
-            filename = "#{bottle.filename.name}--#{bottle.filename.version}"
-            candidate["name"].match?(
-              /\A#{Regexp.escape(filename)}\.
-                [^.]+\.bottle(?:\.\d+)?\.tar\.gz\z/x,
-            )
-          else
-            candidate["name"] == subject
-          end
-        end
-      end
+      attestation = attestations.find { |a| attests_bottle?(a, digest, bottle.filename, signing_repo, subject) }
 
       raise InvalidAttestationError, "no attestation matches subject: #{subject}" if attestation.blank?
 
       attestation
+    end
+
+    # Whether a verified attestation has a subject with the bottle's SHA-256 that names the bottle.
+    #
+    # @api private
+    sig {
+      params(attestation: T::Hash[String, T.untyped], digest: String, filename: Bottle::Filename,
+             signing_repo: String, subject: String).returns(T::Boolean)
+    }
+    def self.attests_bottle?(attestation, digest, filename, signing_repo, subject)
+      # As of 2024-12-04 GitHub's Artifact Attestation feature can put multiple subjects
+      # in a single attestation, so we check every subject in each attestation.
+      # In particular, this happens with v2.0.0 and later of the
+      # `actions/attest` action.
+      attestation.dig("verificationResult", "statement", "subject").any? do |candidate|
+        next false if candidate.dig("digest", "sha256") != digest
+
+        if filename.tag == "all" && signing_repo != BACKFILL_REPO
+          # :all-tagged bottles are created by `brew bottle --merge`, and are not directly
+          # bound to their own filename (since they're created by deduplicating other filenames).
+          # To verify these, we parse each attestation subject and look for one with a matching
+          # formula (name, version), but not an exact tag match.
+          # This is sound insofar as the signature has already been verified. However,
+          # longer term, we should also directly attest to `:all`-tagged bottles.
+          candidate["name"].match?(
+            /\A#{Regexp.escape("#{filename.name}--#{filename.version}")}\.
+              [^.]+\.bottle(?:\.\d+)?\.tar\.gz\z/x,
+          )
+        else
+          candidate["name"] == subject
+        end
+      end
+    end
+
+    # Verifies bundles in hand for a bottle as an install does, so that nothing is
+    # published that a client would reject: under the trust policy of `signing_repo`
+    # and with a subject that names the bottle.
+    #
+    # @return [Array] the first bundle that attests the bottle and its verification result
+    # @raise [InvalidAttestationError] if none does
+    #
+    # @api private
+    sig {
+      params(bundles: T::Array[String], digest: String, filename: Bottle::Filename, signing_repo: String,
+             subject: T.nilable(String)).returns([String, T::Hash[String, T.untyped]])
+    }
+    def self.verify_bottle_bundles(bundles, digest, filename, signing_repo, subject = nil)
+      subject = filename.to_s if subject.blank?
+      rejections = []
+      bundles.each do |bundle|
+        attestation = verify_bundle(bundle, digest, signing_repo)
+        return [bundle, attestation] if attests_bottle?(attestation, digest, filename, signing_repo, subject)
+
+        rejections << "no attestation matches subject: #{subject}"
+      rescue InvalidAttestationError => e
+        rejections << e.message
+      end
+      raise InvalidAttestationError, rejections.uniq.join("\n").presence || "no attestation bundle"
+    end
+
+    # The subject of a bottle's backfilled attestation.
+    #
+    # @api private
+    sig { params(bottle: Bottle).returns(String) }
+    def self.backfill_subject(bottle)
+      # Our backfilled attestation is a little unique: the subject is not just the bottle
+      # filename, but also has the bottle's hosted URL hash prepended to it.
+      # This was originally unintentional, but has a virtuous side effect of further
+      # limiting domain separation on the backfilled signatures (by committing them to
+      # their original bottle URLs).
+      url_sha256 = if EnvConfig.bottle_domain_custom?
+        # If our bottle is coming from a mirror, we need to recompute the expected
+        # non-mirror URL to make the hash match.
+        checksum = bottle.resource.checksum
+        odie "#{bottle.resource.name} checksum is nil" if checksum.nil?
+        path, = Utils::Bottles.path_resolved_basename HOMEBREW_BOTTLE_DEFAULT_DOMAIN, bottle.name,
+                                                      checksum, bottle.filename
+        url = "#{HOMEBREW_BOTTLE_DEFAULT_DOMAIN}/#{path}"
+
+        Digest::SHA256.hexdigest(url)
+      else
+        Digest::SHA256.hexdigest(bottle.url)
+      end
+      "#{url_sha256}--#{bottle.filename}"
+    end
+
+    # Verifies bundles in hand for a homebrew-core bottle under homebrew-core's
+    # trust policy or, failing that, the backfill's. `check_core_attestation` only
+    # tries the backfill for a bottle homebrew-core has not attested, which bundles
+    # in hand cannot show, so a bundle that either policy accepts verifies here.
+    #
+    # @return [String] the first bundle that attests the bottle
+    # @raise [InvalidAttestationError] if none does
+    #
+    # @api private
+    sig { params(bundles: T::Array[String], bottle: Bottle).returns(String) }
+    def self.verify_core_bottle_bundles(bundles, bottle)
+      digest = bottle.resource.checksum&.hexdigest
+      raise InvalidAttestationError, "#{bottle.filename} has no formula checksum" if digest.nil?
+
+      begin
+        verify_bottle_bundles(bundles, digest, bottle.filename, HOMEBREW_CORE_REPO).first
+      rescue InvalidAttestationError => e
+        begin
+          verify_bottle_bundles(bundles, digest, bottle.filename, BACKFILL_REPO, backfill_subject(bottle)).first
+        rescue InvalidAttestationError => backfill_error
+          raise InvalidAttestationError, [e.message, backfill_error.message].uniq.join("\n")
+        end
+      end
     end
 
     # The listed bundles to verify the bottle against, or `nil` to look the
@@ -447,26 +554,6 @@ module Homebrew
       rescue MissingAttestationError
         odebug "falling back on backfilled attestation for #{bottle.filename}"
 
-        # Our backfilled attestation is a little unique: the subject is not just the bottle
-        # filename, but also has the bottle's hosted URL hash prepended to it.
-        # This was originally unintentional, but has a virtuous side effect of further
-        # limiting domain separation on the backfilled signatures (by committing them to
-        # their original bottle URLs).
-        url_sha256 = if EnvConfig.bottle_domain_custom?
-          # If our bottle is coming from a mirror, we need to recompute the expected
-          # non-mirror URL to make the hash match.
-          checksum = bottle.resource.checksum
-          odie "#{bottle.resource.name} checksum is nil" if checksum.nil?
-          path, = Utils::Bottles.path_resolved_basename HOMEBREW_BOTTLE_DEFAULT_DOMAIN, bottle.name,
-                                                        checksum, bottle.filename
-          url = "#{HOMEBREW_BOTTLE_DEFAULT_DOMAIN}/#{path}"
-
-          Digest::SHA256.hexdigest(url)
-        else
-          Digest::SHA256.hexdigest(bottle.url)
-        end
-        subject = "#{url_sha256}--#{bottle.filename}"
-
         # `gh` is not given a signing workflow for backfill signatures because
         # some backfilled bottle signatures were signed from the 'backfill'
         # branch, and others from 'main' of trailofbits/homebrew-brew-verify
@@ -475,7 +562,7 @@ module Homebrew
         # because if somehow someone could generate false backfill attestations
         # from a different workflow we will still catch it because the
         # attestation would have been generated after our cutoff date.
-        backfill_attestation = check_attestation bottle, BACKFILL_REPO, subject
+        backfill_attestation = check_attestation bottle, BACKFILL_REPO, backfill_subject(bottle)
         timestamp = backfill_attestation.dig("verificationResult", "verifiedTimestamps",
                                              0, "timestamp")
 

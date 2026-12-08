@@ -761,7 +761,7 @@ module Homebrew
       return if !path.exist? && !path.symlink?
       return unless @cleaned_up_paths.add?(path)
 
-      @disk_cleanup_size += path.disk_usage
+      disk_usage = path.disk_usage
 
       if dry_run?
         @output.puts "Would remove: #{path} (#{path.abv})"
@@ -769,6 +769,8 @@ module Homebrew
         @output.puts "Removing: #{path}... (#{path.abv})"
         yield
       end
+
+      @disk_cleanup_size += disk_usage
     end
 
     sig { params(lockfiles: Pathname).void }
@@ -951,9 +953,12 @@ module Homebrew
       prefix_subdirectories.each do |dir|
         next unless dir.directory?
 
-        dir.find do |path|
+        Utils::Path.find_with_lstat(dir) do |path_string, stat|
+          next if !stat.symlink? && !stat.directory?
+
+          path = Pathname(path_string)
           path.extend(ObserverPathnameExtension)
-          if path.symlink?
+          if stat.symlink?
             unless resolved_path_exists?(path)
               if path.to_s.match?(Keg::INFOFILE_RX) && !dry_run?
                 Utils::Path.uninstall_info(path, verbose: ObserverPathnameExtension.verbose?)
@@ -966,9 +971,9 @@ module Homebrew
                 path.unlink
               end
             end
-          elsif path.directory? && prefix_subdirectories.exclude?(path)
+          elsif prefix_subdirectories.exclude?(path)
             dirs << path
-            children_count[path] = path.children.length if dry_run?
+            children_count[path] = Dir.children(path_string).length if dry_run?
           end
         end
       end

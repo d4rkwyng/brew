@@ -157,8 +157,8 @@ RSpec.describe Homebrew::Bundle::Brew do
     def formula_double_depending_on(name, dependency, installed_on_request: true)
       keg = instance_double(Pathname, realpath: Pathname("/usr/local/Cellar/#{name}/1.0"))
       allow(Tab).to receive(:for_keg).with(keg).and_return(
-        instance_double(Tab, installed_on_request:, poured_from_bottle: false,
-                            runtime_dependencies: nil, used_options: []),
+        instance_double(Tab, installed_on_request:, installed_on_request_present?: true,
+                            poured_from_bottle: false, runtime_dependencies: nil, used_options: []),
       )
       instance_double(Formula,
                       name:,
@@ -244,12 +244,27 @@ RSpec.describe Homebrew::Bundle::Brew do
         expect(bar.linked_keg).to receive(:realpath).and_return(instance_double(Pathname, basename: "1.0"))
         expect(Tab).to receive(:for_keg).with(bar.linked_keg).and_return(
           instance_double(Tab,
-                          installed_on_request: false,
-                          poured_from_bottle:   true,
-                          runtime_dependencies: full_names.map { |full_name| { "full_name" => full_name } },
-                          used_options:         []),
+                          installed_on_request:          false,
+                          installed_on_request_present?: true,
+                          poured_from_bottle:            true,
+                          runtime_dependencies:          full_names.map { |full_name| { "full_name" => full_name } },
+                          used_options:                  []),
         )
         expect(dumper.formulae_by_full_name("bar")[:dependencies]).to eq(["qux/quuz/foo", "baz"])
+      end
+
+      it "treats a keg without an install receipt as installed on request" do
+        expect(Formula).to receive(:[]).with("bar").and_return(bar)
+        expect(bar.linked_keg).to receive(:realpath).and_return(instance_double(Pathname, basename: "1.0"))
+        expect(Tab).to receive(:for_keg).with(bar.linked_keg).and_return(
+          instance_double(Tab,
+                          installed_on_request:          false,
+                          installed_on_request_present?: false,
+                          poured_from_bottle:            true,
+                          runtime_dependencies:          [],
+                          used_options:                  []),
+        )
+        expect(dumper.formulae_by_full_name("bar")[:installed_on_request?]).to be(true)
       end
 
       it "returns an array for all formulae" do
@@ -257,10 +272,11 @@ RSpec.describe Homebrew::Bundle::Brew do
         expect(bar.linked_keg).to receive(:realpath).and_return(instance_double(Pathname, basename: "1.0"))
         expect(Tab).to receive(:for_keg).with(bar.linked_keg).and_return(
           instance_double(Tab,
-                          installed_on_request: false,
-                          poured_from_bottle:   true,
-                          runtime_dependencies: [],
-                          used_options:         []),
+                          installed_on_request:          false,
+                          installed_on_request_present?: true,
+                          poured_from_bottle:            true,
+                          runtime_dependencies:          [],
+                          used_options:                  []),
         )
         expect(dumper.formulae_by_full_name).to eql({
           "bar"                 => bar_hash,
@@ -286,10 +302,11 @@ RSpec.describe Homebrew::Bundle::Brew do
         expect(bar.linked_keg).to receive(:realpath).and_return(instance_double(Pathname, basename: "1.0"))
         expect(Tab).to receive(:for_keg).with(bar.linked_keg).and_return(
           instance_double(Tab,
-                          installed_on_request: true,
-                          poured_from_bottle:   true,
-                          runtime_dependencies: [],
-                          used_options:         []),
+                          installed_on_request:          true,
+                          installed_on_request_present?: true,
+                          poured_from_bottle:            true,
+                          runtime_dependencies:          [],
+                          used_options:                  []),
         )
         expected = <<~RUBY
           # barfoo
@@ -331,7 +348,7 @@ RSpec.describe Homebrew::Bundle::Brew do
     end
   end
 
-  describe "installing" do
+  shared_context "with an installable formula" do
     let(:formula_name) { "mysql" }
     let(:options) { { args: ["with-option"] } }
     let(:installer) { described_class.new(formula_name, options) }
@@ -349,279 +366,240 @@ RSpec.describe Homebrew::Bundle::Brew do
         url "mysql-1.0"
       }
     end
+  end
+
+  def stub_installed_service(formula_name)
+    allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
+    allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
+    allow(Homebrew::Bundle).to receive(:brew).with("link", formula_name, verbose: false).and_return(true)
+  end
+
+  shared_context "when a formula is requested from another tap" do
+    let(:tapped_name) { "thirdparty/tap/mysql" }
+    let(:receipt) { HOMEBREW_CELLAR/"mysql/1.0"/AbstractTab::FILENAME }
+    let(:installed_tab) { Tab.empty }
+
+    before do
+      receipt.dirname.mkpath
+      installed_tab.tap = CoreTap.instance
+      installed_tab.tabfile = receipt
+      installed_tab.write
+      allow(described_class).to receive_messages(outdated_formulae: [], pinned_formulae: [],
+                                                 formula_oldnames: {}, formula_aliases: {})
+      allow_any_instance_of(described_class).to receive_messages(resolve_conflicts!: true, linked?: true,
+                                                                 keg_only?: false)
+      allow(Tap.fetch("thirdparty/tap")).to receive(:ensure_installed!)
+      allow(Homebrew::Bundle).to receive(:brew).and_return(true)
+    end
+  end
+
+  describe "installing" do
+    include_context "with an installable formula"
 
     context "when the formula is installed" do
       before do
         allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
       end
 
-      context "with a true start_service option" do
-        before do
-          allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
-          allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
-          allow(Homebrew::Bundle).to receive(:brew).with("link", formula_name, verbose: false).and_return(true)
-        end
+      it "overwrite links formula when the link option is :overwrite" do
+        allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
 
-        context "when service is already running" do
-          before do
-            allow(Homebrew::Bundle::Brew::Services).to receive(:started?).with(formula_name).and_return(true)
-          end
-
-          it "does not restart a running service after installation" do
-            expect(Homebrew::Bundle::Brew::Services).not_to receive(:start)
-            described_class.preinstall!(formula_name, start_service: true)
-            described_class.install!(formula_name, start_service: true)
-          end
-
-          it "does not restart a running service when installation is skipped" do
-            expect(Homebrew::Bundle::Brew::Services).not_to receive(:start)
-            described_class.install!(formula_name, preinstall: false, start_service: true)
-          end
-        end
-
-        context "when service is not running" do
-          before do
-            allow(Homebrew::Bundle::Brew::Services).to receive(:started?).with(formula_name).and_return(false)
-          end
-
-          it "starts the service after installation" do
-            expect(Homebrew::Bundle::Brew::Services).to \
-              receive(:start).with(formula_name, file: nil, verbose: false).and_return(true)
-            described_class.preinstall!(formula_name, start_service: true)
-            described_class.install!(formula_name, start_service: true)
-          end
-
-          it "starts the service when installation is skipped" do
-            expect(Homebrew::Bundle::Brew::Services).to \
-              receive(:start).with(formula_name, file: nil, verbose: false).and_return(true)
-            described_class.install!(formula_name, preinstall: false, start_service: true)
-          end
-        end
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(false)
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "link", "--overwrite", "mysql",
+                                                          verbose: false).and_return(true)
+        described_class.preinstall!(formula_name, link: :overwrite)
+        described_class.install!(formula_name, link: :overwrite)
       end
 
-      context "with an always restart_service option" do
-        before do
-          allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
-          allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
-          allow(Homebrew::Bundle).to receive(:brew).with("link", formula_name, verbose: false).and_return(true)
-        end
+      it "unlinks formula when the link option is false" do
+        allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
 
-        context "with a successful installation" do
-          it "restart service" do
-            expect(Homebrew::Bundle::Brew::Services).to \
-              receive(:restart).with(formula_name, file: nil, verbose: false).and_return(true)
-            described_class.preinstall!(formula_name, restart_service: :always)
-            described_class.install!(formula_name, restart_service: :always)
-          end
-        end
-
-        context "with a skipped installation" do
-          it "restart service" do
-            expect(Homebrew::Bundle::Brew::Services).to \
-              receive(:restart).with(formula_name, file: nil, verbose: false).and_return(true)
-            described_class.install!(formula_name, preinstall: false, restart_service: :always)
-          end
-        end
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql",
+                                                          verbose: false).and_return(true)
+        described_class.preinstall!(formula_name, link: false)
+        described_class.install!(formula_name, link: false)
       end
 
-      context "when the link option is true" do
-        before do
-          allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
-        end
+      it "links formula when the link option is nil and formula is unlinked and not keg-only" do
+        allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(false)
+        allow_any_instance_of(described_class).to receive(:keg_only?).and_return(false)
 
-        it "links formula" do
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(false)
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "link", "mysql",
-                                                            verbose: false).and_return(true)
-          described_class.preinstall!(formula_name, link: true)
-          described_class.install!(formula_name, link: true)
-        end
-
-        it "force-links keg-only formula" do
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(false)
-          allow_any_instance_of(described_class).to receive(:keg_only?).and_return(true)
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "link", "--force", "mysql",
-                                                            verbose: false).and_return(true)
-          described_class.preinstall!(formula_name, link: true)
-          described_class.install!(formula_name, link: true)
-        end
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "link", "mysql",
+                                                          verbose: false).and_return(true)
+        described_class.preinstall!(formula_name, link: nil)
+        described_class.install!(formula_name, link: nil)
       end
 
-      context "when the link option is :overwrite" do
-        before do
-          allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
-        end
+      it "unlinks formula when the link option is nil and formula is linked and keg-only" do
+        allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
+        allow_any_instance_of(described_class).to receive(:keg_only?).and_return(true)
 
-        it "overwrite links formula" do
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(false)
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "link", "--overwrite", "mysql",
-                                                            verbose: false).and_return(true)
-          described_class.preinstall!(formula_name, link: :overwrite)
-          described_class.install!(formula_name, link: :overwrite)
-        end
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql",
+                                                          verbose: false).and_return(true)
+        described_class.preinstall!(formula_name, link: nil)
+
+        described_class.install!(formula_name, link: nil)
+      end
+    end
+
+    context "when the formula is installed with a true start_service option when service is already running" do
+      before do
+        allow(Homebrew::Bundle::Brew::Services).to receive(:started?).with(formula_name).and_return(true)
+        stub_installed_service(formula_name)
       end
 
-      context "when the link option is false" do
-        before do
-          allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
-        end
-
-        it "unlinks formula" do
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql",
-                                                            verbose: false).and_return(true)
-          described_class.preinstall!(formula_name, link: false)
-          described_class.install!(formula_name, link: false)
-        end
+      it "does not restart a running service after installation" do
+        expect(Homebrew::Bundle::Brew::Services).not_to receive(:start)
+        described_class.preinstall!(formula_name, start_service: true)
+        described_class.install!(formula_name, start_service: true)
       end
 
-      context "when the link option is nil and formula is unlinked and not keg-only" do
-        before do
-          allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(false)
-          allow_any_instance_of(described_class).to receive(:keg_only?).and_return(false)
-        end
+      it "does not restart a running service when installation is skipped" do
+        expect(Homebrew::Bundle::Brew::Services).not_to receive(:start)
+        described_class.install!(formula_name, preinstall: false, start_service: true)
+      end
+    end
 
-        it "links formula" do
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "link", "mysql",
-                                                            verbose: false).and_return(true)
-          described_class.preinstall!(formula_name, link: nil)
-          described_class.install!(formula_name, link: nil)
-        end
+    context "when the formula is installed with a true start_service option when service is not running" do
+      before do
+        allow(Homebrew::Bundle::Brew::Services).to receive(:started?).with(formula_name).and_return(false)
+        stub_installed_service(formula_name)
       end
 
-      context "when the link option is nil and formula is linked and keg-only" do
-        before do
-          allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
-          allow_any_instance_of(described_class).to receive(:keg_only?).and_return(true)
-        end
-
-        it "unlinks formula" do
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql",
-                                                            verbose: false).and_return(true)
-          described_class.preinstall!(formula_name, link: nil)
-
-          described_class.install!(formula_name, link: nil)
-        end
+      it "starts the service after installation" do
+        expect(Homebrew::Bundle::Brew::Services).to \
+          receive(:start).with(formula_name, file: nil, verbose: false).and_return(true)
+        described_class.preinstall!(formula_name, start_service: true)
+        described_class.install!(formula_name, start_service: true)
       end
 
-      context "when the conflicts_with option is provided" do
-        before do
-          stub_formula_loader formula(formula_name) {
-            T.bind(self, T.class_of(Formula))
-            url "mysql-1.0"
-            conflicts_with "mysql55"
-          }
-          allow(described_class).to receive(:formula_installed?).and_return(true)
-          allow_any_instance_of(described_class).to receive(:install_formula!).and_return(true)
-          allow_any_instance_of(described_class).to receive(:upgrade_formula!).and_return(true)
-        end
+      it "starts the service when installation is skipped" do
+        expect(Homebrew::Bundle::Brew::Services).to \
+          receive(:start).with(formula_name, file: nil, verbose: false).and_return(true)
+        described_class.install!(formula_name, preinstall: false, start_service: true)
+      end
+    end
 
-        it "unlinks conflicts and stops their services" do
-          verbose = false
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql55",
-                                                            verbose:).and_return(true)
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql56",
-                                                            verbose:).and_return(true)
-          expect(Homebrew::Bundle::Brew::Services).to receive(:stop).with("mysql55", verbose:).and_return(true)
-          expect(Homebrew::Bundle::Brew::Services).to receive(:stop).with("mysql56", verbose:).and_return(true)
-          expect(Homebrew::Bundle::Brew::Services).to receive(:restart).with(formula_name, file:    nil,
-                                                                                           verbose:).and_return(true)
-          described_class.preinstall!(formula_name, restart_service: :always, conflicts_with: ["mysql56"])
-          described_class.install!(formula_name, restart_service: :always, conflicts_with: ["mysql56"])
-        end
-
-        it "prints a message" do
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
-          allow_any_instance_of(described_class).to receive(:puts)
-          verbose = true
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql55",
-                                                            verbose:).and_return(true)
-          expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql56",
-                                                            verbose:).and_return(true)
-          expect(Homebrew::Bundle::Brew::Services).to receive(:stop).with("mysql55", verbose:).and_return(true)
-          expect(Homebrew::Bundle::Brew::Services).to receive(:stop).with("mysql56", verbose:).and_return(true)
-          expect(Homebrew::Bundle::Brew::Services).to receive(:restart).with(formula_name, file:    nil,
-                                                                                           verbose:).and_return(true)
-          described_class.preinstall!(formula_name, restart_service: :always, conflicts_with: ["mysql56"],
-          verbose: true)
-          described_class.install!(formula_name, restart_service: :always, conflicts_with: ["mysql56"],
-          verbose: true)
-        end
+    context "when the formula is installed with an always restart_service option" do
+      before do
+        allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
+        allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
+        allow(Homebrew::Bundle).to receive(:brew).with("link", formula_name, verbose: false).and_return(true)
       end
 
-      context "when the postinstall option is provided" do
-        before do
-          allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
-          allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
-          allow(Homebrew::Bundle).to receive(:brew).with("link", formula_name, verbose: false).and_return(true)
-        end
-
-        context "when formula has changed" do
-          before do
-            allow_any_instance_of(described_class).to receive(:changed?).and_return(true)
-          end
-
-          it "runs the postinstall command" do
-            expect(Kernel).to receive(:system).with("custom command").and_return(true)
-            described_class.preinstall!(formula_name, postinstall: "custom command")
-            described_class.install!(formula_name, postinstall: "custom command")
-          end
-
-          it "reports a failure" do
-            expect(Kernel).to receive(:system).with("custom command").and_return(false)
-            described_class.preinstall!(formula_name, postinstall: "custom command")
-            expect(described_class.install!(formula_name, postinstall: "custom command")).to be(false)
-          end
-        end
-
-        context "when formula has not changed" do
-          before do
-            allow_any_instance_of(described_class).to receive(:changed?).and_return(false)
-          end
-
-          it "does not run the postinstall command" do
-            expect(Kernel).not_to receive(:system)
-            described_class.preinstall!(formula_name, postinstall: "custom command")
-            described_class.install!(formula_name, postinstall: "custom command")
-          end
-        end
+      it "restart service with a successful installation" do
+        expect(Homebrew::Bundle::Brew::Services).to \
+          receive(:restart).with(formula_name, file: nil, verbose: false).and_return(true)
+        described_class.preinstall!(formula_name, restart_service: :always)
+        described_class.install!(formula_name, restart_service: :always)
       end
 
-      context "when the version_file option is provided" do
-        before do
-          Homebrew::Bundle.reset!
+      it "restart service with a skipped installation" do
+        expect(Homebrew::Bundle::Brew::Services).to \
+          receive(:restart).with(formula_name, file: nil, verbose: false).and_return(true)
+        described_class.install!(formula_name, preinstall: false, restart_service: :always)
+      end
+    end
 
-          allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
-          allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
-        end
+    context "when the formula is installed and the link option is true" do
+      before do
+        allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
+        allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
+      end
 
-        let(:version_file) { "version.txt" }
-        let(:version) { "1.0" }
+      it "links formula" do
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(false)
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "link", "mysql",
+                                                          verbose: false).and_return(true)
+        described_class.preinstall!(formula_name, link: true)
+        described_class.install!(formula_name, link: true)
+      end
 
-        context "when formula versions are changed and specified by the environment" do
-          before do
-            allow_any_instance_of(described_class).to receive(:changed?).and_return(false)
-            ENV["HOMEBREW_BUNDLE_EXEC_FORMULA_VERSION_#{formula_name.upcase}"] = version
-          end
+      it "force-links keg-only formula" do
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(false)
+        allow_any_instance_of(described_class).to receive(:keg_only?).and_return(true)
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "link", "--force", "mysql",
+                                                          verbose: false).and_return(true)
+        described_class.preinstall!(formula_name, link: true)
+        described_class.install!(formula_name, link: true)
+      end
+    end
 
-          it "writes the version to the file" do
-            expect(File).to receive(:write).with(version_file, "#{version}\n")
-            described_class.preinstall!(formula_name, version_file:)
-            described_class.install!(formula_name, version_file:)
-          end
-        end
+    context "when the formula is installed and the conflicts_with option is provided" do
+      before do
+        allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
+        stub_formula_loader formula(formula_name) {
+          T.bind(self, T.class_of(Formula))
+          url "mysql-1.0"
+          conflicts_with "mysql55"
+        }
+        allow(described_class).to receive(:formula_installed?).and_return(true)
+        allow_any_instance_of(described_class).to receive(:install_formula!).and_return(true)
+        allow_any_instance_of(described_class).to receive(:upgrade_formula!).and_return(true)
+      end
 
-        context "when using the latest formula" do
-          it "writes the version to the file" do
-            expect(File).to receive(:write).with(version_file, "#{version}\n")
-            described_class.preinstall!(formula_name, version_file:)
-            described_class.install!(formula_name, version_file:)
-          end
-        end
+      it "unlinks conflicts and stops their services" do
+        verbose = false
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql55",
+                                                          verbose:).and_return(true)
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql56",
+                                                          verbose:).and_return(true)
+        expect(Homebrew::Bundle::Brew::Services).to receive(:stop).with("mysql55", verbose:).and_return(true)
+        expect(Homebrew::Bundle::Brew::Services).to receive(:stop).with("mysql56", verbose:).and_return(true)
+        expect(Homebrew::Bundle::Brew::Services).to receive(:restart).with(formula_name, file:    nil,
+                                                                                         verbose:).and_return(true)
+        described_class.preinstall!(formula_name, restart_service: :always, conflicts_with: ["mysql56"])
+        described_class.install!(formula_name, restart_service: :always, conflicts_with: ["mysql56"])
+      end
+
+      it "prints a message" do
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
+        allow_any_instance_of(described_class).to receive(:puts)
+        verbose = true
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql55",
+                                                          verbose:).and_return(true)
+        expect(Homebrew::Bundle).to receive(:system).with(HOMEBREW_BREW_FILE, "unlink", "mysql56",
+                                                          verbose:).and_return(true)
+        expect(Homebrew::Bundle::Brew::Services).to receive(:stop).with("mysql55", verbose:).and_return(true)
+        expect(Homebrew::Bundle::Brew::Services).to receive(:stop).with("mysql56", verbose:).and_return(true)
+        expect(Homebrew::Bundle::Brew::Services).to receive(:restart).with(formula_name, file:    nil,
+                                                                                         verbose:).and_return(true)
+        described_class.preinstall!(formula_name, restart_service: :always, conflicts_with: ["mysql56"],
+        verbose: true)
+        described_class.install!(formula_name, restart_service: :always, conflicts_with: ["mysql56"],
+        verbose: true)
+      end
+    end
+
+    context "when the formula is installed and the version_file option is provided" do
+      before do
+        allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
+        Homebrew::Bundle.reset!
+
+        allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
+      end
+
+      let(:version_file) { "version.txt" }
+      let(:version) { "1.0" }
+
+      it "writes the version to the file when formula versions are changed and specified by the environment" do
+        allow_any_instance_of(described_class).to receive(:changed?).and_return(false)
+        ENV["HOMEBREW_BUNDLE_EXEC_FORMULA_VERSION_#{formula_name.upcase}"] = version
+
+        expect(File).to receive(:write).with(version_file, "#{version}\n")
+        described_class.preinstall!(formula_name, version_file:)
+        described_class.install!(formula_name, version_file:)
+      end
+
+      it "writes the version to the file when using the latest formula" do
+        expect(File).to receive(:write).with(version_file, "#{version}\n")
+        described_class.preinstall!(formula_name, version_file:)
+        described_class.install!(formula_name, version_file:)
       end
     end
 
@@ -637,23 +615,32 @@ RSpec.describe Homebrew::Bundle::Brew do
       end
     end
 
-    context "when a formula is requested from another tap" do
-      let(:tapped_name) { "thirdparty/tap/mysql" }
-      let(:receipt) { HOMEBREW_CELLAR/"mysql/1.0"/AbstractTab::FILENAME }
-      let(:installed_tab) { Tab.empty }
+    context "when a formula is requested from another tap and the installed formula is pinned" do
+      include_context "when a formula is requested from another tap"
 
       before do
-        receipt.dirname.mkpath
-        installed_tab.tap = CoreTap.instance
-        installed_tab.tabfile = receipt
-        installed_tab.write
-        allow(described_class).to receive_messages(outdated_formulae: [], pinned_formulae: [],
-                                                   formula_oldnames: {}, formula_aliases: {})
-        allow_any_instance_of(described_class).to receive_messages(resolve_conflicts!: true, linked?: true,
-                                                                   keg_only?: false)
-        allow(Tap.fetch("thirdparty/tap")).to receive(:ensure_installed!)
-        allow(Homebrew::Bundle).to receive(:brew).and_return(true)
+        allow(described_class).to receive(:pinned_formulae).and_return(["mysql"])
       end
+
+      test_each([false, true]) do |force|
+        it "fails with an instruction to unpin the formula (force: #{force})" do
+          expect do
+            expect(described_class.install!(tapped_name, force:)).to be(false)
+          end.to output(/mysql is pinned.*brew unpin --formula mysql/m).to_stderr
+        end
+      end
+
+      it "does not reinstall or unpin the formula" do
+        allow(described_class).to receive(:onoe)
+
+        expect(Homebrew::Bundle).not_to receive(:brew)
+
+        described_class.install!(tapped_name)
+      end
+    end
+
+    context "when a formula is requested from another tap" do
+      include_context "when a formula is requested from another tap"
 
       test_each([false, true]) do |no_upgrade|
         it "does not skip the installed name with no_upgrade: #{no_upgrade}" do
@@ -672,28 +659,6 @@ RSpec.describe Homebrew::Bundle::Brew do
             .and_return(true)
 
           described_class.install!(tapped_name, **options, pin:)
-        end
-      end
-
-      context "when the installed formula is pinned" do
-        before do
-          allow(described_class).to receive(:pinned_formulae).and_return(["mysql"])
-        end
-
-        test_each([false, true]) do |force|
-          it "fails with an instruction to unpin the formula (force: #{force})" do
-            expect do
-              expect(described_class.install!(tapped_name, force:)).to be(false)
-            end.to output(/mysql is pinned.*brew unpin --formula mysql/m).to_stderr
-          end
-        end
-
-        it "does not reinstall or unpin the formula" do
-          allow(described_class).to receive(:onoe)
-
-          expect(Homebrew::Bundle).not_to receive(:brew)
-
-          described_class.install!(tapped_name)
         end
       end
 
@@ -865,113 +830,40 @@ RSpec.describe Homebrew::Bundle::Brew do
       end
     end
 
-    context "when brew is installed" do
-      context "when no formula is installed" do
-        before do
-          allow(described_class).to receive(:installed_formulae).and_return([])
-          allow_any_instance_of(described_class).to receive(:conflicts_with).and_return([])
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
-        end
-
-        it "install formula" do
-          expect(Homebrew::Bundle).to receive(:system)
-            .with(HOMEBREW_BREW_FILE, "install", "--formula", formula_name, "--with-option", verbose: false)
-            .and_return(true)
-          expect(installer.preinstall!).to be(true)
-          expect(installer.install!).to be(true)
-        end
-
-        it "reports a failure" do
-          expect(Homebrew::Bundle).to receive(:system)
-            .with(HOMEBREW_BREW_FILE, "install", "--formula", formula_name, "--with-option", verbose: false)
-            .and_return(false)
-          expect(installer.preinstall!).to be(true)
-          expect(installer.install!).to be(false)
-        end
-
-        it "installs and then pins the formula when the pin option is true" do
-          allow(described_class).to receive(:pinned_formulae).and_return([])
-          pinning = described_class.new(formula_name, options.merge(pin: true))
-          expect(Homebrew::Bundle).to receive(:system)
-            .with(HOMEBREW_BREW_FILE, "install", "--formula", formula_name, "--with-option", verbose: false)
-            .and_return(true)
-          expect(Homebrew::Bundle).to receive(:system)
-            .with(HOMEBREW_BREW_FILE, "pin", "--formula", formula_name, verbose: false)
-            .and_return(true)
-          expect(pinning.preinstall!).to be(true)
-          expect(pinning.install!).to be(true)
-        end
+    context "when brew is installed and no formula is installed" do
+      before do
+        allow(described_class).to receive(:installed_formulae).and_return([])
+        allow_any_instance_of(described_class).to receive(:conflicts_with).and_return([])
+        allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
       end
 
-      context "when formula is installed" do
-        before do
-          allow_any_instance_of(described_class).to receive(:conflicts_with).and_return([])
-          allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
-          allow_any_instance_of(Formula).to receive(:outdated?).and_return(true)
-          allow(described_class).to receive_messages(installed_formulae: [formula_name],
-                                                     outdated_formulae:  [formula_name])
-        end
+      it "install formula" do
+        expect(Homebrew::Bundle).to receive(:system)
+          .with(HOMEBREW_BREW_FILE, "install", "--formula", formula_name, "--with-option", verbose: false)
+          .and_return(true)
+        expect(installer.preinstall!).to be(true)
+        expect(installer.install!).to be(true)
+      end
 
-        it "upgrade formula" do
-          expect(Homebrew::Bundle).to \
-            receive(:system).with(HOMEBREW_BREW_FILE, "upgrade", "--formula", formula_name, verbose: false)
-                            .and_return(true)
-          expect(installer.preinstall!).to be(true)
-          expect(installer.install!).to be(true)
-        end
+      it "reports a failure" do
+        expect(Homebrew::Bundle).to receive(:system)
+          .with(HOMEBREW_BREW_FILE, "install", "--formula", formula_name, "--with-option", verbose: false)
+          .and_return(false)
+        expect(installer.preinstall!).to be(true)
+        expect(installer.install!).to be(false)
+      end
 
-        it "reports a failure" do
-          expect(Homebrew::Bundle).to \
-            receive(:system).with(HOMEBREW_BREW_FILE, "upgrade", "--formula", formula_name, verbose: false)
-                            .and_return(false)
-          expect(installer.preinstall!).to be(true)
-          expect(installer.install!).to be(false)
-        end
-
-        context "when formula pinned" do
-          before do
-            allow(described_class).to receive(:pinned_formulae).and_return([formula_name])
-          end
-
-          it "does not upgrade formula" do
-            expect(Homebrew::Bundle).not_to \
-              receive(:system).with(HOMEBREW_BREW_FILE, "upgrade", "--formula", formula_name, verbose: false)
-            expect(installer.preinstall!).to be(false)
-          end
-        end
-
-        context "when the pin option is true" do
-          let(:options) { { args: ["with-option"], pin: true } }
-
-          it "pins the formula instead of upgrading it" do
-            allow(described_class).to receive(:pinned_formulae).and_return([])
-            expect(Homebrew::Bundle).not_to \
-              receive(:system).with(HOMEBREW_BREW_FILE, "upgrade", "--formula", formula_name, verbose: false)
-            expect(Homebrew::Bundle).to \
-              receive(:system).with(HOMEBREW_BREW_FILE, "pin", "--formula", formula_name, verbose: false)
-                              .and_return(true)
-            expect(described_class.install_verb(formula_name, options)).to eq("Pinning")
-            expect(installer.preinstall!).to be(true)
-            expect(installer.install!).to be(true)
-          end
-
-          it "skips a formula that is already pinned" do
-            allow(described_class).to receive(:pinned_formulae).and_return([formula_name])
-            expect(Homebrew::Bundle).not_to receive(:system)
-            expect(installer.preinstall!).to be(false)
-          end
-        end
-
-        context "when formula not upgraded" do
-          before do
-            allow(described_class).to receive(:outdated_formulae).and_return([])
-          end
-
-          it "does not upgrade formula" do
-            expect(Homebrew::Bundle).not_to receive(:system)
-            expect(installer.preinstall!).to be(false)
-          end
-        end
+      it "installs and then pins the formula when the pin option is true" do
+        allow(described_class).to receive(:pinned_formulae).and_return([])
+        pinning = described_class.new(formula_name, options.merge(pin: true))
+        expect(Homebrew::Bundle).to receive(:system)
+          .with(HOMEBREW_BREW_FILE, "install", "--formula", formula_name, "--with-option", verbose: false)
+          .and_return(true)
+        expect(Homebrew::Bundle).to receive(:system)
+          .with(HOMEBREW_BREW_FILE, "pin", "--formula", formula_name, verbose: false)
+          .and_return(true)
+        expect(pinning.preinstall!).to be(true)
+        expect(pinning.install!).to be(true)
       end
     end
 
@@ -982,70 +874,51 @@ RSpec.describe Homebrew::Bundle::Brew do
     end
 
     describe "#start_service?" do
-      it "is false by default" do
-        expect(described_class.new(formula_name).start_service?).to be(false)
-      end
-
-      context "when the start_service option is true" do
-        it "is true" do
-          expect(described_class.new(formula_name, start_service: true).start_service?).to be(true)
+      test_each([[{}, false], [{ start_service: true }, true]]) do |options, expected|
+        it "returns #{expected} for #{options.inspect}" do
+          expect(described_class.new(formula_name, **options).start_service?).to be(expected)
         end
       end
     end
 
-    describe "#start_service_needed?" do
-      context "when a service is already started" do
-        before do
-          allow(Homebrew::Bundle::Brew::Services).to receive(:started?).with(formula_name).and_return(true)
-        end
-
-        specify do
-          expect(described_class.new(formula_name).start_service_needed?).to be(false)
-          expect(described_class.new(formula_name, start_service: true).start_service_needed?).to be(false)
-          expect(described_class.new(formula_name, restart_service: true).start_service_needed?).to be(false)
-          expect(described_class.new(formula_name,
-                                     restart_service: :changed).start_service_needed?).to be(false)
-          expect(described_class.new(formula_name,
-                                     restart_service: :always).start_service_needed?).to be(false)
-        end
+    describe "#start_service_needed? when a service is already started" do
+      before do
+        allow(Homebrew::Bundle::Brew::Services).to receive(:started?).with(formula_name).and_return(true)
       end
 
-      context "when a service is not started" do
-        before do
-          allow(Homebrew::Bundle::Brew::Services).to receive(:started?).with(formula_name).and_return(false)
-        end
+      specify do
+        expect(described_class.new(formula_name).start_service_needed?).to be(false)
+        expect(described_class.new(formula_name, start_service: true).start_service_needed?).to be(false)
+        expect(described_class.new(formula_name, restart_service: true).start_service_needed?).to be(false)
+        expect(described_class.new(formula_name,
+                                   restart_service: :changed).start_service_needed?).to be(false)
+        expect(described_class.new(formula_name,
+                                   restart_service: :always).start_service_needed?).to be(false)
+      end
+    end
 
-        specify do
-          expect(described_class.new(formula_name).start_service_needed?).to be(false)
-          expect(described_class.new(formula_name, start_service: true).start_service_needed?).to be(true)
-          expect(described_class.new(formula_name, restart_service: true).start_service_needed?).to be(true)
-          expect(described_class.new(formula_name,
-                                     restart_service: :changed).start_service_needed?).to be(true)
-          expect(described_class.new(formula_name, restart_service: :always).start_service_needed?).to be(true)
-        end
+    describe "#start_service_needed? when a service is not started" do
+      before do
+        allow(Homebrew::Bundle::Brew::Services).to receive(:started?).with(formula_name).and_return(false)
+      end
+
+      specify do
+        expect(described_class.new(formula_name).start_service_needed?).to be(false)
+        expect(described_class.new(formula_name, start_service: true).start_service_needed?).to be(true)
+        expect(described_class.new(formula_name, restart_service: true).start_service_needed?).to be(true)
+        expect(described_class.new(formula_name,
+                                   restart_service: :changed).start_service_needed?).to be(true)
+        expect(described_class.new(formula_name, restart_service: :always).start_service_needed?).to be(true)
       end
     end
 
     describe "#restart_service?" do
-      it "is false by default" do
-        expect(described_class.new(formula_name).restart_service?).to be(false)
-      end
-
-      context "when the restart_service option is true" do
-        it "is true" do
-          expect(described_class.new(formula_name, restart_service: true).restart_service?).to be(true)
-        end
-      end
-
-      context "when the restart_service option is always" do
-        it "is true" do
-          expect(described_class.new(formula_name, restart_service: :always).restart_service?).to be(true)
-        end
-      end
-
-      context "when the restart_service option is changed" do
-        it "is true" do
-          expect(described_class.new(formula_name, restart_service: :changed).restart_service?).to be(true)
+      test_each([
+        [{}, false], [{ restart_service: true }, true], [{ restart_service: :always }, true],
+        [{ restart_service: :changed }, true]
+      ]) do |options, expected|
+        it "returns #{expected} for #{options.inspect}" do
+          expect(described_class.new(formula_name, **options).restart_service?).to be(expected)
         end
       end
     end
@@ -1054,34 +927,181 @@ RSpec.describe Homebrew::Bundle::Brew do
       it "is false by default" do
         expect(described_class.new(formula_name).restart_service_needed?).to be(false)
       end
+    end
 
-      context "when a service is unchanged" do
-        before do
-          allow_any_instance_of(described_class).to receive(:changed?).and_return(false)
-        end
-
-        specify do
-          expect(described_class.new(formula_name, restart_service: true).restart_service_needed?).to be(false)
-          expect(described_class.new(formula_name,
-                                     restart_service: :always).restart_service_needed?).to be(true)
-          expect(described_class.new(formula_name,
-                                     restart_service: :changed).restart_service_needed?).to be(false)
-        end
+    describe "#restart_service_needed? when a service is unchanged" do
+      before do
+        allow_any_instance_of(described_class).to receive(:changed?).and_return(false)
       end
 
-      context "when a service is changed" do
-        before do
-          allow_any_instance_of(described_class).to receive(:changed?).and_return(true)
-        end
-
-        specify do
-          expect(described_class.new(formula_name, restart_service: true).restart_service_needed?).to be(true)
-          expect(described_class.new(formula_name,
-                                     restart_service: :always).restart_service_needed?).to be(true)
-          expect(described_class.new(formula_name,
-                                     restart_service: :changed).restart_service_needed?).to be(true)
-        end
+      specify do
+        expect(described_class.new(formula_name, restart_service: true).restart_service_needed?).to be(false)
+        expect(described_class.new(formula_name,
+                                   restart_service: :always).restart_service_needed?).to be(true)
+        expect(described_class.new(formula_name,
+                                   restart_service: :changed).restart_service_needed?).to be(false)
       end
+    end
+
+    describe "#restart_service_needed? when a service is changed" do
+      before do
+        allow_any_instance_of(described_class).to receive(:changed?).and_return(true)
+      end
+
+      specify do
+        expect(described_class.new(formula_name, restart_service: true).restart_service_needed?).to be(true)
+        expect(described_class.new(formula_name,
+                                   restart_service: :always).restart_service_needed?).to be(true)
+        expect(described_class.new(formula_name,
+                                   restart_service: :changed).restart_service_needed?).to be(true)
+      end
+    end
+  end
+
+  context "when an installed formula was deleted from its tap", :no_api do
+    include_context "with an installable formula"
+
+    let(:receipt_tap) { "acme/old" }
+
+    before do
+      allow(Formulary).to receive(:loader_for).and_call_original
+      (HOMEBREW_CELLAR/"deleted/1.0/.brew").mkpath
+      (HOMEBREW_CELLAR/"deleted/1.0/.brew/deleted.rb").write <<~RUBY
+        class Deleted < Formula
+          url "deleted-1.0"
+          keg_only :versioned_formula
+        end
+      RUBY
+      tab = Tab.empty
+      tab.tabfile = HOMEBREW_CELLAR/"deleted/1.0"/AbstractTab::FILENAME
+      tab.tap = receipt_tap
+      tab.write
+    end
+
+    it "loads the formula from its keg to check the link status" do
+      expect(described_class.link_status_to_check("deleted", { link: true })).to be(true)
+    end
+
+    context "when the keg was installed from another tap" do
+      let(:receipt_tap) { "other/tools" }
+
+      it "does not load the keg's formula" do
+        expect { described_class.link_status_to_check("acme/old/deleted", { link: nil }) }
+          .to raise_error(FormulaUnavailableError)
+      end
+    end
+
+    it "does not load a formula with the same name from another tap" do
+      core_formula_path = CoreTap.instance.new_formula_path("deleted")
+      core_formula_path.dirname.mkpath
+      core_formula_path.write <<~RUBY
+        class Deleted < Formula
+          url "deleted-1.0"
+        end
+      RUBY
+
+      expect(described_class.link_status_to_check("acme/old/deleted", { link: nil })).to be(false)
+    end
+  end
+
+  describe "installing when the formula is installed and the postinstall option is provided" do
+    include_context "with an installable formula"
+
+    before do
+      allow_any_instance_of(described_class).to receive(:installed?).and_return(true)
+      allow_any_instance_of(described_class).to receive(:install_change_state!).and_return(true)
+      allow(Homebrew::Bundle).to receive(:brew).with("link", formula_name, verbose: false).and_return(true)
+    end
+
+    context "when formula has changed" do
+      before do
+        allow_any_instance_of(described_class).to receive(:changed?).and_return(true)
+      end
+
+      it "runs the postinstall command" do
+        expect(Kernel).to receive(:system).with("custom command").and_return(true)
+        described_class.preinstall!(formula_name, postinstall: "custom command")
+        described_class.install!(formula_name, postinstall: "custom command")
+      end
+
+      it "reports a failure" do
+        expect(Kernel).to receive(:system).with("custom command").and_return(false)
+        described_class.preinstall!(formula_name, postinstall: "custom command")
+        expect(described_class.install!(formula_name, postinstall: "custom command")).to be(false)
+      end
+    end
+
+    it "does not run the postinstall command when formula has not changed" do
+      allow_any_instance_of(described_class).to receive(:changed?).and_return(false)
+
+      expect(Kernel).not_to receive(:system)
+      described_class.preinstall!(formula_name, postinstall: "custom command")
+      described_class.install!(formula_name, postinstall: "custom command")
+    end
+  end
+
+  describe "installing when brew is installed and formula is installed" do
+    include_context "with an installable formula"
+
+    before do
+      allow_any_instance_of(described_class).to receive(:conflicts_with).and_return([])
+      allow_any_instance_of(described_class).to receive(:linked?).and_return(true)
+      allow_any_instance_of(Formula).to receive(:outdated?).and_return(true)
+      allow(described_class).to receive_messages(installed_formulae: [formula_name],
+                                                 outdated_formulae:  [formula_name])
+    end
+
+    it "upgrade formula" do
+      expect(Homebrew::Bundle).to \
+        receive(:system).with(HOMEBREW_BREW_FILE, "upgrade", "--formula", formula_name, verbose: false)
+                        .and_return(true)
+      expect(installer.preinstall!).to be(true)
+      expect(installer.install!).to be(true)
+    end
+
+    it "reports a failure" do
+      expect(Homebrew::Bundle).to \
+        receive(:system).with(HOMEBREW_BREW_FILE, "upgrade", "--formula", formula_name, verbose: false)
+                        .and_return(false)
+      expect(installer.preinstall!).to be(true)
+      expect(installer.install!).to be(false)
+    end
+
+    it "does not upgrade formula when formula pinned" do
+      allow(described_class).to receive(:pinned_formulae).and_return([formula_name])
+
+      expect(Homebrew::Bundle).not_to \
+        receive(:system).with(HOMEBREW_BREW_FILE, "upgrade", "--formula", formula_name, verbose: false)
+      expect(installer.preinstall!).to be(false)
+    end
+
+    context "when the pin option is true" do
+      let(:options) { { args: ["with-option"], pin: true } }
+
+      it "pins the formula instead of upgrading it" do
+        allow(described_class).to receive(:pinned_formulae).and_return([])
+        expect(Homebrew::Bundle).not_to \
+          receive(:system).with(HOMEBREW_BREW_FILE, "upgrade", "--formula", formula_name, verbose: false)
+        expect(Homebrew::Bundle).to \
+          receive(:system).with(HOMEBREW_BREW_FILE, "pin", "--formula", formula_name, verbose: false)
+                          .and_return(true)
+        expect(described_class.install_verb(formula_name, options)).to eq("Pinning")
+        expect(installer.preinstall!).to be(true)
+        expect(installer.install!).to be(true)
+      end
+
+      it "skips a formula that is already pinned" do
+        allow(described_class).to receive(:pinned_formulae).and_return([formula_name])
+        expect(Homebrew::Bundle).not_to receive(:system)
+        expect(installer.preinstall!).to be(false)
+      end
+    end
+
+    it "does not upgrade formula when formula not upgraded" do
+      allow(described_class).to receive(:outdated_formulae).and_return([])
+
+      expect(Homebrew::Bundle).not_to receive(:system)
+      expect(installer.preinstall!).to be(false)
     end
   end
 

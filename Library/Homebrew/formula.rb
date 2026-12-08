@@ -1102,6 +1102,8 @@ class Formula # rubocop:disable Metrics/ClassLength
     return latest_version unless downloader.is_a?(VCSDownloadStrategy)
 
     with_context quiet: true do
+      # Fetches unless `head_version_outdated?` already did; `last_commit` then returns the fetched commit.
+      downloader.commit_outdated?(latest_version.version.commit) if fetch_head
       PkgVersion.new(Version.new("HEAD-#{downloader.last_commit}"), revision)
     end
   end
@@ -4840,14 +4842,6 @@ class Formula # rubocop:disable Metrics/ClassLength
     #
     # ```ruby
     # depends_on "python@3.14" => :no_linkage
-    # ```
-    #
-    # On a `:build` dependency, such as a compiler, `:no_linkage` also lets an
-    # outdated installed version be used when building from source, whatever
-    # its `compatibility_version`.
-    #
-    # ```ruby
-    # depends_on "llvm" => [:build, :no_linkage]
     # ```
     #
     # `:recommended` dependencies are built by default.

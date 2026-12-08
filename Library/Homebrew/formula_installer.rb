@@ -633,10 +633,11 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
       else
         formula.path.read
       end
-      s = formula_contents.gsub(/  bottle do.+?end\n\n?/m, "")
       brew_prefix = formula.prefix/".brew"
       brew_prefix.mkpath
-      Pathname(brew_prefix/"#{formula.name}.rb").atomic_write(s)
+      (brew_prefix/"#{formula.name}.rb").atomic_write(
+        Utils::Bottles.without_bottle_stanza(formula_contents, Formulary.class_s(formula.name)),
+      )
 
       keg = Keg.new(formula.prefix)
       tab = keg.tab
@@ -827,12 +828,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
 
       dep_formula = dep.to_formula
       next if unkeepable_dependencies.include?(dep_formula.full_name)
-
-      if dep.build? && dep.no_linkage?
-        next if !dep_formula.opt_prefix.exist? || dep.missing_options.present?
-      else
-        next unless dep.satisfied?(minimum_compatibility_version: dep_formula.compatibility_version)
-      end
+      next unless dep.satisfied?(minimum_compatibility_version: dep_formula.compatibility_version)
 
       # `Build` expands the current formula's runtime dependencies, so they must all be installed.
       next if !dep.build? && dep_formula.runtime_dependencies(read_from_tab: false, undeclared: false)

@@ -1545,6 +1545,15 @@ __fish_brew_complete_arg 'migrate; and not __fish_seen_argument -l cask -l casks
 __fish_brew_complete_arg 'migrate; and not __fish_seen_argument -l formula -l formulae' -a '(__fish_brew_suggest_casks_installed)'
 
 
+complete -f -c brew -n 'not __fish_brew_command; and set -q HOMEBREW_DEVELOPER' -a 'mirror-attestations' -d 'Publish the attestation of each current Homebrew/core bottle that was uploaded to GitHub Packages without one'
+__fish_brew_complete_arg 'mirror-attestations' -l debug -d 'Display any debugging information'
+__fish_brew_complete_arg 'mirror-attestations' -l dry-run -d 'Print what would be published rather than publishing, pinning or committing it'
+__fish_brew_complete_arg 'mirror-attestations' -l help -d 'Show this message'
+__fish_brew_complete_arg 'mirror-attestations' -l quiet -d 'Make some output more quiet'
+__fish_brew_complete_arg 'mirror-attestations' -l verbose -d 'Make some output more verbose'
+__fish_brew_complete_arg 'mirror-attestations' -a '(__fish_brew_suggest_formulae_all)'
+
+
 __fish_brew_complete_cmd 'missing' 'Check the given formula kegs and cask installations for missing dependencies'
 __fish_brew_complete_arg 'missing' -l debug -d 'Display any debugging information'
 __fish_brew_complete_arg 'missing' -l help -d 'Show this message'
@@ -1664,6 +1673,7 @@ __fish_brew_complete_arg 'pr-pull' -l workflows -d 'Retrieve artifacts from the 
 
 
 complete -f -c brew -n 'not __fish_brew_command; and set -q HOMEBREW_DEVELOPER' -a 'pr-upload' -d 'Apply the bottle commit and publish bottles to a host'
+__fish_brew_complete_arg 'pr-upload' -l attestation-bundle -d 'Publish the Sigstore attestation bundles in this JSON Lines file, as written by `actions/attest`, with the bottles they attest. The upload fails unless every bottle has a valid one. Only supported for GitHub Packages'
 __fish_brew_complete_arg 'pr-upload' -l debug -d 'Display any debugging information'
 __fish_brew_complete_arg 'pr-upload' -l dry-run -d 'Print what would be done rather than doing it'
 __fish_brew_complete_arg 'pr-upload' -l help -d 'Show this message'

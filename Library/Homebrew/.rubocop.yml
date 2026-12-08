@@ -49,8 +49,8 @@ Lint/HeredocMethodCallPosition:
 Lint/UnusedPrivateMethod:
   Enabled: true
 
-# TODO: Aim to reduce all elevated Metrics and RSpec limits to their upstream
-# defaults over time as the code is refactored and inline TODOs are resolved.
+# TODO: Reduce the remaining elevated Metrics and RSpec limits to their
+# upstream defaults as the code is refactored.
 Metrics:
   Enabled: true
   Exclude:
@@ -95,8 +95,9 @@ Metrics/ModuleLength:
   CountAsOne: [array, hash, heredoc]
 
 Metrics/ParameterLists:
+  # TODO: Refactor long positional parameter lists so we can lower Max to 5
+  # with CountKeywordArgs: false.
   Max: 20
-  MaxOptionalParameters: 5
 
 Metrics/PerceivedComplexity:
   Max: 100
@@ -146,7 +147,6 @@ RSpec/MultipleMemoizedHelpers:
 
 RSpec/NestedGroups:
   Enabled: true
-  Max: 5
 
 Sorbet/ForbidIncludeConstLiteral:
   Enabled: true

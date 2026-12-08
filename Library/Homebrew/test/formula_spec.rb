@@ -1115,6 +1115,37 @@ RSpec.describe Formula do
 
       expect(f.latest_head_pkg_version).to eq(PkgVersion.new(Version.new("HEAD"), 0))
     end
+
+    test_each(%w[1.0 2.0]) do |installed_stable_version|
+      it "fetches the new HEAD commit once when the installed stable version is #{installed_stable_version}" do
+        repo = mktmpdir
+        f = formula "testball" do
+          T.bind(self, T.class_of(Formula))
+          url "foo"
+          version "2.0"
+          head "file://#{repo}", using: :git
+        end
+
+        git = ->(*args) { Utils.safe_popen_read("git", "-C", repo, *args).chomp }
+        git.call("-c", "init.defaultBranch=master", "init", "-q")
+        git.call("commit", "-q", "--allow-empty", "-m", "old")
+        old_commit = git.call("rev-parse", "--short=7", "HEAD")
+        downloader = f.head.downloader
+        git.call("clone", "-q", ".", downloader.cached_location.to_s)
+        git.call("commit", "-q", "--allow-empty", "-m", "new")
+        new_commit = git.call("rev-parse", "--short=7", "HEAD")
+
+        prefix = f.rack/"HEAD-#{old_commit}"
+        prefix.mkpath
+        tab = Tab.empty
+        tab.tabfile = prefix/AbstractTab::FILENAME
+        tab.source["versions"] = { "stable" => installed_stable_version }
+        tab.write
+
+        expect(downloader).to receive(:fetch).once.and_call_original
+        expect(f.latest_head_pkg_version(fetch_head: true).to_s).to eq("HEAD-#{new_commit}")
+      end
+    end
   end
 
   specify "equality" do
@@ -3771,6 +3802,28 @@ RSpec.describe Formula do
       expect(f.on_system_blocks_exist?).to be(true)
     end
 
+    it "detects platform blocks declared inside a patch for API variations" do
+      f = formula do
+        T.bind(self, T.class_of(Formula))
+        url "https://brew.sh/test-1.0.tar.gz"
+        patch do
+          on_linux { file "Patches/linux.diff" }
+        end
+      end
+      expect(f.on_system_blocks_exist?).to be(true)
+    end
+
+    it "detects platform blocks declared inside a resource for API variations" do
+      f = formula do
+        T.bind(self, T.class_of(Formula))
+        url "https://brew.sh/test-1.0.tar.gz"
+        resource "foo" do
+          on_linux { url "https://brew.sh/foo-1.0.tar.gz" }
+        end
+      end
+      expect(f.on_system_blocks_exist?).to be(true)
+    end
+
     it "requires macOS when an architecture block declares the requirement" do
       Homebrew::SimulateSystem.with(os: :linux, arch: :arm) do
         f = formula do
@@ -4481,13 +4534,17 @@ RSpec.describe Formula do
     end
   end
 
-  describe "#std_go_args" do
+  shared_context "with a Go formula" do
     let(:f) do
       formula do
         T.bind(self, T.class_of(Formula))
         url "https://brew.sh/foo-1.0.tar.gz"
       end
     end
+  end
+
+  describe "#std_go_args" do
+    include_context "with a Go formula"
 
     it "defaults to stripping binaries" do
       expect(f.std_go_args).to include("-ldflags=-s -w")
@@ -4508,97 +4565,97 @@ RSpec.describe Formula do
       expect { f.std_go_args(ldflags: :foo) }.to raise_error(ArgumentError, "Invalid ldflags: :foo")
     end
 
-    context "with `ldflags: :goreleaser`" do
-      subject(:std_go_args) { f.std_go_args(ldflags: :goreleaser) }
+    it "includes a comma-separated list of input tags" do
+      expect(f.std_go_args(tags: %w[foo bar baz])).to include("-tags=foo,bar,baz")
+    end
+  end
 
-      let(:built_by) { "Homebrew" }
-      let(:commit) { built_by }
-      let(:date) { "2026-01-01T12:00:00Z" }
-      let(:expected_ldflags) do
-        "-s -w " \
-          "-X 'main.version=1.0' " \
-          "-X 'main.commit=#{commit}' " \
-          "-X 'main.date=#{date}' " \
-          "-X 'main.builtBy=#{built_by}'"
+  describe "#std_go_args with `ldflags: :goreleaser`" do
+    subject(:std_go_args) { f.std_go_args(ldflags: :goreleaser) }
+
+    include_context "with a Go formula"
+
+    let(:built_by) { "Homebrew" }
+    let(:commit) { built_by }
+    let(:date) { "2026-01-01T12:00:00Z" }
+    let(:expected_ldflags) do
+      "-s -w " \
+        "-X 'main.version=1.0' " \
+        "-X 'main.commit=#{commit}' " \
+        "-X 'main.date=#{date}' " \
+        "-X 'main.builtBy=#{built_by}'"
+    end
+
+    before do
+      allow(f).to receive_messages(time: Time.parse(date), cached_download: Pathname("/tmp/foo-1.0.tar.gz"))
+      allow(Utils::Git).to receive(:get_tar_commit_id).and_return(nil)
+    end
+
+    context "when url has a git revision" do
+      let(:commit) { "f5e00e485e7aa4c5baa20355b27e3b84a6912790" }
+      let(:f) do
+        commit_ = commit
+        formula do
+          T.bind(self, T.class_of(Formula))
+          url "https://brew.sh/foo.git", tag: "1.0", revision: commit_.to_s
+        end
       end
 
       before do
-        allow(f).to receive_messages(time: Time.parse(date), cached_download: Pathname("/tmp/foo-1.0.tar.gz"))
-        allow(Utils::Git).to receive(:get_tar_commit_id).and_return(nil)
+        allow(f).to receive(:cached_download).and_return(Pathname("/tmp/foo--git"))
       end
 
-      context "when url has a git revision" do
-        let(:commit) { "f5e00e485e7aa4c5baa20355b27e3b84a6912790" }
-        let(:f) do
-          commit_ = commit
-          formula do
-            T.bind(self, T.class_of(Formula))
-            url "https://brew.sh/foo.git", tag: "1.0", revision: commit_.to_s
-          end
-        end
-
-        before do
-          allow(f).to receive(:cached_download).and_return(Pathname("/tmp/foo--git"))
-        end
-
-        it "uses it for main.commit" do
-          expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
-        end
-      end
-
-      context "when url is tarball with extractable commit" do
-        let(:commit) { "f5e00e485e7aa4c5baa20355b27e3b84a6912790" }
-
-        before do
-          allow(Utils::Git).to receive(:get_tar_commit_id).with(Pathname("/tmp/foo-1.0.tar.gz")).and_return(commit)
-        end
-
-        it "uses it for main.commit" do
-          expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
-        end
-      end
-
-      context "when in a git repository" do
-        let(:buildpath) { mktmpdir }
-        let(:commit) { Utils.popen_read("git", "-C", buildpath, "rev-parse", "HEAD").chomp }
-
-        before do
-          allow(f).to receive_messages(buildpath: buildpath, cached_download: Pathname("/tmp/foo--git"))
-
-          buildpath.cd do
-            FileUtils.touch "LICENSE"
-            system "git", "init"
-            system "git", "add", "--all"
-            system "git", "commit", "-m", "Initial commit"
-          end
-        end
-
-        it "uses git commit for main.commit" do
-          expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
-        end
-      end
-
-      context "when not in a git repository and tap is available" do
-        let(:built_by) { "someone" }
-
-        before { allow(f).to receive(:tap).and_return(Tap.fetch(built_by, "repo")) }
-
-        it "uses tap user for main.commit" do
-          expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
-        end
-      end
-
-      context "when not in a git repository and tap is not available" do
-        before { allow(f).to receive(:tap).and_return(nil) }
-
-        it "uses Homebrew for main.commit" do
-          expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
-        end
+      it "uses it for main.commit" do
+        expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
       end
     end
 
-    it "includes a comma-separated list of input tags" do
-      expect(f.std_go_args(tags: %w[foo bar baz])).to include("-tags=foo,bar,baz")
+    context "when url is tarball with extractable commit" do
+      let(:commit) { "f5e00e485e7aa4c5baa20355b27e3b84a6912790" }
+
+      before do
+        allow(Utils::Git).to receive(:get_tar_commit_id).with(Pathname("/tmp/foo-1.0.tar.gz")).and_return(commit)
+      end
+
+      it "uses it for main.commit" do
+        expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
+      end
+    end
+
+    context "when in a git repository" do
+      let(:buildpath) { mktmpdir }
+      let(:commit) { Utils.popen_read("git", "-C", buildpath, "rev-parse", "HEAD").chomp }
+
+      before do
+        allow(f).to receive_messages(buildpath: buildpath, cached_download: Pathname("/tmp/foo--git"))
+
+        buildpath.cd do
+          FileUtils.touch "LICENSE"
+          system "git", "init"
+          system "git", "add", "--all"
+          system "git", "commit", "-m", "Initial commit"
+        end
+      end
+
+      it "uses git commit for main.commit" do
+        expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
+      end
+    end
+
+    context "when not in a git repository and tap is available" do
+      let(:built_by) { "someone" }
+
+      before { allow(f).to receive(:tap).and_return(Tap.fetch(built_by, "repo")) }
+
+      it "uses tap user for main.commit" do
+        expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
+      end
+    end
+
+    it "uses Homebrew for main.commit when not in a git repository and tap is not available" do
+      allow(f).to receive(:tap).and_return(nil)
+
+      expect(std_go_args).to include("-ldflags=#{expected_ldflags}")
     end
   end
 

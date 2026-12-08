@@ -98,6 +98,16 @@ class GitHubPackages
     T::Hash[String, String],
   )
 
+  INDEX_MEDIA_TYPE = "application/vnd.oci.image.index.v1+json"
+  MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json"
+  # Holds a bottle's Sigstore bundle as JSON, in the bottle's own manifest only.
+  ATTESTATION_ANNOTATION = "sh.brew.attestation"
+
+  # GitHub Packages returns an error 500 for a larger manifest.
+  manifest_size_limit = 4 * 1024 * 1024
+  MANIFEST_SIZE_LIMIT = T.let(manifest_size_limit.freeze, Integer)
+  private_constant :MANIFEST_SIZE_LIMIT
+
   # An image built from a formula's bottles, ready to upload.
   class Image < T::Struct
     const :root, Pathname
@@ -106,21 +116,32 @@ class GitHubPackages
     const :index_sha256, String
     # The image index on GitHub Packages when this image was built, which `--keep-old` adds to.
     const :base_index_sha256, T.nilable(String)
+    const :new_manifest_digests, T::Array[String], factory: -> { [] }
   end
 
   # Builds every image before uploading any. The block is given the SHA-256 of
   # each image index by formula name, which is what a bottle block's
   # `manifest_sha256` pins, so they can be committed before they are uploaded.
+  # It is also given that of each image that is already uploaded, so was not built,
+  # if it lists every bottle in `bottles_hash`.
+  #
+  # Given `attestation_bundles`, each a Sigstore bundle as JSON, every bottle
+  # built into an image must have one that verifies as it would on install.
+  # It is published as the `sh.brew.attestation` annotation of the bottle's
+  # own manifest.
   sig {
     params(
-      bottles_hash:  T::Hash[String, T.untyped],
-      keep_old:      T::Boolean,
-      dry_run:       T::Boolean,
-      warn_on_error: T::Boolean,
-      _block:        T.nilable(T.proc.params(manifest_sha256s: T::Hash[String, String]).void),
+      bottles_hash:        T::Hash[String, T.untyped],
+      keep_old:            T::Boolean,
+      dry_run:             T::Boolean,
+      warn_on_error:       T::Boolean,
+      attestation_bundles: T.nilable(T::Array[String]),
+      _block:              T.nilable(
+        T.proc.params(manifest_sha256s: T::Hash[String, String], uploaded_sha256s: T::Hash[String, String]).void,
+      ),
     ).void
   }
-  def upload_bottles(bottles_hash, keep_old:, dry_run:, warn_on_error:, &_block)
+  def upload_bottles(bottles_hash, keep_old:, dry_run:, warn_on_error:, attestation_bundles: nil, &_block)
     user = Homebrew::EnvConfig.github_packages_user
     token = Homebrew::EnvConfig.github_packages_token
 
@@ -135,24 +156,38 @@ class GitHubPackages
 
     # First, check and build them all so that we won't encounter an error in
     # the middle of uploading bottles.
+    uploaded_sha256s = T.let({}, T::Hash[String, String])
     images = bottles_hash.to_h do |formula_full_name, bottle_hash|
       [formula_full_name,
-       build_image(user, token, skopeo, formula_full_name, bottle_hash, keep_old:, dry_run:, warn_on_error:)]
+       build_image(user, token, skopeo, formula_full_name, bottle_hash, keep_old:, dry_run:, warn_on_error:,
+                   attestation_bundles:) { |index_sha256| uploaded_sha256s[formula_full_name] = index_sha256 }]
     end.compact
 
-    yield images.transform_values(&:index_sha256) if block_given?
+    yield images.transform_values(&:index_sha256), uploaded_sha256s if block_given?
 
     bottle_count = bottles_hash.count
     bottles_hash.each_with_index do |(formula_full_name, bottle_hash), index|
       # We run the preupload check again to prevent TOCTOU bugs. A bottle block may now
       # pin this image, so failing this check is an error and never only a warning.
-      if (image = images[formula_full_name]) &&
-         (result = preupload_check(user, token, skopeo, formula_full_name, bottle_hash,
-                                   keep_old:, dry_run:, warn_on_error: false))
-        # Uploading would remove any bottles added to the image index since this image was built.
-        odie "#{image.uri} changed while its image was being built!" if result.last != image.base_index_sha256
+      if (image = images[formula_full_name])
+        if image.base_index_sha256
+          # Publish the new manifests by digest before changing the shared tag.
+          repository = image.uri.rpartition(":").first
+          image.new_manifest_digests.each.with_index(1) do |digest, position|
+            copy_image(user, token, skopeo, "oci:#{image.root}:@#{position}", "#{repository}@#{digest}",
+                       multi_arch: "all", dry_run:)
+          end
+        end
 
-        upload_image(user, token, skopeo, image, dry_run:)
+        result = preupload_check(user, token, skopeo, formula_full_name, bottle_hash,
+                                 keep_old:, dry_run:, warn_on_error: false)
+        if result
+          current_index = result.last
+          current_digest = Digest::SHA256.hexdigest(current_index) if current_index
+          odie "#{image.uri} changed while its image was being built!" if current_digest != image.base_index_sha256
+
+          upload_image(user, token, skopeo, image, dry_run:)
+        end
       end
       next if bottle_count < 3
 
@@ -222,30 +257,28 @@ class GitHubPackages
   sig {
     params(
       user: String, token: String, skopeo: Pathname, formula_full_name: String,
-      bottle_hash: T::Hash[String, T.untyped], keep_old: T::Boolean, dry_run: T::Boolean, warn_on_error: T::Boolean
+      bottle_hash: T::Hash[String, T.untyped], keep_old: T::Boolean, dry_run: T::Boolean, warn_on_error: T::Boolean,
+      attestation_bundles: T.nilable(T::Array[String]),
+      already_uploaded: T.nilable(T.proc.params(index_sha256: String).void)
     ).returns(T.nilable(Image))
   }
-  def build_image(user, token, skopeo, formula_full_name, bottle_hash, keep_old:, dry_run:, warn_on_error:)
+  def build_image(user, token, skopeo, formula_full_name, bottle_hash, keep_old:, dry_run:, warn_on_error:,
+                  attestation_bundles:, &already_uploaded)
     result = preupload_check(user, token, skopeo, formula_full_name, bottle_hash,
-                             keep_old:, dry_run:, warn_on_error:)
+                             keep_old:, dry_run:, warn_on_error:, &already_uploaded)
     # Skip upload if preupload check returned early.
     return if result.nil?
 
-    formula_name, org, repo, version, rebuild, version_rebuild, image_name, image_uri, keep_old,
-    base_index_sha256 = *result
+    formula_name, org, repo, version, rebuild, version_rebuild, image_name, image_uri, base_index = *result
 
     # Formulae in different taps can share a name and version.
     root = Pathname("#{formula_full_name}--#{version_rebuild}")
     FileUtils.rm_rf root
     root.mkpath
 
-    if keep_old
-      download(user, token, skopeo, image_uri, root, dry_run:)
-    else
-      image_layout = { imageLayoutVersion: "1.0.0" }
-      validate_schema!(IMAGE_LAYOUT_SCHEMA_URI, image_layout)
-      write_hash(root, image_layout, "oci-layout")
-    end
+    image_layout = { imageLayoutVersion: "1.0.0" }
+    validate_schema!(IMAGE_LAYOUT_SCHEMA_URI, image_layout)
+    write_hash(root, image_layout, "oci-layout")
 
     blobs = root/"blobs/sha256"
     blobs.mkpath
@@ -266,14 +299,10 @@ class GitHubPackages
 
     license = bottle_hash["formula"]["license"].to_s
     created_date = bottle_hash["bottle"]["date"]
-    if keep_old
-      index = JSON.parse((root/"index.json").read)
-      image_index_sha256 = index["manifests"].first["digest"].delete_prefix("sha256:")
-      image_index = JSON.parse((blobs/image_index_sha256).read)
-      (blobs/image_index_sha256).unlink
-
-      formula_annotations_hash = image_index["annotations"]
-      manifests = image_index["manifests"]
+    if base_index
+      image_index = JSON.parse(base_index)
+      formula_annotations_hash = image_index.fetch("annotations")
+      manifests = image_index.fetch("manifests")
     else
       require "utils/spdx"
       image_license = SPDX.truncate_license(license)
@@ -302,7 +331,7 @@ class GitHubPackages
 
     require "sbom"
 
-    manifests += bottle_hash["bottle"]["tags"].map do |bottle_tag, tag_hash|
+    new_manifests = bottle_hash["bottle"]["tags"].map do |bottle_tag, tag_hash|
       bottle_tag = Utils::Bottles::Tag.from_symbol(bottle_tag.to_sym)
       all_bottle = bottle_tag.to_sym == :all
 
@@ -320,6 +349,23 @@ class GitHubPackages
 
       tar_gz_sha256 = Digest::SHA256.file(local_file).hexdigest
       FileUtils.ln local_file, blobs/tar_gz_sha256, force: true
+
+      attestation = if attestation_bundles
+        require "attestation"
+
+        puts "Verifying the attestation bundle for #{local_file}"
+        begin
+          Homebrew::Attestation.verify_bottle_bundles(
+            attestation_bundles, tar_gz_sha256,
+            Bottle::Filename.new(formula_name, PkgVersion.parse(bottle_hash["formula"]["pkg_version"]),
+                                 bottle_tag, rebuild),
+            # Homebrew/core is the only tap with a trust policy.
+            formula_core_tap ? Homebrew::Attestation::HOMEBREW_CORE_REPO : source_org_repo
+          ).first
+        rescue Homebrew::Attestation::InvalidAttestationError => e
+          odie "#{local_file} has no valid attestation bundle!\n#{e.message}"
+        end
+      end
 
       tab = tag_hash["tab"]
       architecture = TAB_ARCH_TO_PLATFORM_ARCHITECTURE[tab["arch"].presence || bottle_tag.standardized_arch.to_s]
@@ -406,6 +452,8 @@ class GitHubPackages
           "org.opencontainers.image.created"       => created_date,
           "org.opencontainers.image.documentation" => documentation,
           "org.opencontainers.image.title"         => "#{formula_full_name} #{tag}",
+          # Not in `descriptor_annotations_hash`, which the image index repeats for every bottle.
+          ATTESTATION_ANNOTATION                   => attestation,
         },
       ).compact_blank.sort.to_h
 
@@ -428,9 +476,10 @@ class GitHubPackages
       }
       validate_schema!(IMAGE_MANIFEST_SCHEMA_URI, image_manifest)
       manifest_json_sha256, manifest_json_size = write_hash(blobs, image_manifest)
+      raise "Image manifest too large!" if manifest_json_size >= MANIFEST_SIZE_LIMIT
 
       {
-        mediaType:   "application/vnd.oci.image.manifest.v1+json",
+        mediaType:   MANIFEST_MEDIA_TYPE,
         digest:      "sha256:#{manifest_json_sha256}",
         size:        manifest_json_size,
         platform:    all_bottle ? nil : platform_hash,
@@ -440,34 +489,50 @@ class GitHubPackages
 
     image_index = {
       schemaVersion: 2,
-      manifests:,
+      manifests:     manifests + new_manifests,
       annotations:   formula_annotations_hash,
     }
     validate_schema!(IMAGE_INDEX_SCHEMA_URI, image_index)
     index_json_sha256, index_json_size = write_hash(blobs, image_index)
-    raise "Image index too large!" if index_json_size >= 4 * 1024 * 1024 # GitHub will error 500 if too large
+    raise "Image index too large!" if index_json_size >= MANIFEST_SIZE_LIMIT
 
     index_json = {
       schemaVersion: 2,
       manifests:     [{
-        mediaType:   "application/vnd.oci.image.index.v1+json",
+        mediaType:   INDEX_MEDIA_TYPE,
         digest:      "sha256:#{index_json_sha256}",
         size:        index_json_size,
         annotations: { "org.opencontainers.image.ref.name" => version_rebuild },
       }],
     }
+    index_json[:manifests].concat(new_manifests) if base_index
     validate_schema!(IMAGE_INDEX_SCHEMA_URI, index_json)
     write_hash(root, index_json, "index.json")
 
     package_name = "#{GitHubPackages.repo_without_prefix(repo)}/#{image_name}"
+    base_index_sha256 = Digest::SHA256.hexdigest(base_index) if base_index
     Image.new(root:, uri: image_uri, index_sha256: index_json_sha256, base_index_sha256:,
+              new_manifest_digests: new_manifests.map { |manifest| manifest.fetch(:digest) },
               package_url: "https://github.com/orgs/#{org}/packages/container/package/#{package_name}")
   end
 
   sig { params(user: String, token: String, skopeo: Pathname, image: Image, dry_run: T::Boolean).void }
   def upload_image(user, token, skopeo, image, dry_run:)
+    source = "oci:#{image.root}"
+    source += ":@0" if image.base_index_sha256
+    copy_image(user, token, skopeo, source, image.uri, multi_arch: image.base_index_sha256 ? "index-only" : "all",
+                                                       dry_run:)
+    ohai "Uploaded to #{image.package_url}" unless dry_run
+  end
+
+  sig {
+    params(user: String, token: String, skopeo: Pathname, source: String, destination: String,
+           multi_arch: String, dry_run: T::Boolean).void
+  }
+  def copy_image(user, token, skopeo, source, destination, multi_arch:, dry_run:)
     puts
-    args = ["copy", "--retry-times=3", "--format=oci", "--all", "--preserve-digests", "oci:#{image.root}", image.uri]
+    args = ["copy", "--retry-times=3", "--format=oci", "--multi-arch=#{multi_arch}", "--preserve-digests",
+            source, destination]
     if dry_run
       puts "#{skopeo} #{args.join(" ")} --dest-creds=#{user}:$HOMEBREW_GITHUB_PACKAGES_TOKEN"
     else
@@ -481,9 +546,123 @@ class GitHubPackages
         Utils.exponential_backoff_sleep(retry_count)
         retry
       end
-
-      ohai "Uploaded to #{image.package_url}"
     end
+  end
+
+  # The `Authorization` header to read an image's manifests with and, unless
+  # this is a dry run, to push them with.
+  sig { params(image: String, dry_run: T::Boolean).returns(String) }
+  def authorization(image, dry_run:)
+    return HOMEBREW_GITHUB_PACKAGES_AUTH if dry_run
+
+    user = Homebrew::EnvConfig.github_packages_user
+    token = Homebrew::EnvConfig.github_packages_token
+    raise UsageError, "HOMEBREW_GITHUB_PACKAGES_USER is unset." if user.blank?
+    raise UsageError, "HOMEBREW_GITHUB_PACKAGES_TOKEN is unset." if token.blank?
+
+    # `curl` is given an `Authorization` header on standard input, not as an argument.
+    credentials = "Authorization: Basic #{["#{user}:#{token}"].pack("m0")}"
+    response = Utils::Curl.curl(
+      "--header", credentials,
+      "https://#{URL_DOMAIN}/token?service=#{URL_DOMAIN}&scope=repository:#{image}:pull,push",
+      secrets: [credentials], print_stdout: false
+    )
+    token = JSON.parse(response.stdout).fetch("token")
+    "Bearer #{token}"
+  end
+
+  # A manifest as GitHub Packages serves it. Reading one downloads no bottle.
+  sig { params(authorization: String, image: String, reference: String, media_type: String).returns(String) }
+  def manifest(authorization, image, reference, media_type)
+    manifest = Utils::Curl.curl("--location", "--header", "Authorization: #{authorization}",
+                                "--header", "Accept: #{media_type}", "#{URL_PREFIX}#{image}/manifests/#{reference}",
+                                secrets: [authorization], print_stdout: false).stdout
+    if reference.start_with?("sha256:") && reference != "sha256:#{Digest::SHA256.hexdigest(manifest)}"
+      raise "#{image}@#{reference} does not match its digest!"
+    end
+
+    manifest
+  end
+
+  # Publishes attestation bundles for bottles that are already uploaded, without
+  # downloading or uploading a bottle. Each bottle gets a new manifest that only
+  # adds its bundle and the image tag gets a new index that only lists those
+  # manifests in place of the ones they replace.
+  #
+  # `index` is the image index the bottle block pins and `manifests` the
+  # manifests it lists, by SHA-256. `bundles` has the valid bundles of each to
+  # replace, the one to publish first.
+  #
+  # @return the SHA-256 of the new image index, for the bottle block to pin
+  sig {
+    params(image: String, tag: String, index: String, manifests: T::Hash[String, String],
+           bundles: T::Hash[String, T::Array[String]], dry_run: T::Boolean).returns(String)
+  }
+  def add_attestations(image, tag, index, manifests, bundles, dry_run:)
+    directory = Pathname(Dir.mktmpdir("attestations-", HOMEBREW_TEMP))
+    image_index = JSON.parse(index)
+    # Written back as it was published, the index changes below in its new manifests' digests and sizes alone.
+    if JSON.pretty_generate(image_index) != index
+      raise "#{image}:#{tag} image index cannot be rewritten byte for byte!"
+    end
+
+    authorization = self.authorization(image, dry_run:)
+    tagged_index = manifest(authorization, image, tag, INDEX_MEDIA_TYPE)
+    # The index with only the manifests the tag already lists, of an earlier run that stopped before it was pinned.
+    resumed_index = JSON.parse(index)
+    uploads = image_index.fetch("manifests").zip(resumed_index.fetch("manifests")).filter_map do |descriptor, resumed|
+      sha256 = descriptor.fetch("digest").delete_prefix("sha256:")
+      next unless (valid_bundles = bundles[sha256])
+
+      replacements = valid_bundles.map do |bundle|
+        image_manifest = JSON.parse(published = manifests.fetch(sha256))
+        annotations = image_manifest.fetch("annotations").merge(ATTESTATION_ANNOTATION => bundle).sort.to_h
+        # Without its bundle the new manifest is the published one, byte for byte.
+        unchanged = image_manifest.merge("annotations" => annotations.except(ATTESTATION_ANNOTATION))
+        if JSON.pretty_generate(unchanged) != published
+          raise "#{image}@sha256:#{sha256} would change in more than its attestation bundle!"
+        end
+
+        write_hash(directory, image_manifest.merge("annotations" => annotations))
+      end
+      # An earlier run that stopped before its bottle block was pinned may have published
+      # another of the bundles, which a later listing no longer puts first.
+      published = replacements.find { |replacement, _| tagged_index.include?("sha256:#{replacement}") }
+      new_sha256, size = published || replacements.fetch(0)
+      raise "Image manifest too large!" if size >= MANIFEST_SIZE_LIMIT
+
+      [descriptor, (resumed if published)].each { |d| d&.merge!("digest" => "sha256:#{new_sha256}", "size" => size) }
+      ["sha256:#{new_sha256}", MANIFEST_MEDIA_TYPE, directory/new_sha256]
+    end
+    index_sha256, index_size = write_hash(directory, image_index)
+    raise "Image index too large!" if index_size >= MANIFEST_SIZE_LIMIT
+
+    tagged_sha256 = Digest::SHA256.hexdigest(tagged_index)
+    # An earlier run published this index and stopped before its bottle block was pinned.
+    return index_sha256 if tagged_sha256 == index_sha256
+    # e.g. `--keep-old` added bottles to the index and their bottle block is not yet merged.
+    if tagged_index != JSON.pretty_generate(resumed_index)
+      raise "#{image}:#{tag} is no longer the image index its bottle block pins!"
+    end
+
+    # The index goes last, so that it never lists a manifest GitHub Packages does not have.
+    [*uploads, [tag, INDEX_MEDIA_TYPE, directory/index_sha256]].each do |reference, media_type, path|
+      url = "#{URL_PREFIX}#{image}/manifests/#{reference}"
+      if dry_run
+        puts "curl --request PUT --header 'Content-Type: #{media_type}' --data-binary @#{path} #{url}"
+      else
+        Utils::Curl.curl("--request", "PUT", "--header", "Authorization: #{authorization}",
+                         "--header", "Content-Type: #{media_type}", "--data-binary", "@#{path}", url,
+                         secrets: [authorization], print_stdout: false)
+      end
+    end
+    if !dry_run && Digest::SHA256.hexdigest(manifest(authorization, image, tag, INDEX_MEDIA_TYPE)) != index_sha256
+      raise "#{image}:#{tag} is not the image index that was pushed!"
+    end
+
+    index_sha256
+  ensure
+    FileUtils.rm_rf directory if directory && !dry_run
   end
 
   private
@@ -560,27 +739,18 @@ class GitHubPackages
     exit 1
   end
 
-  sig { params(user: String, token: String, skopeo: Pathname, image_uri: String, root: Pathname, dry_run: T::Boolean).void }
-  def download(user, token, skopeo, image_uri, root, dry_run:)
-    puts
-    args = ["copy", "--all", image_uri.to_s, "oci:#{root}"]
-    if dry_run
-      puts "#{skopeo} #{args.join(" ")} --src-creds=#{user}:$HOMEBREW_GITHUB_PACKAGES_TOKEN"
-    else
-      args << "--src-creds=#{user}:#{token}"
-      system_command!(skopeo, verbose: true, print_stdout: true, args:)
-    end
-  end
-
+  # The block is given the SHA-256 of the image index of an image whose upload is skipped as it is already uploaded.
   sig {
     params(
       user: String, token: String, skopeo: Pathname, _formula_full_name: String,
-      bottle_hash: T::Hash[String, T.untyped], keep_old: T::Boolean, dry_run: T::Boolean, warn_on_error: T::Boolean
+      bottle_hash: T::Hash[String, T.untyped], keep_old: T::Boolean, dry_run: T::Boolean, warn_on_error: T::Boolean,
+      _already_uploaded: T.nilable(T.proc.params(index_sha256: String).void)
     ).returns(
-      T.nilable([String, String, String, Version, Integer, String, String, String, T::Boolean, T.nilable(String)]),
+      T.nilable([String, String, String, Version, Integer, String, String, String, T.nilable(String)]),
     )
   }
-  def preupload_check(user, token, skopeo, _formula_full_name, bottle_hash, keep_old:, dry_run:, warn_on_error:)
+  def preupload_check(user, token, skopeo, _formula_full_name, bottle_hash, keep_old:, dry_run:, warn_on_error:,
+                      &_already_uploaded)
     formula_name = bottle_hash["formula"]["name"]
 
     _, org, repo, = *bottle_hash["bottle"]["root_url"].match(URL_REGEX)
@@ -599,10 +769,11 @@ class GitHubPackages
     inspect_args = ["inspect", "--raw", image_uri.to_s]
     if dry_run
       puts "#{skopeo} #{inspect_args.join(" ")} --creds=#{user}:$HOMEBREW_GITHUB_PACKAGES_TOKEN"
-    else
+    end
+    if !dry_run || keep_old
       inspect_args << "--creds=#{user}:#{token}"
       inspect_result = system_command(skopeo, print_stderr: false, args: inspect_args)
-      index_sha256 = Digest::SHA256.hexdigest(inspect_result.stdout) if inspect_result.status.success?
+      base_index = inspect_result.stdout if inspect_result.status.success?
 
       # Order here is important.
       if !inspect_result.status.success? && !inspect_result.stderr.match?(/(name|manifest) unknown/)
@@ -613,14 +784,19 @@ class GitHubPackages
         else
           odie "#{image_uri} inspection returned an error!\n#{inspect_result.stderr}"
         end
-      elsif keep_old
-        # If the tag doesn't exist, ignore `--keep-old`.
-        keep_old = false unless inspect_result.status.success?
-        # Otherwise, do nothing - the tag already existing is expected behaviour for --keep-old.
-      elsif inspect_result.status.success?
+      elsif !keep_old && base_index
         # The tag already exists and we are not passing `--keep-old`.
         if warn_on_error
           opoo "#{image_uri} already exists, skipping upload!"
+          # A bottle block can only pin an image index that lists every bottle in it.
+          listed = JSON.parse(inspect_result.stdout).fetch("manifests", []).map do |descriptor|
+            descriptor.fetch("annotations", {}).values_at("org.opencontainers.image.ref.name",
+                                                          "sh.brew.bottle.digest")
+          end
+          bottles = bottle_hash["bottle"]["tags"].map do |bottle_tag, tag_hash|
+            [GitHubPackages.version_rebuild(version, rebuild, bottle_tag), tag_hash["sha256"]]
+          end
+          yield Digest::SHA256.hexdigest(base_index) if block_given? && (bottles - listed).empty?
           return
         else
           odie "#{image_uri} already exists!"
@@ -628,7 +804,7 @@ class GitHubPackages
       end
     end
 
-    [formula_name, org, repo, version, rebuild, version_rebuild, image_name, image_uri, keep_old, index_sha256]
+    [formula_name, org, repo, version, rebuild, version_rebuild, image_name, image_uri, base_index]
   end
 
   sig { params(directory: Pathname, hash: T::Hash[T.any(String, Symbol), T.untyped], filename: T.nilable(String)).returns([String, Integer]) }
@@ -640,6 +816,6 @@ class GitHubPackages
     path.unlink if path.exist?
     path.write(json)
 
-    [sha256, json.size]
+    [sha256, json.bytesize]
   end
 end

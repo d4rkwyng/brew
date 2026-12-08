@@ -135,7 +135,8 @@ module Homebrew
       backfill_cutoff = BACKFILL_CUTOFF.to_time
       policies = [
         Policy.new(repository: HOMEBREW_CORE_REPO, repository_id: "52855516", owner_id: "1503512",
-                   workflows:  %w[publish-commit-bottles.yml dispatch-build-bottle.yml dispatch-rebottle.yml],
+                   workflows:  %w[publish-commit-bottles.yml dispatch-build-bottle.yml dispatch-rebottle.yml
+                                  create-replacement-pr.yml],
                    refs:       { "refs/heads/main" => nil, "refs/heads/master" => core_master_cutoff }),
         Policy.new(repository: BACKFILL_REPO, repository_id: "754716714", owner_id: "2314423",
                    workflows:  %w[backfill_signatures.yml],
@@ -344,7 +345,9 @@ module Homebrew
         raise InvalidAttestationError, "invalid checkpoint note" if !note || !signatures
 
         origin, checkpoint_size, checkpoint_root, *extra_lines = note.split("\n")
-        check(!origin.to_s.empty? && extra_lines.empty? && checkpoint_size == proof.tree_size.to_s &&
+        # Rekor signed a `Timestamp:` line in its checkpoints until early 2024.
+        check(!origin.to_s.empty? && extra_lines.join("\n").match?(/\A(?:Timestamp: \d+)?\z/) &&
+              checkpoint_size == proof.tree_size.to_s &&
               checkpoint_root == proof.encoded_root_hash, "checkpoint does not match inclusion proof")
         check(signatures.end_with?("\n"), "invalid checkpoint signatures")
         verified = signatures.lines.map do |line|

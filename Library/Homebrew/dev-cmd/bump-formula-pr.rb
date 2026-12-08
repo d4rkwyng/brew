@@ -546,11 +546,19 @@ module Homebrew
           repo = Regexp.last_match(2)
           tag = Regexp.last_match(3)
           release_id = "#{owner}/#{repo}/#{tag}"
+          release_url = "#{GitHub::API_URL}/repos/#{owner}/#{repo}/releases/tags/#{tag}"
           github_release_data = begin
-            GitHub::API.open_rest("#{GitHub::API_URL}/repos/#{owner}/#{repo}/releases/tags/#{tag}")
+            GitHub::API.open_rest(release_url)
           rescue GitHub::API::HTTPNotFoundError
             # If this is a 404: we can't do anything.
             nil
+          rescue GitHub::API::AuthenticationFailedError => e
+            raise unless e.message.match?(GitHub::API::GITHUB_IP_ALLOWLIST_ERROR)
+
+            # An organisation's IP allow list only applies to authenticated requests,
+            # so public release data can still be read without credentials.
+            # Errors from this retry are not rescued: missing release notes should fail the bump.
+            GitHub::API.open_rest(release_url, authenticated: false)
           end
 
           if github_release_data.present? && github_release_data["body"].present? &&
@@ -580,15 +588,15 @@ module Homebrew
       # Whether platform or conditional source declarations prevent checking patches against one release.
       sig { params(formula_ast: Utils::AST::FormulaAST).returns(T::Boolean) }
       def patch_source_ambiguous?(formula_ast)
-        formula_ast.patch_scope_nodes.any? do |node|
+        formula_ast.scoped_nodes.any? do |node|
           if node.is_a?(Utils::AST::SendNode)
             node.method_name == :url && node.each_ancestor(:block).any? do |parent|
-              Utils::AST::FormulaAST::PATCH_PLATFORM_BLOCKS.include?(parent.method_name)
+              OnSystem::BLOCK_NAMES.include?(parent.method_name)
             end
           elsif !node.is_a?(Utils::AST::BlockNode) && !node.def_type? && !node.defs_type?
             node.each_descendant(:send).any? do |call|
               call.method_name == :url && call.each_ancestor(:block).all? do |parent|
-                [:stable, *Utils::AST::FormulaAST::PATCH_PLATFORM_BLOCKS].include?(parent.method_name)
+                [:stable, *OnSystem::BLOCK_NAMES].include?(parent.method_name)
               end
             end
           end
