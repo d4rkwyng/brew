@@ -1,4 +1,4 @@
-# typed: false
+# typed: true
 # frozen_string_literal: true
 
 require "diagnostic"
@@ -58,6 +58,7 @@ RSpec.describe Homebrew::Diagnostic::Checks do
 
   specify "#check_access_directories" do
     skip "User is root so everything is writable." if Process.euid.zero?
+    modes = {}
     begin
       dirs = [
         HOMEBREW_CACHE,
@@ -66,7 +67,6 @@ RSpec.describe Homebrew::Diagnostic::Checks do
         HOMEBREW_LOGS,
         HOMEBREW_LOCKS,
       ]
-      modes = {}
       dirs.each do |dir|
         modes[dir] = dir.stat.mode & 0777
         dir.chmod 0555
@@ -84,18 +84,18 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     sep = File::PATH_SEPARATOR
     # ensure /usr/bin is before HOMEBREW_PREFIX/bin in the PATH
     ENV["PATH"] = "/usr/bin#{sep}#{bin}#{sep}" +
-                  ENV["PATH"].gsub(%r{(?:^|#{sep})(?:/usr/bin|#{bin})}, "")
+                  ENV.fetch("PATH").gsub(%r{(?:^|#{sep})(?:/usr/bin|#{bin})}, "")
 
     # ensure there's at least one file with the same name in both /usr/bin/ and
     # HOMEBREW_PREFIX/bin/
-    (bin/File.basename(Dir["/usr/bin/*"].first)).mkpath
+    (bin/File.basename(Dir["/usr/bin/*"].fetch(0))).mkpath
 
     expect(checks.check_user_path_1&.to_s)
       .to match("/usr/bin occurs before #{HOMEBREW_PREFIX}/bin")
   end
 
   specify "#check_user_path_2" do
-    ENV["PATH"] = ENV["PATH"].gsub \
+    ENV["PATH"] = ENV.fetch("PATH").gsub \
       %r{(?:^|#{File::PATH_SEPARATOR})#{HOMEBREW_PREFIX}/bin}o, ""
 
     expect(checks.check_user_path_1&.to_s).to be_nil
@@ -109,7 +109,7 @@ RSpec.describe Homebrew::Diagnostic::Checks do
 
     homebrew_path =
       "#{HOMEBREW_PREFIX}/bin#{File::PATH_SEPARATOR}" +
-      ENV["HOMEBREW_PATH"].gsub(/(?:^|#{Regexp.escape(File::PATH_SEPARATOR)})#{Regexp.escape(sbin)}/, "")
+      ENV.fetch("HOMEBREW_PATH").gsub(/(?:^|#{Regexp.escape(File::PATH_SEPARATOR)})#{Regexp.escape(sbin)}/, "")
     stub_const("ORIGINAL_PATHS", PATH.new(homebrew_path).filter_map { |path| Pathname.new(path).expand_path })
 
     expect(checks.check_user_path_1&.to_s).to be_nil
@@ -429,20 +429,59 @@ RSpec.describe Homebrew::Diagnostic::Checks do
   describe "#check_for_unlinked_but_not_keg_only" do
     before { (HOMEBREW_CELLAR/"testball/1.0").mkpath }
 
-    it "asks to link a keg whose formula is available" do
-      formula_path = CoreTap.instance.new_formula_path("testball")
+    def write_core_formula(name, body = "")
+      formula_path = CoreTap.instance.new_formula_path(name)
       formula_path.dirname.mkpath
       formula_path.write <<~RUBY
-        class Testball < Formula
-          url "https://brew.sh/testball-1.0.tar.gz"
+        class #{Formulary.class_s(name)} < Formula
+          url "https://brew.sh/#{name}-1.0.tar.gz"
+          #{body}
         end
       RUBY
+    end
+
+    it "asks to link a keg whose formula is available" do
+      write_core_formula("testball")
 
       expect(checks.check_for_unlinked_but_not_keg_only&.to_s).to match("Run `brew link` on these:\n  testball")
     end
 
     it "skips a keg whose formula was removed" do
       expect(checks.check_for_unlinked_but_not_keg_only).to be_nil
+    end
+
+    context "when the formula conflicts with another formula" do
+      before do
+        write_core_formula("testball", 'conflicts_with "conflictball", because: "both install `ball`"')
+        write_core_formula("conflictball")
+      end
+
+      def link_conflictball
+        conflicting_keg = HOMEBREW_CELLAR/"conflictball/1.0"
+        conflicting_keg.mkpath
+        (HOMEBREW_LINKED_KEGS/"conflictball").make_relative_symlink(conflicting_keg)
+        (HOMEBREW_PREFIX/"opt/conflictball").make_relative_symlink(conflicting_keg)
+      end
+
+      it "says `brew link` cannot be run while the conflicting formula is linked" do
+        link_conflictball
+
+        expect(checks.check_for_unlinked_but_not_keg_only&.remediation&.text).to eq <<~EOS
+          `brew link` cannot be run on these while their conflicts are linked:
+            testball (conflicts with conflictball)
+        EOS
+      end
+
+      it "asks to link the keg while the conflicting formula is not linked" do
+        expect(checks.check_for_unlinked_but_not_keg_only&.remediation&.commands).to eq(["brew link testball"])
+      end
+
+      it "asks to link the keg when the conflict is in a tap that is not installed" do
+        write_core_formula("testball", 'conflicts_with "absent/tap/conflictball", because: "both install `ball`"')
+        link_conflictball
+
+        expect(checks.check_for_unlinked_but_not_keg_only&.remediation&.commands).to eq(["brew link testball"])
+      end
     end
   end
 
@@ -571,5 +610,49 @@ RSpec.describe Homebrew::Diagnostic::Checks do
         brew reinstall --cask --force google-chrome
         brew reinstall --cask --force docker-desktop
     EOS
+  end
+
+  describe "duplicate names", :no_api do
+    let(:tap) { Tap.fetch("homebrew", "foo") }
+
+    before { ENV.delete("HOMEBREW_TEST_BOT") }
+
+    specify "#check_for_duplicate_formulae" do
+      [CoreTap.instance.new_formula_path("testball"), tap.new_formula_path("testball")].each do |path|
+        path.dirname.mkpath
+        path.write <<~RUBY
+          class Testball < Formula
+            url "https://brew.sh/testball-1.0.tar.gz"
+          end
+        RUBY
+      end
+
+      expect(checks.check_for_duplicate_formulae&.to_s).to eq <<~EOS.rstrip
+        The following formulae have the same name as core formulae:
+          homebrew/foo/testball
+
+        Some of these can be resolved with:
+          brew untap homebrew/foo
+      EOS
+    end
+
+    specify "#check_for_duplicate_casks" do
+      [CoreCaskTap.instance.new_cask_path("testcask"), tap.new_cask_path("testcask")].each do |path|
+        path.dirname.mkpath
+        path.write <<~RUBY
+          cask "testcask" do
+            version "1.0"
+          end
+        RUBY
+      end
+
+      expect(checks.check_for_duplicate_casks&.to_s).to eq <<~EOS.rstrip
+        The following casks have the same name as core casks:
+          homebrew/foo/testcask
+
+        Some of these can be resolved with:
+          brew untap homebrew/foo
+      EOS
+    end
   end
 end

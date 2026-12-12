@@ -1,4 +1,4 @@
-# typed: false
+# typed: true
 # frozen_string_literal: true
 
 require "livecheck/livecheck"
@@ -741,8 +741,8 @@ RSpec.describe Homebrew::Livecheck do
           a_string_matching(/Throttle: +4 versions/)
           .and(matching(/Matched Throttled Versions:\n0.0.4 => #<Version 0.0.4>/)),
         ).to_stdout
-      expect(f_result[:latest]).to eq(Version.new("0.0.5"))
-      expect(f_result[:latest_throttled]).to eq(Version.new("0.0.4"))
+      expect(f_result&.dig(:latest)).to eq(Version.new("0.0.5"))
+      expect(f_result&.dig(:latest_throttled)).to eq(Version.new("0.0.4"))
 
       c_result = T.let(nil, T.nilable(T::Hash[Symbol, T.nilable(Version)]))
       expect { c_result = livecheck.latest_version(c_throttle_rate, debug: true) }
@@ -750,8 +750,8 @@ RSpec.describe Homebrew::Livecheck do
           a_string_matching(/Throttle: +4 versions/)
           .and(matching(/Matched Throttled Versions:\n0.0.4/)),
         ).to_stdout
-      expect(c_result[:latest]).to eq(Version.new("0.0.5"))
-      expect(c_result[:latest_throttled]).to eq(Version.new("0.0.4"))
+      expect(c_result&.dig(:latest)).to eq(Version.new("0.0.5"))
+      expect(c_result&.dig(:latest_throttled)).to eq(Version.new("0.0.4"))
     end
 
     it "does not set `latest_throttled` when there are no throttled versions and throttle interval has not elapsed" do
@@ -762,8 +762,8 @@ RSpec.describe Homebrew::Livecheck do
       f_result = T.let(nil, T.nilable(T::Hash[Symbol, T.nilable(Version)]))
       expect { f_result = livecheck.latest_version(f_throttle_days, debug: true) }
         .to output(a_string_matching(/Throttle: +1 day/)).to_stdout
-      expect(f_result[:latest]).to eq(latest_version)
-      expect(f_result[:latest_throttled]).to be_nil
+      expect(f_result&.dig(:latest)).to eq(latest_version)
+      expect(f_result&.dig(:latest_throttled)).to be_nil
 
       c_result = livecheck.latest_version(c_throttle_days)
       expect(c_result[:latest]).to eq(latest_version)
@@ -780,15 +780,54 @@ RSpec.describe Homebrew::Livecheck do
         .to output(
           a_string_matching(/Throttle: +1 day/)
           .and(
-            matching(/Matched Throttled Versions:\n#{Regexp.escape(latest_version)} \(throttle interval elapsed\)/),
+            matching(
+              /Matched Throttled Versions:\n#{Regexp.escape(latest_version.to_s)} \(throttle interval elapsed\)/,
+            ),
           ),
         ).to_stdout
-      expect(f_result[:latest]).to eq(latest_version)
-      expect(f_result[:latest_throttled]).to eq(latest_version)
+      expect(f_result&.dig(:latest)).to eq(latest_version)
+      expect(f_result&.dig(:latest_throttled)).to eq(latest_version)
 
       c_result = livecheck.latest_version(c_throttle_days)
       expect(c_result[:latest]).to eq(latest_version)
       expect(c_result[:latest_throttled]).to eq(latest_version)
+    end
+  end
+
+  describe "::resource_version" do
+    let(:f_strategy_block_error) do
+      formula("test_strategy_block_error") do
+        T.bind(self, T.class_of(Formula))
+        desc "Test formula with a resource strategy block that raises"
+        url "https://brew.sh/test-0.0.1.tgz"
+
+        resource "foo" do
+          url "https://brew.sh/foo-1.0.tar.gz"
+          sha256 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+          livecheck do
+            url "https://brew.sh/test/releases"
+            regex(/foo[._-]v?\d+(?:\.\d+)+\.t/i)
+            strategy :page_match do |_page|
+              raise "strategy block error"
+            end
+          end
+        end
+      end
+    end
+
+    it "returns the error when a strategy block raises" do
+      allow(Homebrew::Livecheck::Strategy).to receive(:page_content).and_return({ content: "1.2.3" })
+
+      expect(livecheck.resource_version(f_strategy_block_error.resources.first, "0.0.1", json: true, quiet: true))
+        .to eq({
+          resource: "foo",
+          status:   "error",
+          messages: ["strategy block error"],
+          meta:     {
+            livecheck_defined: true,
+          },
+        })
     end
   end
 
