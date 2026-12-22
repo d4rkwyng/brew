@@ -510,31 +510,36 @@ RSpec.describe FormulaInstaller do
         allow(installer).to receive_messages(effective_build_options_for: build_options, install_bottle_for?: true)
       end
 
-      def select_bottle(system)
+      # No determine_bottle_tab_attributes call: the dependency list is also computed before
+      # the bottle's tab is read, and must already use the bottle's macOS then.
+      def select_bottle(system, pour: true)
         tag = Utils::Bottles::Tag.new(system:, arch: :x86_64)
         bottle = instance_double(Bottle, tab_attributes: {}, tag:)
-        allow(installer).to receive(:api_bottle).and_return(bottle)
-        installer.determine_bottle_tab_attributes
+        allow(installer).to receive_messages(api_bottle: bottle, pour_bottle?: pour)
+      end
+
+      def expect_bottle_os_version(version)
+        expect(dependency).to receive(:satisfied?).with(
+          minimum_version:   nil,
+          minimum_revision:  nil,
+          bottle_os_version: version,
+        ).and_return(false)
+        installer.expand_dependencies_for_formula(f)
       end
 
       it "resolves dependencies for the macOS in the bottle's tag" do
         select_bottle(:sonoma)
-        expect(dependency).to receive(:satisfied?).with(
-          minimum_version:   nil,
-          minimum_revision:  nil,
-          bottle_os_version: "macOS 14",
-        ).and_return(false)
-        installer.expand_dependencies_for_formula(f)
+        expect_bottle_os_version("macOS 14")
       end
 
       it "uses the running macOS for a bottle for all systems" do
         select_bottle(:all)
-        expect(dependency).to receive(:satisfied?).with(
-          minimum_version:   nil,
-          minimum_revision:  nil,
-          bottle_os_version: nil,
-        ).and_return(false)
-        installer.expand_dependencies_for_formula(f)
+        expect_bottle_os_version(nil)
+      end
+
+      it "uses the running macOS when building from source" do
+        select_bottle(:sonoma, pour: false)
+        expect_bottle_os_version(nil)
       end
     end
   end

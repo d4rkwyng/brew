@@ -394,18 +394,25 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
         # This ensures that when installing older bottles (e.g. Sonoma bottle on Sequoia),
         # we resolve dependencies according to the bottle's built OS, not the current OS.
         @bottle_built_os_version = bottle_tab_attributes.dig("built_on", "os_version")
-        # Intelbrew: bottles on GitHub Releases have no GitHub Packages manifest, so no tab
-        # attributes. Fall back to the macOS version in the bottle's tag, so that a Sonoma
-        # bottle on Sequoia still gets the dependencies it was built with (e.g. expat).
-        @bottle_built_os_version ||= bottle_tag_os_version(bottle)
       end
     rescue Resource::BottleManifest::Error
       # If we can't get the bottle manifest, assume a full dependencies install.
     end
   end
 
-  sig { params(bottle: Bottle).returns(T.nilable(String)) }
-  def bottle_tag_os_version(bottle)
+  # Intelbrew: bottles on GitHub Releases have no GitHub Packages manifest, so no tab
+  # attributes and no built_on os_version. When pouring, fall back to the macOS version in
+  # the bottle's tag, so that a Sonoma bottle on Sequoia still gets the dependencies it was
+  # built with (e.g. `uses_from_macos "expat", since: :sequoia`). Used directly when
+  # expanding, so it also holds for a dependency list computed before the bottle's tab.
+  sig { returns(T.nilable(String)) }
+  def dependency_bottle_os_version
+    return @bottle_built_os_version if @bottle_built_os_version
+    return unless pour_bottle?
+
+    bottle = selected_bottle
+    return if bottle.nil? || bottle.tag.system == :all
+
     "macOS #{MacOSVersion.from_symbol(bottle.tag.system)}"
   rescue MacOSVersion::Error
     nil
@@ -810,6 +817,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     # Cache for this expansion only. FormulaInstaller has a lot of inputs which can alter expansion.
     cache_key = "FormulaInstaller-#{formula.full_name}-#{Time.now.to_f}"
     formula_cache = T.let({}, T::Hash[Dependency, Formula])
+    bottle_os_version = dependency_bottle_os_version
     satisfied_cache = T.let(
       {},
       T::Hash[T::Array[T.nilable(T.any(Dependency, String, Integer))], T::Boolean],
@@ -826,7 +834,6 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
       minimum_version = @bottle_tab_runtime_dependencies.dig(dep.name, "version").presence
       minimum_version = Version.new(minimum_version) if minimum_version
       minimum_revision = @bottle_tab_runtime_dependencies.dig(dep.name, "revision")&.to_i
-      bottle_os_version = @bottle_built_os_version
 
       next Dependable::PRUNE if dep.prune_from_option?(build) || ((dep.build? || dep.test?) && !keep_build_test)
 
