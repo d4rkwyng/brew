@@ -57,6 +57,16 @@ RSpec.describe Homebrew::Cmd::UpdateReport do
     ) { described_class.new(["--quiet"]).run }
   end
 
+  it "does not ask Intelbrew users to unset HOMEBREW_NO_INSTALL_FROM_API" do
+    allow(Homebrew::Settings).to receive(:read).with("installfromapimessage").and_return(nil)
+    allow(Homebrew::EnvConfig).to receive_messages(
+      no_install_from_api?:                   true,
+      automatically_set_no_install_from_api?: false,
+      core_git_remote:                        "https://github.com/d4rkwyng/intelbrew-core",
+    )
+    expect { described_class.new([]).install_from_api_message }.not_to output.to_stdout
+  end
+
   it "refuses an update revision that is not a Git revision" do
     expect do
       with_env(

@@ -85,10 +85,11 @@ homebrew-update-reset()
     # shellcheck disable=SC2154
     if [[ "${DIR}" == "${HOMEBREW_REPOSITORY}" &&
       (-n "${HOMEBREW_UPDATE_TO_TAG}" ||
-      (-z "${HOMEBREW_DEVELOPER}" && -z "${HOMEBREW_DEV_CMD_RUN}")) ]]
+      -z "${HOMEBREW_DEVELOPER}") ]] # Intelbrew: devcmdrun alone keeps release tags (see update.sh)
     then
       local latest_git_tag
-      latest_git_tag="$(git -C "${DIR}" tag --list --sort="-version:refname" | head -n1)"
+      # Intelbrew: only version tags, as in update.sh (the fork also has archive/... tags).
+      latest_git_tag="$(git -C "${DIR}" tag --list --sort="-version:refname" | grep -m 1 '^[0-9]*\.[0-9]*\.[0-9]*$')"
 
       git -C "${DIR}" checkout --force -B stable "refs/tags/${latest_git_tag}"
     else

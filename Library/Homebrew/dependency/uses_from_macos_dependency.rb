@@ -61,7 +61,7 @@ class UsesFromMacOSDependency < Dependency
         # Version::NULL is always treated as less than any other version.
         Version::NULL
       else
-        MacOSVersion.from_symbol(Homebrew::SimulateSystem.current_os)
+        intelbrew_os_cap(MacOSVersion.from_symbol(Homebrew::SimulateSystem.current_os))
       end
 
       since_os = begin
@@ -75,6 +75,22 @@ class UsesFromMacOSDependency < Dependency
     end
 
     false
+  end
+
+  # Intelbrew: its bottles are built on Sonoma and poured on Sonoma and newer. Formula#deps
+  # drops a `uses_from_macos "x", since: :sequoia` dependency on Sequoia before any bottle
+  # is looked at, so a Sonoma bottle linked against Homebrew's x (python@3.15 and expat)
+  # found it missing. On Intel with the Intelbrew core tap, judge `since:` bounds as on
+  # Sonoma at the newest; a source build on a newer macOS then also uses Homebrew's x.
+  INTELBREW_BOTTLE_OS = T.let(MacOSVersion.from_symbol(:sonoma).freeze, MacOSVersion)
+
+  sig { params(os: MacOSVersion).returns(MacOSVersion) }
+  def intelbrew_os_cap(os)
+    return os if Homebrew::SimulateSystem.simulating?
+    return os unless ::Hardware::CPU.intel?
+    return os unless Homebrew::EnvConfig.core_git_remote.include?("d4rkwyng/intelbrew-core")
+
+    [os, INTELBREW_BOTTLE_OS].min
   end
 
   sig { override.returns(T::Boolean) }

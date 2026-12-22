@@ -32,6 +32,14 @@ RSpec.describe Utils::Output do
       end
     end
 
+    it "directs a Tier 3 failure on Intelbrew to Intelbrew's tracker" do
+      allow(Homebrew::EnvConfig).to receive(:core_git_remote)
+        .and_return("https://github.com/d4rkwyng/intelbrew-core")
+      Homebrew::Diagnostic.support_tiers << 3
+      expect(described_class.issue_reporting_message(CoreTap.instance))
+        .to include("https://github.com/d4rkwyng/intelbrew/issues")
+    end
+
     it "suppresses every filing destination on an unsupported host, even with a provider" do
       allow(OS).to receive(:third_party_homebrew).and_return(OS::ThirdPartyHomebrew.new(issues_url: "https://example.com/support"))
       Homebrew::Diagnostic.support_tiers << :unsupported

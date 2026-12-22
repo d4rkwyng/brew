@@ -60,6 +60,14 @@ module Utils
           return url ? "#{message}:\n  #{Formatter.url(url)}" : "#{message}."
         end
 
+        # Intelbrew: point Intelbrew users at its own tracker, not Homebrew's community.
+        if [2, 3].include?(tier) && Homebrew::EnvConfig.core_git_remote.include?("d4rkwyng/intelbrew-core")
+          return <<~EOS.chomp
+            Please do not file Homebrew issues for this Intelbrew setup. Report it to Intelbrew:
+              #{Formatter.url("https://github.com/d4rkwyng/intelbrew/issues")}
+          EOS
+        end
+
         if [2, 3].include?(tier)
           return <<~EOS.chomp
             Please do not file Homebrew issues for problems specific to Tier #{tier}.
