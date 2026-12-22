@@ -597,6 +597,43 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
     end
   end
 
+  context "without the API and the core tap" do
+    subject(:cmd) { described_class.new(["foo"]) }
+
+    let(:resolution) do
+      receive(:to_formulae_and_casks).with(method: :bottle, warn: false)
+                                     .ordered
+                                     .and_raise(FormulaUnavailableError.new("foo"))
+    end
+
+    before do
+      allow(Homebrew::EnvConfig).to receive(:no_install_from_api?).and_return(true)
+      # Its similar-name search would read the real core tap.
+      allow(cmd).to receive(:report_missing_package)
+    end
+
+    it "installs the core tap before resolving names", :aggregate_failures do
+      expect(CoreTap.instance).to receive(:ensure_installed!).ordered
+      expect(cmd.args.named).to resolution
+
+      cmd.run
+    end
+  end
+
+  context "with the API" do
+    subject(:cmd) { described_class.new(["foo"]) }
+
+    before do
+      allow(Homebrew::EnvConfig).to receive(:no_install_from_api?).and_return(false)
+      allow(cmd.args.named).to receive(:to_formulae_and_casks).and_raise(FormulaUnavailableError.new("foo"))
+    end
+
+    it "does not install the core tap", :aggregate_failures do
+      expect(CoreTap.instance).not_to receive(:ensure_installed!)
+      expect { cmd.run }.to output(/No available formula/).to_stderr
+    end
+  end
+
   context "when enqueueing fails" do
     let!(:cmd) { described_class.new(["--yes", "testball"]) }
 

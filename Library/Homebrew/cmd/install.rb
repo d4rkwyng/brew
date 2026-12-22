@@ -190,6 +190,13 @@ module Homebrew
           odisabled "`brew install --env`", "`env :std` in specific formula files"
         end
 
+        # Intelbrew: without the API, names resolve from the core tap, so tap it
+        # before resolving any of them. Since Homebrew PR #24970 the argument
+        # parser no longer loads formulae (which used to tap core early), so a
+        # first install in Git mode otherwise taps core halfway through name
+        # resolution and fails with `No such keg` (d4rkwyng/intelbrew#2).
+        CoreTap.instance.ensure_installed! if Homebrew::EnvConfig.no_install_from_api?
+
         unless dry_run
           named.each { |name| Tap.with_formula_name(name)&.first&.ensure_installed! }
           Homebrew::Trust.trust_fully_qualified_items!(named, type: args.only_formula_or_cask, ask:)
