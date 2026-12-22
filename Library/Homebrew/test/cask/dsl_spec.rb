@@ -6,13 +6,20 @@ RSpec.describe Cask::DSL, :cask, :no_api do
   let(:token) { "basic-cask" }
 
   describe "#initialize" do
-    it "defines every instance variable that stanzas set later" do
-      dsl = described_class.new(cask)
+    let(:dsl) { described_class.new(cask) }
+
+    before do
       Homebrew::SimulateSystem.with(os: :tahoe) do
         dsl.on_tahoe { dsl.homepage "https://brew.sh/", browsed: "2026-01-01" }
       end
-      dsl.livecheck { url "https://brew.sh/" }
+      dsl.livecheck do
+        T.bind(self, Livecheck)
+        url "https://brew.sh/"
+      end
       dsl.no_autobump! because: "some reason"
+    end
+
+    it "defines every instance variable that stanzas set later" do
       dsl.deprecate! date: "2020-01-01", because: :discontinued
       dsl.disable! date: "2020-01-01", because: :discontinued
 
@@ -21,7 +28,7 @@ RSpec.describe Cask::DSL, :cask, :no_api do
   end
 
   describe "stanzas" do
-    it "lets you set url, homepage and version" do
+    it "lets you set url, homepage and version", :aggregate_failures do
       expect(cask.url.to_s).to eq("https://brew.sh/TestCask-1.2.3.dmg")
       expect(cask.homepage).to eq("https://brew.sh/")
       expect(cask.version.to_s).to eq("1.2.3")
@@ -79,7 +86,7 @@ RSpec.describe Cask::DSL, :cask, :no_api do
     context "when it contains no DSL version" do
       let(:token) { "no-dsl-version" }
 
-      it "does not require a DSL version in the header" do
+      it "does not require a DSL version in the header", :aggregate_failures do
         expect(cask.token).to eq("no-dsl-version")
         expect(cask.url.to_s).to eq("https://brew.sh/TestCask-1.2.3.dmg")
         expect(cask.homepage).to eq("https://brew.sh/")
@@ -167,9 +174,7 @@ RSpec.describe Cask::DSL, :cask, :no_api do
     context "with a checksum for only one architecture" do
       it "stores a lone intel checksum" do
         Homebrew::SimulateSystem.with(os: :macos, arch: :intel) do
-          cask = Cask::Cask.new("checksum-cask") do
-            sha256 intel: "imasha2intel"
-          end
+          cask = Cask::Cask.new("checksum-cask") { sha256 intel: "imasha2intel" }
 
           expect(cask.sha256).to eq("imasha2intel")
         end
@@ -177,41 +182,39 @@ RSpec.describe Cask::DSL, :cask, :no_api do
 
       it "stores a lone x86_64 checksum" do
         Homebrew::SimulateSystem.with(os: :macos, arch: :intel) do
-          cask = Cask::Cask.new("checksum-cask") do
-            sha256 x86_64: "imasha2intel"
-          end
+          cask = Cask::Cask.new("checksum-cask") { sha256 x86_64: "imasha2intel" }
 
           expect(cask.sha256).to eq("imasha2intel")
         end
       end
     end
 
+    shared_context "with checksums for only one OS" do
+      let(:linux_checksum_cask) do
+        Cask::Cask.new("checksum-cask") do
+          sha256 x86_64_linux: "imasha2intellinux", arm64_linux: "imasha2armlinux"
+        end
+      end
+    end
+
     context "with checksums for only one OS" do
+      include_context "with checksums for only one OS"
+
       it "has no checksum on macOS when only Linux checksums are set" do
         Homebrew::SimulateSystem.with(os: :macos, arch: :arm) do
-          cask = Cask::Cask.new("checksum-cask") do
-            sha256 x86_64_linux: "imasha2intellinux", arm64_linux: "imasha2armlinux"
-          end
-
-          expect(cask.sha256).to be_nil
+          expect(linux_checksum_cask.sha256).to be_nil
         end
       end
 
       it "stores the matching checksum on Linux" do
         Homebrew::SimulateSystem.with(os: :linux, arch: :intel) do
-          cask = Cask::Cask.new("checksum-cask") do
-            sha256 x86_64_linux: "imasha2intellinux", arm64_linux: "imasha2armlinux"
-          end
-
-          expect(cask.sha256).to eq("imasha2intellinux")
+          expect(linux_checksum_cask.sha256).to eq("imasha2intellinux")
         end
       end
 
       it "has no checksum on Linux when only macOS checksums are set" do
         Homebrew::SimulateSystem.with(os: :linux, arch: :arm) do
-          cask = Cask::Cask.new("checksum-cask") do
-            sha256 arm: "imasha2arm", intel: "imasha2intel"
-          end
+          cask = Cask::Cask.new("checksum-cask") { sha256 arm: "imasha2arm", intel: "imasha2intel" }
 
           expect(cask.sha256).to be_nil
         end
@@ -219,24 +222,28 @@ RSpec.describe Cask::DSL, :cask, :no_api do
 
       it "has no checksum when simulating an architecture whose checksum is missing" do
         Homebrew::SimulateSystem.with(os: :macos, arch: :intel) do
-          cask = Cask::Cask.new("checksum-cask") do
-            sha256 arm: "imasha2arm", arm64_linux: "imasha2armlinux"
-          end
+          cask = Cask::Cask.new("checksum-cask") { sha256 arm: "imasha2arm", arm64_linux: "imasha2armlinux" }
 
           expect(cask.sha256).to be_nil
         end
       end
+    end
 
-      it "loads the architecture requirement when the running-architecture checksum is missing" do
-        allow(Homebrew::SimulateSystem).to receive(:simulating?).and_return(false)
+    context "with checksums for only one OS and a missing running-architecture checksum" do
+      include_context "with checksums for only one OS"
 
+      let(:arm_cask) do
+        Cask::Cask.new("checksum-cask") do
+          sha256 arm64_linux: "imasha2armlinux", intel: "imasha2intel"
+          depends_on arch: :arm64
+        end
+      end
+
+      before { allow(Homebrew::SimulateSystem).to receive(:simulating?).and_return(false) }
+
+      it "loads the architecture requirement" do
         Homebrew::SimulateSystem.with(os: :linux, arch: :intel) do
-          cask = Cask::Cask.new("checksum-cask") do
-            sha256 arm64_linux: "imasha2armlinux", intel: "imasha2intel"
-            depends_on arch: :arm64
-          end
-
-          expect([cask.sha256, cask.depends_on.arch]).to eq([nil, [{ type: :arm, bits: 64 }]])
+          expect([arm_cask.sha256, arm_cask.depends_on.arch]).to eq([nil, [{ type: :arm, bits: 64 }]])
         end
       end
     end
@@ -265,23 +272,31 @@ RSpec.describe Cask::DSL, :cask, :no_api do
       expect(cask.no_autobump_message).to eq(:bumped_by_upstream)
     end
 
-    it "preserves an explicit reason when automatic exclusions appear later" do
-      cask = Cask::Cask.new("test-cask") do
-        no_autobump! because: :bumped_by_upstream
-        version :latest
-        livecheck { strategy :extract_plist }
+    context "when automatic exclusions appear later" do
+      let(:test_cask) do
+        Cask::Cask.new("test-cask") do
+          no_autobump! because: :bumped_by_upstream
+          version :latest
+          livecheck { strategy :extract_plist }
+        end
       end
 
-      expect(cask.no_autobump_message).to eq(:bumped_by_upstream)
+      it "preserves an explicit reason" do
+        expect(test_cask.no_autobump_message).to eq(:bumped_by_upstream)
+      end
     end
 
-    it "rejects duplicate explicit reasons" do
-      expect do
+    context "with duplicate explicit reasons" do
+      let(:test_cask) do
         Cask::Cask.new("test-cask") do
           no_autobump! because: :bumped_by_upstream
           no_autobump! because: :incompatible_version_format
         end
-      end.to raise_error(Cask::CaskInvalidError, /'no_autobump!' stanza may only appear once/)
+      end
+
+      it "rejects the cask" do
+        expect { test_cask }.to raise_error(Cask::CaskInvalidError, /'no_autobump!' stanza may only appear once/)
+      end
     end
 
     it "rejects the disabled reason in a current cask" do
@@ -306,9 +321,7 @@ RSpec.describe Cask::DSL, :cask, :no_api do
     end
 
     it "rejects an unknown reason in a current cached cask" do
-      caskfile = Cask::Cache.path/"test-cask.rb"
-      caskfile.dirname.mkpath
-      caskfile.write <<~RUBY
+      caskfile = write_test_file(Cask::Cache.path/"test-cask.rb", <<~RUBY)
         cask "test-cask" do
           no_autobump! because: :unknown_reason
         end
@@ -327,31 +340,34 @@ RSpec.describe Cask::DSL, :cask, :no_api do
       end
 
       it "returns false" do
-        expect(cask.autobump?).to be(false)
-        expect(cask.no_autobump_message).to eq("some reason")
+        expect(cask).to have_attributes(autobump?: be(false), no_autobump_message: "some reason")
       end
     end
+  end
 
-    context "when used in an unofficial tap" do
-      it "raises an error" do
-        expect do
-          Cask::Cask.new("test-cask", tap: Tap.fetch("someone", "repo")) do
-            no_autobump! because: "some reason"
+  describe "no_autobump! stanza when used in an unofficial tap" do
+    it "raises an error" do
+      expect do
+        Cask::Cask.new("test-cask", tap: Tap.fetch("someone", "repo")) do
+          no_autobump! because: "some reason"
+        end
+      end.to raise_error(Cask::CaskInvalidError, /official Homebrew taps/)
+    end
+
+    context "with common DSL stanzas" do
+      let(:test_cask) do
+        Cask::Cask.new("test-cask", tap: Tap.fetch("someone", "repo")) do
+          version :latest
+          url "https://brew.sh/TestCask.dmg"
+          livecheck do
+            url "https://brew.sh/TestCask.plist"
+            strategy :extract_plist
           end
-        end.to raise_error(Cask::CaskInvalidError, /official Homebrew taps/)
+        end
       end
 
-      it "does not raise for internal no_autobump! usage from common DSL stanzas" do
-        expect do
-          Cask::Cask.new("test-cask", tap: Tap.fetch("someone", "repo")) do
-            version :latest
-            url "https://brew.sh/TestCask.dmg"
-            livecheck do
-              url "https://brew.sh/TestCask.plist"
-              strategy :extract_plist
-            end
-          end
-        end.not_to raise_error
+      it "allows internal no_autobump! usage" do
+        expect { test_cask }.not_to raise_error
       end
     end
   end
@@ -437,32 +453,34 @@ RSpec.describe Cask::DSL, :cask, :no_api do
   describe "language stanza" do
     it "returns an empty array if no languages are specified" do
       cask = lambda do
-        Cask::Cask.new("cask-with-apps") do
-          url "https://example.org/file.zip"
-        end
+        Cask::Cask.new("cask-with-apps") { url "https://example.org/file.zip" }
       end
 
       expect(cask.call.languages).to be_empty
     end
 
-    it "returns an array of available languages" do
-      cask = lambda do
-        Cask::Cask.new("cask-with-apps") do
-          language "zh" do
-            sha256 "abc123"
-            "zh-CN"
-          end
+    describe "available languages" do
+      let(:test_cask) do
+        lambda do
+          Cask::Cask.new("cask-with-apps") do
+            language "zh" do
+              sha256 "abc123"
+              "zh-CN"
+            end
 
-          language "en-US", default: true do
-            sha256 "xyz789"
-            "en-US"
-          end
+            language "en-US", default: true do
+              sha256 "xyz789"
+              "en-US"
+            end
 
-          url "https://example.org/file.zip"
+            url "https://example.org/file.zip"
+          end
         end
       end
 
-      expect(cask.call.languages).to eq(["zh", "en-US"])
+      it "returns an array of available languages" do
+        expect(test_cask.call.languages).to eq(["zh", "en-US"])
+      end
     end
   end
 
@@ -483,20 +501,24 @@ RSpec.describe Cask::DSL, :cask, :no_api do
   end
 
   describe "caveats stanza" do
-    it "allows caveats to be specified via a method define" do
-      cask = Cask::Cask.new("plain-cask")
-
-      expect(cask.caveats).to be_empty
-
-      cask = Cask::Cask.new("cask-with-caveats") do
+    let(:cask_with_caveats) do
+      Cask::Cask.new("cask-with-caveats") do
         def caveats
           <<~EOS
             When you install this Cask, you probably want to know this.
           EOS
         end
       end
+    end
 
-      expect(cask.caveats).to eq("When you install this Cask, you probably want to know this.\n")
+    it "has no caveats by default" do
+      cask = Cask::Cask.new("plain-cask")
+
+      expect(cask.caveats).to be_empty
+    end
+
+    it "allows caveats to be defined by a method" do
+      expect(cask_with_caveats.caveats).to eq("When you install this Cask, you probably want to know this.\n")
     end
   end
 
@@ -530,13 +552,18 @@ RSpec.describe Cask::DSL, :cask, :no_api do
   describe "homepage stanza" do
     let(:token) { "invalid-two-homepage" }
 
-    it "clears the browser check when a platform overrides the homepage" do
-      Homebrew::SimulateSystem.with(os: :macos) do
-        cask = Cask::Cask.new("homepage-override") do
+    context "with a platform-specific homepage" do
+      let(:homepage_cask) do
+        Cask::Cask.new("homepage-override") do
           homepage "https://brew.sh/", browsed: "2026-07-26"
           on_macos { homepage "https://docs.brew.sh/" }
         end
-        expect(cask.homepage_browsed).to be_nil
+      end
+
+      it "clears the browser check" do
+        Homebrew::SimulateSystem.with(os: :macos) do
+          expect(homepage_cask.homepage_browsed).to be_nil
+        end
       end
     end
 
@@ -643,9 +670,8 @@ RSpec.describe Cask::DSL, :cask, :no_api do
 
       it "creates a MacOSRequirement without a version" do
         macos_requirement = cask.depends_on.macos
-        expect(macos_requirement).to be_a(MacOSRequirement)
-        expect(macos_requirement.version_specified?).to be false
-        expect(macos_requirement.to_h).to eq({})
+        expect(macos_requirement).to be_a(MacOSRequirement).and have_attributes(version_specified?: be(false),
+                                                                                to_h:               {})
       end
     end
 
@@ -674,48 +700,53 @@ RSpec.describe Cask::DSL, :cask, :no_api do
     end
 
     context "when bare macOS and a block-scoped macOS version are used" do
+      let(:intel_cask) do
+        Cask::Cask.new("with-block-scoped-macos-version") do
+          depends_on :macos
+
+          on_intel { depends_on macos: :ventura }
+        end
+      end
+
       it "allows the active block to provide the macOS version" do
         Homebrew::SimulateSystem.with(os: :tahoe, arch: :intel) do
-          cask = Cask::Cask.new("with-block-scoped-macos-version") do
-            depends_on :macos
-
-            on_intel do
-              depends_on macos: :ventura
-            end
-          end
-
-          expect(cask.depends_on.macos).to eq(MacOSRequirement.new([:ventura], comparator: ">="))
-          expect(cask.depends_on.requires_macos?).to be true
+          expect(intel_cask.depends_on).to have_attributes(
+            macos:           eq(MacOSRequirement.new([:ventura], comparator: ">=")),
+            requires_macos?: be(true),
+          )
         end
       end
     end
 
     context "when only an arch block declares the macOS version" do
+      let(:arm_cask) do
+        Cask::Cask.new("with-arch-scoped-macos-version") do
+          on_arm { depends_on macos: :ventura }
+          on_intel { depends_on macos: :monterey }
+        end
+      end
+
       it "requires macOS because arch blocks are evaluated on every OS" do
         Homebrew::SimulateSystem.with(os: :linux, arch: :arm) do
-          cask = Cask::Cask.new("with-arch-scoped-macos-version") do
-            on_arm do
-              depends_on macos: :ventura
-            end
-            on_intel do
-              depends_on macos: :monterey
-            end
-          end
-
-          expect(cask.depends_on.requires_macos?).to be true
+          expect(arm_cask.depends_on.requires_macos?).to be true
         end
       end
     end
   end
 
   describe "depends_on linux" do
-    it "allows an OS-scoped Linux requirement alongside a top-level one" do
-      Homebrew::SimulateSystem.with(os: :linux) do
-        cask = Cask::Cask.new("linux-only") do
+    context "with a top-level Linux requirement" do
+      let(:linux_cask) do
+        Cask::Cask.new("linux-only") do
           depends_on :linux
           on_linux { depends_on :linux }
         end
-        expect(cask.supports_macos?).to be(false)
+      end
+
+      it "allows an OS-scoped Linux requirement too" do
+        Homebrew::SimulateSystem.with(os: :linux) do
+          expect(linux_cask.supports_macos?).to be(false)
+        end
       end
     end
 
@@ -789,68 +820,85 @@ RSpec.describe Cask::DSL, :cask, :no_api do
       Cask::CaskLoader.from_path(cask_path("with-conflicts-with"))
     end
 
-    it "raises an error when a conflicting cask is already installed" do
+    it "raises an error when a conflicting cask is already installed", :aggregate_failures do
       InstallHelper.stub_cask_installation(local_caffeine)
 
       expect(local_caffeine).to be_installed
 
-      expect do
-        Cask::Installer.new(with_conflicts_with).install
-      end.to raise_error(Cask::CaskConflictError, "Cask 'with-conflicts-with' conflicts with 'local-caffeine'.")
+      expect { Cask::Installer.new(with_conflicts_with).install }
+        .to raise_error(Cask::CaskConflictError, "Cask 'with-conflicts-with' conflicts with 'local-caffeine'.")
 
       expect(with_conflicts_with).not_to be_installed
     end
 
-    it "ignores an uninstalled conflicting cask from an untrusted tap", :trust_store do
-      tap = Tap.fetch("thirdparty", "foo")
-      cask_file = tap.cask_dir/"conflicting-cask.rb"
-      cask_file.dirname.mkpath
-      cask_file.write <<~RUBY
-        cask "conflicting-cask" do
+    context "with an uninstalled conflicting cask from an untrusted tap" do
+      subject(:test_tap) { Tap.fetch("thirdparty", "foo") }
+
+      let(:test_cask) do
+        tap = test_tap
+        Cask::Cask.new("requested-cask", tap:) do
           version "1.0"
+          conflicts_with cask: [
+            "#{tap}/conflicting-cask",
+            "#{tap}/missing-cask",
+          ]
         end
-      RUBY
-
-      cask = Cask::Cask.new("requested-cask", tap:) do
-        version "1.0"
-        conflicts_with cask: [
-          "#{tap}/conflicting-cask",
-          "#{tap}/missing-cask",
-        ]
       end
-      Homebrew::Trust.trust!(:cask, "#{tap}/requested-cask")
 
-      expect { Cask::Installer.new(cask).check_conflicts }.not_to raise_error
-      expect(Cask::Installer.new(cask).installed_conflicts).to be_empty
-    ensure
-      FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+      before do
+        write_test_file(test_tap.cask_dir/"conflicting-cask.rb", <<~RUBY)
+          cask "conflicting-cask" do
+            version "1.0"
+          end
+        RUBY
+
+        test_cask
+
+        Homebrew::Trust.trust!(:cask, "#{test_tap}/requested-cask")
+      end
+
+      after { FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty" }
+
+      it "ignores the conflict", :aggregate_failures, :trust_store do
+        expect { Cask::Installer.new(test_cask).check_conflicts }.not_to raise_error
+        expect(Cask::Installer.new(test_cask).installed_conflicts).to be_empty
+      end
     end
 
-    it "raises for an installed conflicting cask from an untrusted tap without loading it", :trust_store do
-      tap = Tap.fetch("thirdparty", "foo")
-      cask_file = tap.cask_dir/"conflicting-cask.rb"
-      cask_file.dirname.mkpath
-      cask_file.write <<~RUBY
-        raise "untrusted tap cask evaluated"
-      RUBY
+    context "with an installed conflicting cask in an untrusted tap" do
+      subject(:conflicting_tap) { Tap.fetch("thirdparty", "foo") }
 
-      installed_cask_dir = Cask::Caskroom.path/"conflicting-cask/.metadata/1.0/20250101000000.000/Casks"
-      installed_cask_dir.mkpath
-      (installed_cask_dir/"conflicting-cask.rb").write <<~RUBY
-        raise "untrusted installed cask evaluated"
-      RUBY
-
-      cask = Cask::Cask.new("requested-cask", tap:) do
-        version "1.0"
-        conflicts_with cask: "#{tap}/conflicting-cask"
+      let(:requested_cask) do
+        tap = conflicting_tap
+        Cask::Cask.new("requested-cask", tap:) do
+          version "1.0"
+          conflicts_with cask: "#{tap}/conflicting-cask"
+        end
       end
-      Homebrew::Trust.trust!(:cask, "#{tap}/requested-cask")
 
-      expect { Cask::Installer.new(cask).check_conflicts }
-        .to raise_error(Cask::CaskConflictError, "Cask 'requested-cask' conflicts with 'conflicting-cask'.")
-      expect(Cask::Installer.new(cask).installed_conflicts).to eq(["#{tap}/conflicting-cask"])
-    ensure
-      FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+      before do
+        tap = conflicting_tap
+        write_test_file(tap.cask_dir/"conflicting-cask.rb", <<~RUBY)
+          raise "untrusted tap cask evaluated"
+        RUBY
+
+        installed_cask_dir = Cask::Caskroom.path/"conflicting-cask/.metadata/1.0/20250101000000.000/Casks"
+        installed_cask_dir.mkpath
+        (installed_cask_dir/"conflicting-cask.rb").write <<~RUBY
+          raise "untrusted installed cask evaluated"
+        RUBY
+        requested_cask
+        Homebrew::Trust.trust!(:cask, "#{tap}/requested-cask")
+      end
+
+      after { FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty" }
+
+      it "raises without loading the untrusted cask", :aggregate_failures,
+         :trust_store do
+        expect { Cask::Installer.new(requested_cask).check_conflicts }
+          .to raise_error(Cask::CaskConflictError, "Cask 'requested-cask' conflicts with 'conflicting-cask'.")
+        expect(Cask::Installer.new(requested_cask).installed_conflicts).to eq(["#{conflicting_tap}/conflicting-cask"])
+      end
     end
   end
 
@@ -889,7 +937,7 @@ RSpec.describe Cask::DSL, :cask, :no_api do
     context "when script" do
       let(:token) { "with-installer-script" }
 
-      it "allows installer script to be specified" do
+      it "allows installer script to be specified", :aggregate_failures do
         expect(cask.artifacts.to_a.first.path).to eq(Pathname("/usr/bin/true"))
         expect(cask.artifacts.to_a.first.args[:args]).to eq(["--flag"])
         expect(cask.artifacts.to_a.second.path).to eq(Pathname("/usr/bin/false"))
@@ -902,8 +950,7 @@ RSpec.describe Cask::DSL, :cask, :no_api do
 
       it "allows installer manual to be specified" do
         installer = cask.artifacts.first
-        expect(installer.manual_install).to be true
-        expect(installer.path).to eq(Pathname("Caffeine.app"))
+        expect(installer).to have_attributes(manual_install: be(true), path: eq(Pathname("Caffeine.app")))
       end
     end
   end
@@ -957,22 +1004,20 @@ RSpec.describe Cask::DSL, :cask, :no_api do
   end
 
   describe "#artifacts" do
-    it "sorts artifacts according to the preferable installation order" do
-      cask = Cask::Cask.new("appdir-trailing-slash") do
-        postflight_steps do
-          next
-        end
+    let(:test_cask) do
+      Cask::Cask.new("appdir-trailing-slash") do
+        postflight_steps { next }
 
-        preflight_steps do
-          next
-        end
+        preflight_steps { next }
 
         binary "binary"
 
         app "App.app"
       end
+    end
 
-      expect(cask.artifacts.map { |artifact| artifact.class.dsl_key }).to eq [
+    it "sorts artifacts according to the preferable installation order" do
+      expect(test_cask.artifacts.map { |artifact| artifact.class.dsl_key }).to eq [
         :preflight_steps,
         :app,
         :binary,
@@ -987,22 +1032,25 @@ RSpec.describe Cask::DSL, :cask, :no_api do
         rename "Source*.pkg", "Target.pkg"
       end
 
-      expect(cask.rename.length).to eq(1)
-      expect(cask.rename.first.from).to eq("Source*.pkg")
-      expect(cask.rename.first.to).to eq("Target.pkg")
+      expect([cask.rename.length, cask.rename.first.from,
+              cask.rename.first.to]).to eq([1, "Source*.pkg", "Target.pkg"])
     end
 
-    it "allows setting multiple rename operations" do
-      cask = Cask::Cask.new("multi-rename-cask") do
-        rename "App*.pkg", "App.pkg"
-        rename "Doc*.dmg", "Doc.dmg"
+    context "with multiple rename operations" do
+      let(:test_cask) do
+        Cask::Cask.new("multi-rename-cask") do
+          rename "App*.pkg", "App.pkg"
+          rename "Doc*.dmg", "Doc.dmg"
+        end
       end
 
-      expect(cask.rename.length).to eq(2)
-      expect(cask.rename.first.from).to eq("App*.pkg")
-      expect(cask.rename.first.to).to eq("App.pkg")
-      expect(cask.rename.last.from).to eq("Doc*.dmg")
-      expect(cask.rename.last.to).to eq("Doc.dmg")
+      it "allows setting all the operations", :aggregate_failures do
+        expect(test_cask.rename.length).to eq(2)
+        expect(test_cask.rename.first.from).to eq("App*.pkg")
+        expect(test_cask.rename.first.to).to eq("App.pkg")
+        expect(test_cask.rename.last.from).to eq("Doc*.dmg")
+        expect(test_cask.rename.last.to).to eq("Doc.dmg")
+      end
     end
   end
 end

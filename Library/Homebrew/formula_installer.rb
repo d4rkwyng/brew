@@ -29,7 +29,6 @@ require "utils/spdx"
 require "deprecate_disable"
 require "unlink"
 require "service"
-require "attestation"
 require "utils/fork"
 require "utils/output"
 require "utils/path"
@@ -64,8 +63,6 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
   sig { params(ran_prelude: T::Boolean).void }
   attr_writer :ran_prelude
 
-  # Explicit typed keywords expose independent install flags and their defaults.
-  # rubocop:disable Metrics/ParameterLists
   sig {
     params(
       formula:                    Formula,
@@ -154,6 +151,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     @options = options
     @requirement_messages = T.let([], T::Array[String])
     @poured_bottle = T.let(false, T::Boolean)
+    @fix_linkage_on_finish = T.let(true, T::Boolean)
     @start_time = T.let(nil, T.nilable(Time))
     @bottle_tab_runtime_dependencies = T.let({}.freeze, T::Hash[String, T::Hash[String, String]])
     @bottle_built_os_version = T.let(nil, T.nilable(String))
@@ -174,7 +172,6 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     @ran_prelude_fetch = T.let(false, T::Boolean)
     @ran_prelude = T.let(false, T::Boolean)
   end
-  # rubocop:enable Metrics/ParameterLists
 
   sig { returns(T::Boolean) }
   def debug? = @debug
@@ -388,7 +385,9 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
       bottle = selected_bottle
       bottle_tab_attributes = bottle&.tab_attributes || {}
       raw_deps = bottle_tab_attributes.fetch("runtime_dependencies", []).then { |deps| deps || [] }
-      @bottle_tab_runtime_dependencies = raw_deps.to_h { |dep| [dep["full_name"], dep] }.freeze
+      bottle_tab_runtime_dependencies = raw_deps.to_h { |dep| [dep["full_name"], dep] }.freeze
+      @compute_dependencies = nil if bottle_tab_runtime_dependencies != @bottle_tab_runtime_dependencies
+      @bottle_tab_runtime_dependencies = bottle_tab_runtime_dependencies
 
       if bottle && bottle.tag.system != :all
         # Extract the OS version the bottle was built on.
@@ -496,6 +495,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
 
       next unless dep.to_formula.pinned?
       next if dep.satisfied?
+      next if expand_dependencies.none? { |planned_dep| planned_dep.name == dep.name }
 
       pinned_unsatisfied_deps << dep
     end
@@ -507,10 +507,16 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
       EOS
     end
 
-    return if pinned_unsatisfied_deps.empty?
+    check_pinned_dependencies(pinned_unsatisfied_deps)
+  end
+
+  sig { params(deps: T::Array[Dependency]).void }
+  def check_pinned_dependencies(deps)
+    pinned_deps = deps.select { |dep| dep.to_formula.pinned? }
+    return if pinned_deps.empty?
 
     raise CannotInstallFormulaError,
-          "You must `brew unpin #{pinned_unsatisfied_deps.join(" ")}` as installing " \
+          "You must `brew unpin #{pinned_deps.join(" ")}` as installing " \
           "#{formula.full_name} requires the latest version of pinned dependencies."
   end
 
@@ -906,6 +912,8 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
 
   sig { params(deps: T::Array[Dependency]).void }
   def install_dependencies(deps)
+    check_pinned_dependencies(deps)
+
     if deps.empty? && only_deps?
       puts "All dependencies for #{formula.full_name} are satisfied."
     elsif !deps.empty?
@@ -1103,7 +1111,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
 
     install_service
 
-    fix_dynamic_linkage(keg) if !@poured_bottle || !formula.bottle_specification.skip_relocation?(tab: keg.tab)
+    fix_dynamic_linkage(keg) if @fix_linkage_on_finish
 
     require "install"
     Homebrew::Install.global_post_install
@@ -1516,15 +1524,10 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     end
   # Rescue all possible exceptions when fixing linkage.
   rescue Exception => e # rubocop:disable Lint/RescueException
-    ofail "Failed to fix install linkage"
-    puts e
-    puts "The formula built, but you may encounter issues using it or linking other"
-    puts "formulae against it."
+    report_linkage_failure(e.message)
 
     require "utils/backtrace"
     odebug "Backtrace", Utils::Backtrace.clean(e)
-
-    @show_summary_heading = true
   end
 
   sig { void }
@@ -1625,8 +1628,6 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
 
     return if deps.empty?
 
-    # Covers the fetch paths that bypass `Install.fetch_formulae`'s bulk listing.
-    Homebrew::Attestation.prefetch(deps.map(&:to_formula))
     deps.each { fetch_dependency(it) }
   end
 
@@ -1728,10 +1729,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
 
   sig { returns(T::Boolean) }
   def verify_bottle_attestation?
-    # We skip `gh` to avoid a bootstrapping cycle, in the off-chance a user attempts
-    # to explicitly `brew install gh` without already having a version for bootstrapping.
-    Homebrew::EnvConfig.verify_attestations? &&
-      formula.tap.present? && formula.name != "gh"
+    Homebrew::EnvConfig.verify_attestations? && formula.tap.present?
   end
 
   sig { returns(Downloadable) }
@@ -1790,6 +1788,16 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
         # Discard anything unexpected under the temporary Cellar path, then
         # verify and extract afresh, refetching if the cached bottle is corrupt.
         downloadable_object.purge_staged_from_download_queue
+        # A bottle the download queue dropped (e.g. after a failed fetch) is
+        # poured from a fresh fetch that the queue never verified.
+        if verify_bottle_attestation? && downloadable_object.phase != :verified
+          downloadable_object.fetch_tab(quiet: true)
+          platform_manifest = downloadable_object.github_packages_platform_manifest_resource
+          platform_manifest.fetch(quiet: true) if platform_manifest && !platform_manifest.downloaded_and_valid?
+          downloadable_object.verifying!
+          Utils::Attestation.check_attestation(downloadable_object, quiet: true)
+          downloadable_object.verified!
+        end
         downloadable_object.stage
       else
         downloadable_object.downloader.stage
@@ -1820,7 +1828,9 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     tab.write
 
     keg = Keg.new(formula.prefix)
-    skip_linkage = formula.bottle_specification.skip_relocation?(tab:)
+    bottle_specification = T.let(formula.bottle_specification, BottleSpecification)
+    skip_linkage = bottle_specification.skip_relocation?(tab:)
+    needs_linkage_fix = !skip_linkage
     if Homebrew::EnvConfig.bottle_domain_custom? && tab.changed_files.nil?
       opoo_once <<~EOS
         No bottle relocation metadata was found for this `HOMEBREW_BOTTLE_DOMAIN`.
@@ -1830,24 +1840,31 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
       EOS
       skip_linkage = false
     end
-    keg.replace_placeholders_with_locations(tab.changed_files, skip_linkage:, linkage_files: tab.linkage_files)
 
-    # Older bottles may still contain absolute symlinks into their build prefix.
     build_cellar = if tab.built_prefix
       "#{tab.built_prefix}/Cellar"
     else
       Utils::Bottles.tag.default_cellar
     end
     build_prefix = Pathname(build_cellar).parent.to_s
+    cellar = bottle_specification.tag_to_cellar
+    relocatable = BottleSpecification::RELOCATABLE_CELLARS.include?(cellar)
+
+    # Share the worker only when no build-prefix rewrites need to run before linkage repair.
+    fix_linkage = needs_linkage_fix && build_prefix == HOMEBREW_PREFIX.to_s &&
+                  (relocatable || cellar == HOMEBREW_CELLAR.to_s) && Sandbox.isolate_operation?
+    @fix_linkage_on_finish = needs_linkage_fix && !fix_linkage
+    linkage_error = keg.replace_placeholders_with_locations(tab.changed_files, skip_linkage:,
+                                                           linkage_files: tab.linkage_files, fix_linkage:)
+    report_linkage_failure(linkage_error) if linkage_error
+
+    # Older bottles may still contain absolute symlinks into their build prefix.
     if build_prefix != HOMEBREW_PREFIX.to_s
       keg.relativize_prefix_symlinks!(prefix: build_prefix,
                                       cellar: build_cellar)
     end
 
-    bottle_specification = formula.bottle_specification
-    tag = Utils::Bottles.tag
-    cellar = bottle_specification.tag_to_cellar(tag)
-    return if BottleSpecification::RELOCATABLE_CELLARS.include?(cellar)
+    return if relocatable
 
     prefix = tab.built_prefix || Pathname(cellar.to_s).parent.to_s
     build_cellar = tab.built_prefix ? "#{prefix}/Cellar" : cellar.to_s
@@ -2039,6 +2056,16 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
   end
 
   private
+
+  sig { params(message: String).void }
+  def report_linkage_failure(message)
+    ofail "Failed to fix install linkage"
+    puts message
+    puts "The formula built, but you may encounter issues using it or linking other"
+    puts "formulae against it."
+
+    @show_summary_heading = true
+  end
 
   sig { params(other: Formula).returns(T::Boolean) }
   def same_formula?(other)

@@ -67,6 +67,8 @@ module Homebrew
         require "parallel_tests/rspec/runner"
 
         HOMEBREW_LIBRARY_PATH.cd do
+          # Read the user's Git configuration before setup_environment! changes HOME.
+          files = changed_test_files if args.changed?
           setup_environment!
 
           # Needs required here, after `setup_environment!`, so that
@@ -79,7 +81,7 @@ module Homebrew
           parallel = !args.no_parallel?
 
           only = args.only
-          files = if only
+          files ||= if only
             only.split(",").flat_map do |test|
               test_name, line = test.split(":", 2)
               tests = if line.present?
@@ -92,8 +94,6 @@ module Homebrew
 
               tests
             end
-          elsif args.changed?
-            changed_test_files
           else
             Dir.glob("test/**/*_spec.rb")
           end
@@ -111,8 +111,7 @@ module Homebrew
             "parallel_runtime_rspec", ("generic" if args.generic?), ("online" if args.online?), "log"
           ].compact.join(".")
 
-          log_dir = ENV["CI"] ? "tests" : HOMEBREW_CACHE
-          parallel_rspec_log_path = "#{log_dir}/#{parallel_rspec_log_name}"
+          parallel_rspec_log_path = File.join(ENV["CI"] ? "tests" : HOMEBREW_CACHE, parallel_rspec_log_name)
           worker_log_path = parallel_rspec_log_path
           parallel_args = ENV["CI"] ? %w[--combine-stderr --serialize-stdout] : %w[--nice]
 
@@ -128,9 +127,8 @@ module Homebrew
           ]
           bundle_args << "--fail-fast" if args.fail_fast?
           bundle_args << "--dry-run" if args.load_only?
-          if (profile = args.profile)
-            bundle_args << "--profile" << profile
-          end
+          profile = args.profile
+          bundle_args << "--profile" << profile if profile
           bundle_args << "--tag" << "~needs_network" unless args.online?
           bundle_args << "--tag" << "~needs_ci" unless ENV["CI"]
 
@@ -196,7 +194,7 @@ module Homebrew
           else
             system("bundle", "exec", "rspec", *bundle_args, "--", *files)
           end
-          success = $CHILD_STATUS.success?
+          Homebrew.failed = true unless $CHILD_STATUS.success?
 
           if args.stackprof?
             SystemCommand.safe_system "/bin/sh", "-c",
@@ -204,8 +202,6 @@ module Homebrew
           end
 
           Utils::Browser.open prof_filename if prof_filename
-
-          Homebrew.failed = true unless success
         end
       end
 
@@ -298,7 +294,8 @@ module Homebrew
         changed_files.filter_map { |file| file[filestub_regex, 1] }
                      .flat_map do |filestub|
           shared_context_tests = case filestub
-          when "test/support/helper/spec/shared_context/integration_test"
+          when "test/support/helper/spec/shared_context/integration_test",
+               "test/support/helper/spec/integration_formulae"
             tests_tagged_with("integration_test")
           when "test/support/helper/spec/shared_context/homebrew_cask"
             tests_tagged_with("cask")
@@ -314,7 +311,12 @@ module Homebrew
             # For all other changed .rb files guess the associated test file name
             [test_file]
           else
-            Pathname.glob("test/#{filestub}/*_spec.rb")
+            specs = Pathname.glob("test/#{filestub}/*_spec.rb")
+            next specs if specs.present? || filestub.exclude?("/")
+
+            parent = File.dirname(filestub)
+            parent = parent.delete_prefix("extend/") if parent.start_with?("extend/os/")
+            [Pathname("test/#{parent}_spec.rb")]
           end
         end
           .uniq

@@ -7,52 +7,45 @@ require "service"
 RSpec.describe Homebrew::Service do
   let(:name) { "formula_name" }
 
-  def stub_formula(&block)
-    formula(name) do
+  sig { params(block: T.proc.bind(Homebrew::Service).void).returns(Formula) }
+  def service_formula(&block)
+    formula(name, url: "https://brew.sh/test-1.0.tbz") do
       T.bind(self, T.class_of(Formula))
-      url "https://brew.sh/test-1.0.tbz"
-
-      instance_eval(&block) if block
+      service(&block)
     end
   end
 
   def stub_formula_with_service_sockets(sockets_var)
-    stub_formula do
-      T.bind(self, T.class_of(Formula))
-      service do
-        run opt_bin/"beanstalkd"
-        sockets sockets_var
-      end
+    service_formula do
+      run opt_bin/"beanstalkd"
+      sockets sockets_var
     end
   end
 
   describe "#std_service_path_env" do
-    it "returns valid std_service_path_env" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          run_type :immediate
-          environment_variables PATH: std_service_path_env
-          error_log_path var/"log/beanstalkd.error.log"
-          log_path var/"log/beanstalkd.log"
-          working_dir var
-          keep_alive true
-        end
+    let(:path) do
+      f = service_formula do
+        run opt_bin/"beanstalkd"
+        run_type :immediate
+        environment_variables PATH: std_service_path_env
+        error_log_path var/"log/beanstalkd.error.log"
+        log_path var/"log/beanstalkd.log"
+        working_dir var
+        keep_alive true
       end
 
-      path = f.service.std_service_path_env
+      f.service.std_service_path_env
+    end
+
+    it "returns valid std_service_path_env" do
       expect(path).to eq("#{HOMEBREW_PREFIX}/bin:#{HOMEBREW_PREFIX}/sbin:/usr/bin:/bin:/usr/sbin:/sbin")
     end
   end
 
   describe "#formula_opt_bin" do
     it "is available in service blocks" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run formula_opt_bin("foo")/"foo"
-        end
+      f = service_formula do
+        run formula_opt_bin("foo")/"foo"
       end
 
       expect(f.service.run).to eq([(HOMEBREW_PREFIX/"opt/foo/bin/foo").to_s])
@@ -60,70 +53,64 @@ RSpec.describe Homebrew::Service do
   end
 
   describe "#process_type" do
-    it "throws for unexpected type" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          process_type :cow
-        end
+    let(:f) do
+      service_formula do
+        run opt_bin/"beanstalkd"
+        process_type :cow
       end
+    end
 
-      expect do
-        f.service.manual_command
-      end.to raise_error TypeError, "Service#process_type allows: 'background'/'standard'/'interactive'/'adaptive'"
+    it "throws for unexpected type" do
+      expect { f.service.manual_command }
+        .to raise_error TypeError, "Service#process_type allows: 'background'/'standard'/'interactive'/'adaptive'"
     end
   end
 
   describe "#throttle_interval" do
     it "accepts a valid throttle_interval value" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          throttle_interval 5
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
+        throttle_interval 5
       end
 
       expect(f.service.throttle_interval).to be(5)
     end
 
-    it "includes throttle_interval value in plist output" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a throttle_interval" do
+      let(:plist) do
+        f = service_formula do
           run opt_bin/"beanstalkd"
           throttle_interval 15
         end
+
+        f.service.to_plist
       end
 
-      plist = f.service.to_plist
-      expect(plist).to include("<key>ThrottleInterval</key>")
-      expect(plist).to include("<integer>15</integer>")
+      it "includes the interval in plist output" do
+        expect(plist).to include("<key>ThrottleInterval</key>", "<integer>15</integer>")
+      end
     end
 
     # Launchd says that it ignores ThrottleInterval values of zero but it's not actually true.
     # https://gist.github.com/dabrahams/4092951#:~:text=Set%20%3CThrottleInterval%3E%20to,than%2010%20seconds.
-    it "includes throttle_interval value of zero in plist output" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a zero throttle_interval" do
+      let(:plist) do
+        f = service_formula do
           run opt_bin/"beanstalkd"
           throttle_interval 0
         end
+
+        f.service.to_plist
       end
 
-      plist = f.service.to_plist
-      expect(plist).to include("<key>ThrottleInterval</key>")
-      expect(plist).to include("<integer>0</integer>")
+      it "includes zero in plist output" do
+        expect(plist).to include("<key>ThrottleInterval</key>", "<integer>0</integer>")
+      end
     end
 
     it "does not include throttle_interval in plist when not set" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
       end
 
       plist = f.service.to_plist
@@ -133,73 +120,69 @@ RSpec.describe Homebrew::Service do
 
   describe "#stop_timeout" do
     it "accepts a valid stop_timeout value" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          stop_timeout 10
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
+        stop_timeout 10
       end
 
       expect(f.service.stop_timeout).to be(10)
     end
 
-    it "throws for negative stop_timeout" do
-      expect do
-        stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run opt_bin/"beanstalkd"
-            stop_timeout(-5)
-          end
+    context "with a negative stop_timeout" do
+      let(:test_service) do
+        service_formula do
+          run opt_bin/"beanstalkd"
+          stop_timeout(-5)
         end.service
-      end.to raise_error TypeError, "Service#stop_timeout must be a non-negative integer"
+      end
+
+      it "raises an error" do
+        expect { test_service }.to raise_error TypeError, "Service#stop_timeout must be a non-negative integer"
+      end
     end
 
-    it "includes ExitTimeOut in plist output" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with an exit timeout" do
+      let(:plist) do
+        f = service_formula do
           run opt_bin/"beanstalkd"
           stop_timeout 15
         end
+
+        f.service.to_plist
       end
 
-      plist = f.service.to_plist
-      expect(plist).to include("<key>ExitTimeOut</key>\n\t<integer>15</integer>")
+      it "includes ExitTimeOut in plist output" do
+        expect(plist).to include("<key>ExitTimeOut</key>\n\t<integer>15</integer>")
+      end
     end
 
     it "does not include ExitTimeOut in plist when not set" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
       end
 
       plist = f.service.to_plist
       expect(plist).not_to include("<key>ExitTimeOut</key>")
     end
 
-    it "includes TimeoutStopSec in systemd unit output" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a stop timeout" do
+      let(:unit) do
+        f = service_formula do
           run opt_bin/"beanstalkd"
           stop_timeout 20
         end
+
+        f.service.to_systemd_unit
       end
 
-      unit = f.service.to_systemd_unit
-      expect(unit).to include("TimeoutStopSec=20")
+      it "includes TimeoutStopSec in systemd unit output" do
+        expect(unit).to include("TimeoutStopSec=20")
+      end
     end
 
     it "does not include TimeoutStopSec in systemd unit when not set" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
       end
 
       unit = f.service.to_systemd_unit
@@ -209,103 +192,101 @@ RSpec.describe Homebrew::Service do
 
   describe "#nice" do
     it "accepts a valid nice level" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          nice 5
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
+        nice 5
       end
 
       expect(f.service.nice).to be(5)
     end
 
-    it "throws error for negative nice values without require_root" do
-      expect do
-        stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run opt_bin/"beanstalkd"
-            nice(-10)
-          end
+    context "with negative nice values without require_root" do
+      let(:test_service) do
+        service_formula do
+          run opt_bin/"beanstalkd"
+          nice(-10)
         end.service
-      end.to raise_error TypeError, "Service#nice: require_root true is required for negative nice values"
+      end
+
+      it "raises an error" do
+        expect do
+          test_service
+        end.to raise_error TypeError, "Service#nice: require_root true is required for negative nice values"
+      end
     end
 
-    it "allows negative nice values when require_root is set" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "when require_root is set" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           require_root true
           nice(-10)
         end
       end
 
-      expect(f.service.requires_root?).to be(true)
-      expect { f.service.to_plist }.not_to raise_error
+      it "allows negative nice values", :aggregate_failures do
+        expect(f.service.requires_root?).to be(true)
+        expect { f.service.to_plist }.not_to raise_error
+      end
     end
 
-    it "does not require require_root for positive nice values" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "for positive nice values" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           nice 10
         end
       end
 
-      expect(f.service.requires_root?).to be(false)
-      expect { f.service.to_plist }.not_to raise_error
+      it "does not require require_root", :aggregate_failures do
+        expect(f.service.requires_root?).to be(false)
+        expect { f.service.to_plist }.not_to raise_error
+      end
     end
 
     it "accepts nice value of zero" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          nice 0
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
+        nice 0
       end
 
-      expect(f.service.nice).to be(0)
-      expect(f.service.requires_root?).to be(false)
+      expect(f.service).to have_attributes(nice: be(0), requires_root?: be(false))
     end
 
-    it "includes nice value in plist output" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a nice value in a plist" do
+      let(:plist) do
+        f = service_formula do
           run opt_bin/"beanstalkd"
           nice 5
         end
+
+        f.service.to_plist
       end
 
-      plist = f.service.to_plist
-      expect(plist).to include("<key>Nice</key>")
-      expect(plist).to include("<integer>5</integer>")
+      it "includes the configured value" do
+        expect(plist).to include("<key>Nice</key>", "<integer>5</integer>")
+      end
     end
 
-    it "includes nice value in systemd unit output" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a nice value in a systemd unit" do
+      let(:unit) do
+        f = service_formula do
           run opt_bin/"beanstalkd"
           require_root true
           nice(-5)
         end
+
+        f.service.to_systemd_unit
       end
 
-      unit = f.service.to_systemd_unit
-      expect(unit).to include("Nice=-5")
+      it "includes the configured value" do
+        expect(unit).to include("Nice=-5")
+      end
     end
 
     it "does not include nice in plist when not set" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
       end
 
       plist = f.service.to_plist
@@ -313,77 +294,68 @@ RSpec.describe Homebrew::Service do
     end
 
     it "does not include nice in systemd unit when not set" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
       end
 
       unit = f.service.to_systemd_unit
       expect(unit).not_to include("Nice=")
     end
 
-    it "throws for nice too low" do
-      expect do
-        stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run opt_bin/"beanstalkd"
-            nice(-21)
-          end
+    context "with a nice value below the minimum" do
+      let(:test_service) do
+        service_formula do
+          run opt_bin/"beanstalkd"
+          nice(-21)
         end.service
-      end.to raise_error TypeError, "Service#nice value should be in -20..19"
+      end
+
+      it "raises an error" do
+        expect { test_service }.to raise_error TypeError, "Service#nice value should be in -20..19"
+      end
     end
 
-    it "throws for nice too high" do
-      expect do
-        stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run opt_bin/"beanstalkd"
-            nice 20
-          end
+    context "with a nice value above the maximum" do
+      let(:test_service) do
+        service_formula do
+          run opt_bin/"beanstalkd"
+          nice 20
         end.service
-      end.to raise_error TypeError, "Service#nice value should be in -20..19"
+      end
+
+      it "raises an error" do
+        expect { test_service }.to raise_error TypeError, "Service#nice value should be in -20..19"
+      end
     end
   end
 
   describe "#keep_alive" do
-    it "throws for unexpected keys" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          keep_alive test: "key"
-        end
+    let(:f) do
+      service_formula do
+        run opt_bin/"beanstalkd"
+        keep_alive test: "key"
       end
+    end
 
-      expect do
-        f.service.manual_command
-      end.to raise_error TypeError, "Service#keep_alive only allows: [:always, :successful_exit, :crashed, :path]"
+    it "throws for unexpected keys" do
+      expect { f.service.manual_command }
+        .to raise_error TypeError, "Service#keep_alive only allows: [:always, :successful_exit, :crashed, :path]"
     end
   end
 
   describe "#requires_root?" do
     it "returns status when set" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          require_root true
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
+        require_root true
       end
 
       expect(f.service.requires_root?).to be(true)
     end
 
     it "returns status when not set" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-        end
+      f = service_formula do
+        run opt_bin/"beanstalkd"
       end
 
       expect(f.service.requires_root?).to be(false)
@@ -391,18 +363,16 @@ RSpec.describe Homebrew::Service do
   end
 
   describe "#run_type" do
-    it "throws for unexpected type" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          run_type :cow
-        end
+    let(:f) do
+      service_formula do
+        run opt_bin/"beanstalkd"
+        run_type :cow
       end
+    end
 
-      expect do
-        f.service.manual_command
-      end.to raise_error TypeError, "Service#run_type allows: 'immediate'/'interval'/'cron'"
+    it "throws for unexpected type" do
+      expect { f.service.manual_command }
+        .to raise_error TypeError, "Service#run_type allows: 'immediate'/'interval'/'cron'"
     end
   end
 
@@ -449,10 +419,9 @@ RSpec.describe Homebrew::Service do
   end
 
   describe "#manual_command" do
-    it "returns valid manual_command" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    describe "manual execution" do
+      let(:path) do
+        f = service_formula do
           run "#{HOMEBREW_PREFIX}/bin/beanstalkd"
           run_type :immediate
           environment_variables PATH: std_service_path_env, ETC_DIR: etc/"beanstalkd"
@@ -461,16 +430,18 @@ RSpec.describe Homebrew::Service do
           working_dir var
           keep_alive true
         end
+
+        f.service.manual_command
       end
 
-      path = f.service.manual_command
-      expect(path).to eq("ETC_DIR=\"#{HOMEBREW_PREFIX}/etc/beanstalkd\" #{HOMEBREW_PREFIX}/bin/beanstalkd")
+      it "returns a valid manual_command" do
+        expect(path).to eq("ETC_DIR=\"#{HOMEBREW_PREFIX}/etc/beanstalkd\" #{HOMEBREW_PREFIX}/bin/beanstalkd")
+      end
     end
 
-    it "returns valid manual_command without variables" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "without variables" do
+      let(:path) do
+        f = service_formula do
           run opt_bin/"beanstalkd"
           run_type :immediate
           environment_variables PATH: std_service_path_env
@@ -479,124 +450,131 @@ RSpec.describe Homebrew::Service do
           working_dir var
           keep_alive true
         end
+
+        f.service.manual_command
       end
 
-      path = f.service.manual_command
-      expect(path).to eq("#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd")
+      it "returns valid manual_command" do
+        expect(path).to eq("#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd")
+      end
     end
   end
 
   describe "#path_dirs" do
-    it "returns directories needed by service paths" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "-l", var/"run/beanstalkd.sock", "relative/path"]
-          error_log_path var/"log/beanstalkd.error.log"
-          log_path var/"log/beanstalkd.log"
-          input_path var/"in/beanstalkd"
-          root_dir var/"root"
-          working_dir var/"work"
-        end
+    let(:f) do
+      service_formula do
+        run [opt_bin/"beanstalkd", "-l", var/"run/beanstalkd.sock", "relative/path"]
+        error_log_path var/"log/beanstalkd.error.log"
+        log_path var/"log/beanstalkd.log"
+        input_path var/"in/beanstalkd"
+        root_dir var/"root"
+        working_dir var/"work"
       end
+    end
 
+    it "returns directories needed by service paths" do
       expect(f.service.path_dirs).to contain_exactly(
-        HOMEBREW_PREFIX/"var/log",
-        HOMEBREW_PREFIX/"var/in",
-        HOMEBREW_PREFIX/"var/root",
-        HOMEBREW_PREFIX/"var/work",
+        HOMEBREW_PREFIX/"var/log", HOMEBREW_PREFIX/"var/in", HOMEBREW_PREFIX/"var/root", HOMEBREW_PREFIX/"var/work"
       )
     end
   end
 
+  sig { params(block: T.proc.bind(Homebrew::Service).void).returns(Formula) }
+  def beanstalkd_service(&block)
+    service_formula do
+      run [opt_bin/"beanstalkd", "test"]
+      run_type :immediate
+      error_log_path var/"log/beanstalkd.error.log"
+      log_path var/"log/beanstalkd.log"
+      input_path var/"in/beanstalkd"
+      require_root true
+      root_dir var
+      working_dir var
+      keep_alive true
+      process_type :interactive
+      restart_delay 30
+      macos_legacy_timers true
+      instance_exec(&block)
+    end
+  end
+
   describe "#to_plist" do
-    it "returns valid plist" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "test"]
-          run_type :immediate
+    context "with a complete service definition" do
+      let(:f) do
+        beanstalkd_service do
           environment_variables PATH: std_service_path_env, FOO: "BAR", ETC_DIR: etc/"beanstalkd"
-          error_log_path var/"log/beanstalkd.error.log"
-          log_path var/"log/beanstalkd.log"
-          input_path var/"in/beanstalkd"
-          require_root true
-          root_dir var
-          working_dir var
-          keep_alive true
           launch_only_once true
-          process_type :interactive
-          restart_delay 30
           throttle_interval 5
           stop_timeout 60
           nice 5
           interval 5
-          macos_legacy_timers true
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>EnvironmentVariables</key>
-        \t<dict>
-        \t\t<key>ETC_DIR</key>
-        \t\t<string>#{HOMEBREW_PREFIX}/etc/beanstalkd</string>
-        \t\t<key>FOO</key>
-        \t\t<string>BAR</string>
-        \t\t<key>PATH</key>
-        \t\t<string>#{HOMEBREW_PREFIX}/bin:#{HOMEBREW_PREFIX}/sbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-        \t</dict>
-        \t<key>ExitTimeOut</key>
-        \t<integer>60</integer>
-        \t<key>KeepAlive</key>
-        \t<true/>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LaunchOnlyOnce</key>
-        \t<true/>
-        \t<key>LegacyTimers</key>
-        \t<true/>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>Nice</key>
-        \t<integer>5</integer>
-        \t<key>ProcessType</key>
-        \t<string>Interactive</string>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
-        \t\t<string>test</string>
-        \t</array>
-        \t<key>RootDirectory</key>
-        \t<string>#{HOMEBREW_PREFIX}/var</string>
-        \t<key>RunAtLoad</key>
-        \t<true/>
-        \t<key>StandardErrorPath</key>
-        \t<string>#{HOMEBREW_PREFIX}/var/log/beanstalkd.error.log</string>
-        \t<key>StandardInPath</key>
-        \t<string>#{HOMEBREW_PREFIX}/var/in/beanstalkd</string>
-        \t<key>StandardOutPath</key>
-        \t<string>#{HOMEBREW_PREFIX}/var/log/beanstalkd.log</string>
-        \t<key>ThrottleInterval</key>
-        \t<integer>5</integer>
-        \t<key>TimeOut</key>
-        \t<integer>30</integer>
-        \t<key>WorkingDirectory</key>
-        \t<string>#{HOMEBREW_PREFIX}/var</string>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "returns a valid plist" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>EnvironmentVariables</key>
+          \t<dict>
+          \t\t<key>ETC_DIR</key>
+          \t\t<string>#{HOMEBREW_PREFIX}/etc/beanstalkd</string>
+          \t\t<key>FOO</key>
+          \t\t<string>BAR</string>
+          \t\t<key>PATH</key>
+          \t\t<string>#{HOMEBREW_PREFIX}/bin:#{HOMEBREW_PREFIX}/sbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+          \t</dict>
+          \t<key>ExitTimeOut</key>
+          \t<integer>60</integer>
+          \t<key>KeepAlive</key>
+          \t<true/>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LaunchOnlyOnce</key>
+          \t<true/>
+          \t<key>LegacyTimers</key>
+          \t<true/>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>Nice</key>
+          \t<integer>5</integer>
+          \t<key>ProcessType</key>
+          \t<string>Interactive</string>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
+          \t\t<string>test</string>
+          \t</array>
+          \t<key>RootDirectory</key>
+          \t<string>#{HOMEBREW_PREFIX}/var</string>
+          \t<key>RunAtLoad</key>
+          \t<true/>
+          \t<key>StandardErrorPath</key>
+          \t<string>#{HOMEBREW_PREFIX}/var/log/beanstalkd.error.log</string>
+          \t<key>StandardInPath</key>
+          \t<string>#{HOMEBREW_PREFIX}/var/in/beanstalkd</string>
+          \t<key>StandardOutPath</key>
+          \t<string>#{HOMEBREW_PREFIX}/var/log/beanstalkd.log</string>
+          \t<key>ThrottleInterval</key>
+          \t<integer>5</integer>
+          \t<key>TimeOut</key>
+          \t<integer>30</integer>
+          \t<key>WorkingDirectory</key>
+          \t<string>#{HOMEBREW_PREFIX}/var</string>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
 
     it "returns valid plist with socket" do
@@ -646,707 +624,638 @@ RSpec.describe Homebrew::Service do
       end
     end
 
-    it "returns valid plist with multiple sockets" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with multiple sockets" do
+      let(:f) do
+        service_formula do
           run [opt_bin/"beanstalkd", "test"]
           sockets socket: "tcp://0.0.0.0:80", socket_tls: "tcp://0.0.0.0:443"
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
-        \t\t<string>test</string>
-        \t</array>
-        \t<key>RunAtLoad</key>
-        \t<true/>
-        \t<key>Sockets</key>
-        \t<dict>
-        \t\t<key>socket</key>
-        \t\t<dict>
-        \t\t\t<key>SockNodeName</key>
-        \t\t\t<string>0.0.0.0</string>
-        \t\t\t<key>SockProtocol</key>
-        \t\t\t<string>TCP</string>
-        \t\t\t<key>SockServiceName</key>
-        \t\t\t<string>80</string>
-        \t\t</dict>
-        \t\t<key>socket_tls</key>
-        \t\t<dict>
-        \t\t\t<key>SockNodeName</key>
-        \t\t\t<string>0.0.0.0</string>
-        \t\t\t<key>SockProtocol</key>
-        \t\t\t<string>TCP</string>
-        \t\t\t<key>SockServiceName</key>
-        \t\t\t<string>443</string>
-        \t\t</dict>
-        \t</dict>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "returns valid plist" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
+          \t\t<string>test</string>
+          \t</array>
+          \t<key>RunAtLoad</key>
+          \t<true/>
+          \t<key>Sockets</key>
+          \t<dict>
+          \t\t<key>socket</key>
+          \t\t<dict>
+          \t\t\t<key>SockNodeName</key>
+          \t\t\t<string>0.0.0.0</string>
+          \t\t\t<key>SockProtocol</key>
+          \t\t\t<string>TCP</string>
+          \t\t\t<key>SockServiceName</key>
+          \t\t\t<string>80</string>
+          \t\t</dict>
+          \t\t<key>socket_tls</key>
+          \t\t<dict>
+          \t\t\t<key>SockNodeName</key>
+          \t\t\t<string>0.0.0.0</string>
+          \t\t\t<key>SockProtocol</key>
+          \t\t\t<string>TCP</string>
+          \t\t\t<key>SockServiceName</key>
+          \t\t\t<string>443</string>
+          \t\t</dict>
+          \t</dict>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
 
-    it "returns valid partial plist" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a partial service definition" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           run_type :immediate
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
-        \t</array>
-        \t<key>RunAtLoad</key>
-        \t<true/>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "returns a valid partial plist" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
+          \t</array>
+          \t<key>RunAtLoad</key>
+          \t<true/>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
 
-    it "returns valid partial plist with run_at_load being false" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with run_at_load being false" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           run_type :immediate
           run_at_load false
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
-        \t</array>
-        \t<key>RunAtLoad</key>
-        \t<false/>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "returns valid partial plist" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
+          \t</array>
+          \t<key>RunAtLoad</key>
+          \t<false/>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
 
-    it "returns valid interval plist" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with an interval" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           run_type :interval
           interval 5
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
-        \t</array>
-        \t<key>RunAtLoad</key>
-        \t<true/>
-        \t<key>StartInterval</key>
-        \t<integer>5</integer>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "returns a valid interval plist" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
+          \t</array>
+          \t<key>RunAtLoad</key>
+          \t<true/>
+          \t<key>StartInterval</key>
+          \t<integer>5</integer>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
 
-    it "returns valid cron plist" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a cron schedule" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           run_type :cron
           cron "@daily"
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
-        \t</array>
-        \t<key>RunAtLoad</key>
-        \t<true/>
-        \t<key>StartCalendarInterval</key>
-        \t<dict>
-        \t\t<key>Hour</key>
-        \t\t<integer>0</integer>
-        \t\t<key>Minute</key>
-        \t\t<integer>0</integer>
-        \t</dict>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "returns a valid cron plist" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
+          \t</array>
+          \t<key>RunAtLoad</key>
+          \t<true/>
+          \t<key>StartCalendarInterval</key>
+          \t<dict>
+          \t\t<key>Hour</key>
+          \t\t<integer>0</integer>
+          \t\t<key>Minute</key>
+          \t\t<integer>0</integer>
+          \t</dict>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
 
-    it "returns valid keepalive-exit plist" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a keepalive exit condition" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           keep_alive successful_exit: false
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>KeepAlive</key>
-        \t<dict>
-        \t\t<key>SuccessfulExit</key>
-        \t\t<false/>
-        \t</dict>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
-        \t</array>
-        \t<key>RunAtLoad</key>
-        \t<true/>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "returns a valid plist" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>KeepAlive</key>
+          \t<dict>
+          \t\t<key>SuccessfulExit</key>
+          \t\t<false/>
+          \t</dict>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
+          \t</array>
+          \t<key>RunAtLoad</key>
+          \t<true/>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
 
-    it "returns valid keepalive-crashed plist" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a keepalive crash condition" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           keep_alive crashed: true
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>KeepAlive</key>
-        \t<dict>
-        \t\t<key>Crashed</key>
-        \t\t<true/>
-        \t</dict>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
-        \t</array>
-        \t<key>RunAtLoad</key>
-        \t<true/>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "returns a valid plist" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>KeepAlive</key>
+          \t<dict>
+          \t\t<key>Crashed</key>
+          \t\t<true/>
+          \t</dict>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
+          \t</array>
+          \t<key>RunAtLoad</key>
+          \t<true/>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
 
-    it "returns valid keepalive-path plist" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a keepalive path condition" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           keep_alive path: opt_pkgshare/"test-path"
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>KeepAlive</key>
-        \t<dict>
-        \t\t<key>PathState</key>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/share/formula_name/test-path</string>
-        \t</dict>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
-        \t</array>
-        \t<key>RunAtLoad</key>
-        \t<true/>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "returns a valid plist" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>KeepAlive</key>
+          \t<dict>
+          \t\t<key>PathState</key>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/share/formula_name/test-path</string>
+          \t</dict>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/bin/beanstalkd</string>
+          \t</array>
+          \t<key>RunAtLoad</key>
+          \t<true/>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
 
-    it "expands paths" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    describe "plist paths" do
+      let(:f) do
+        service_formula do
           run [opt_sbin/"sleepwatcher", "-V", "-s", "~/.sleep", "-w", "~/.wakeup"]
           working_dir "~"
         end
       end
 
-      plist = f.service.to_plist
-      plist_expect = <<~XML
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-        \t<key>Label</key>
-        \t<string>sh.brew.formula_name</string>
-        \t<key>LimitLoadToSessionType</key>
-        \t<array>
-        \t\t<string>Aqua</string>
-        \t\t<string>Background</string>
-        \t\t<string>LoginWindow</string>
-        \t\t<string>StandardIO</string>
-        \t\t<string>System</string>
-        \t</array>
-        \t<key>ProgramArguments</key>
-        \t<array>
-        \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/sbin/sleepwatcher</string>
-        \t\t<string>-V</string>
-        \t\t<string>-s</string>
-        \t\t<string>#{Dir.home}/.sleep</string>
-        \t\t<string>-w</string>
-        \t\t<string>#{Dir.home}/.wakeup</string>
-        \t</array>
-        \t<key>RunAtLoad</key>
-        \t<true/>
-        \t<key>WorkingDirectory</key>
-        \t<string>#{Dir.home}</string>
-        </dict>
-        </plist>
-      XML
-      expect(plist).to eq(plist_expect)
+      it "expands paths" do
+        plist = f.service.to_plist
+        plist_expect = <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          \t<key>Label</key>
+          \t<string>sh.brew.formula_name</string>
+          \t<key>LimitLoadToSessionType</key>
+          \t<array>
+          \t\t<string>Aqua</string>
+          \t\t<string>Background</string>
+          \t\t<string>LoginWindow</string>
+          \t\t<string>StandardIO</string>
+          \t\t<string>System</string>
+          \t</array>
+          \t<key>ProgramArguments</key>
+          \t<array>
+          \t\t<string>#{HOMEBREW_PREFIX}/opt/formula_name/sbin/sleepwatcher</string>
+          \t\t<string>-V</string>
+          \t\t<string>-s</string>
+          \t\t<string>#{Dir.home}/.sleep</string>
+          \t\t<string>-w</string>
+          \t\t<string>#{Dir.home}/.wakeup</string>
+          \t</array>
+          \t<key>RunAtLoad</key>
+          \t<true/>
+          \t<key>WorkingDirectory</key>
+          \t<string>#{Dir.home}</string>
+          </dict>
+          </plist>
+        XML
+        expect(plist).to eq(plist_expect)
+      end
     end
   end
 
   describe "#to_systemd_unit" do
-    it "returns valid unit" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "test"]
-          run_type :immediate
+    context "with a complete unit definition" do
+      let!(:unit) do
+        f = beanstalkd_service do
           environment_variables PATH: std_service_path_env, FOO: "BAR"
-          error_log_path var/"log/beanstalkd.error.log"
-          log_path var/"log/beanstalkd.log"
-          input_path var/"in/beanstalkd"
-          require_root true
-          root_dir var
-          working_dir var
-          keep_alive true
-          process_type :interactive
-          restart_delay 30
           stop_timeout 45
           nice(-15)
-          macos_legacy_timers true
         end
+
+        f.service.to_systemd_unit
       end
 
-      unit = f.service.to_systemd_unit
-      std_path = "#{HOMEBREW_PREFIX}/bin:#{HOMEBREW_PREFIX}/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated unit for formula_name
+      it "returns a valid unit" do
+        std_path = "#{HOMEBREW_PREFIX}/bin:#{HOMEBREW_PREFIX}/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+        unit_expect = <<~SYSTEMD
+          [Unit]
+          Description=Homebrew generated unit for formula_name
 
-        [Install]
-        WantedBy=default.target
+          [Install]
+          WantedBy=default.target
 
-        [Service]
-        Type=simple
-        ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd" "test"
-        Restart=on-failure
-        RestartSec=30
-        TimeoutStopSec=45
-        Nice=-15
-        WorkingDirectory=#{HOMEBREW_PREFIX}/var
-        RootDirectory=#{HOMEBREW_PREFIX}/var
-        StandardInput=file:#{HOMEBREW_PREFIX}/var/in/beanstalkd
-        StandardOutput=append:#{HOMEBREW_PREFIX}/var/log/beanstalkd.log
-        StandardError=append:#{HOMEBREW_PREFIX}/var/log/beanstalkd.error.log
-        Environment="PATH=#{std_path}"
-        Environment="FOO=BAR"
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
+          [Service]
+          Type=simple
+          ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd" "test"
+          Restart=on-failure
+          RestartSec=30
+          TimeoutStopSec=45
+          Nice=-15
+          WorkingDirectory=#{HOMEBREW_PREFIX}/var
+          RootDirectory=#{HOMEBREW_PREFIX}/var
+          StandardInput=file:#{HOMEBREW_PREFIX}/var/in/beanstalkd
+          StandardOutput=append:#{HOMEBREW_PREFIX}/var/log/beanstalkd.log
+          StandardError=append:#{HOMEBREW_PREFIX}/var/log/beanstalkd.error.log
+          Environment="PATH=#{std_path}"
+          Environment="FOO=BAR"
+        SYSTEMD
+        expect(unit).to eq(unit_expect)
+      end
     end
 
-    it "returns valid partial oneshot unit" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a partial oneshot definition" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           run_type :immediate
           launch_only_once true
         end
       end
 
-      unit = f.service.to_systemd_unit
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated unit for formula_name
+      it "returns a valid unit" do
+        unit = f.service.to_systemd_unit
+        unit_expect = <<~SYSTEMD
+          [Unit]
+          Description=Homebrew generated unit for formula_name
 
-        [Install]
-        WantedBy=default.target
+          [Install]
+          WantedBy=default.target
 
-        [Service]
-        Type=oneshot
-        ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
+          [Service]
+          Type=oneshot
+          ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
+        SYSTEMD
+        expect(unit).to eq(unit_expect)
+      end
     end
 
-    it "expands paths" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    describe "unit paths" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           working_dir "~"
         end
       end
 
-      unit = f.service.to_systemd_unit
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated unit for formula_name
+      it "expands paths" do
+        unit = f.service.to_systemd_unit
+        unit_expect = <<~SYSTEMD
+          [Unit]
+          Description=Homebrew generated unit for formula_name
 
-        [Install]
-        WantedBy=default.target
+          [Install]
+          WantedBy=default.target
 
-        [Service]
-        Type=simple
-        ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
-        WorkingDirectory=#{Dir.home}
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
+          [Service]
+          Type=simple
+          ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
+          WorkingDirectory=#{Dir.home}
+        SYSTEMD
+        expect(unit).to eq(unit_expect)
+      end
     end
 
-    it "returns valid unit with keep_alive crashed" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with keep_alive crashed" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           keep_alive crashed: true
         end
       end
 
-      unit = f.service.to_systemd_unit
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated unit for formula_name
+      it "returns valid unit" do
+        unit = f.service.to_systemd_unit
+        unit_expect = <<~SYSTEMD
+          [Unit]
+          Description=Homebrew generated unit for formula_name
 
-        [Install]
-        WantedBy=default.target
+          [Install]
+          WantedBy=default.target
 
-        [Service]
-        Type=simple
-        ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
-        Restart=on-failure
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
+          [Service]
+          Type=simple
+          ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
+          Restart=on-failure
+        SYSTEMD
+        expect(unit).to eq(unit_expect)
+      end
     end
 
-    it "returns valid unit with keep_alive successful_exit" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with keep_alive successful_exit" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           keep_alive successful_exit: true
         end
       end
 
-      unit = f.service.to_systemd_unit
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated unit for formula_name
+      it "returns valid unit" do
+        unit = f.service.to_systemd_unit
+        unit_expect = <<~SYSTEMD
+          [Unit]
+          Description=Homebrew generated unit for formula_name
 
-        [Install]
-        WantedBy=default.target
+          [Install]
+          WantedBy=default.target
 
-        [Service]
-        Type=simple
-        ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
-        Restart=on-success
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
+          [Service]
+          Type=simple
+          ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
+          Restart=on-success
+        SYSTEMD
+        expect(unit).to eq(unit_expect)
+      end
     end
 
-    it "returns valid unit with keep_alive successful_exit false" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with keep_alive successful_exit false" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           keep_alive successful_exit: false
         end
       end
 
-      unit = f.service.to_systemd_unit
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated unit for formula_name
+      it "returns valid unit" do
+        unit = f.service.to_systemd_unit
+        unit_expect = <<~SYSTEMD
+          [Unit]
+          Description=Homebrew generated unit for formula_name
 
-        [Install]
-        WantedBy=default.target
+          [Install]
+          WantedBy=default.target
 
-        [Service]
-        Type=simple
-        ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
-        Restart=on-failure
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
+          [Service]
+          Type=simple
+          ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
+          Restart=on-failure
+        SYSTEMD
+        expect(unit).to eq(unit_expect)
+      end
     end
 
-    it "returns valid unit with stop_timeout" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with stop_timeout" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           stop_timeout 25
         end
       end
 
-      unit = f.service.to_systemd_unit
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated unit for formula_name
+      it "returns valid unit" do
+        unit = f.service.to_systemd_unit
+        unit_expect = <<~SYSTEMD
+          [Unit]
+          Description=Homebrew generated unit for formula_name
 
-        [Install]
-        WantedBy=default.target
+          [Install]
+          WantedBy=default.target
 
-        [Service]
-        Type=simple
-        ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
-        TimeoutStopSec=25
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
+          [Service]
+          Type=simple
+          ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
+          TimeoutStopSec=25
+        SYSTEMD
+        expect(unit).to eq(unit_expect)
+      end
     end
 
-    it "returns valid unit without restart when keep_alive is false" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "when keep_alive is false" do
+      let(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           keep_alive false
         end
       end
 
-      unit = f.service.to_systemd_unit
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated unit for formula_name
+      it "returns valid unit without restart" do
+        unit = f.service.to_systemd_unit
+        unit_expect = <<~SYSTEMD
+          [Unit]
+          Description=Homebrew generated unit for formula_name
 
-        [Install]
-        WantedBy=default.target
+          [Install]
+          WantedBy=default.target
 
-        [Service]
-        Type=simple
-        ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
+          [Service]
+          Type=simple
+          ExecStart="#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd"
+        SYSTEMD
+        expect(unit).to eq(unit_expect)
+      end
     end
   end
 
   describe "#to_systemd_timer" do
-    it "returns valid timer" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a complete timer definition" do
+      let(:f) do
+        service_formula do
           run [opt_bin/"beanstalkd", "test"]
           run_type :interval
           interval 5
         end
       end
 
-      unit = f.service.to_systemd_timer
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated timer for formula_name
-
-        [Install]
-        WantedBy=timers.target
-
-        [Timer]
-        Unit=sh.brew.formula_name.service
-        OnUnitActiveSec=5
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
-    end
-
-    it "returns valid partial timer" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          run_type :immediate
-        end
-      end
-
-      unit = f.service.to_systemd_timer
-      unit_expect = <<~SYSTEMD
-        [Unit]
-        Description=Homebrew generated timer for formula_name
-
-        [Install]
-        WantedBy=timers.target
-
-        [Timer]
-        Unit=sh.brew.formula_name.service
-
-      SYSTEMD
-      expect(unit).to eq(unit_expect)
-    end
-
-    it "throws on incomplete cron" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-          run_type :cron
-          cron "1 2 3 4"
-        end
-      end
-
-      expect do
-        f.service.to_systemd_timer
-      end.to raise_error TypeError, "Service#parse_cron expects a valid cron syntax"
-    end
-
-    it "returns valid cron timers" do
-      styles = {
-        "@hourly":   "*-*-* *:00:00",
-        "@daily":    "*-*-* 00:00:00",
-        "@weekly":   "Sun *-*-* 00:00:00",
-        "@monthly":  "*-*-1 00:00:00",
-        "@yearly":   "*-1-1 00:00:00",
-        "@annually": "*-1-1 00:00:00",
-        "5 5 5 5 5": "Fri *-5-5 05:05:00",
-      }
-
-      styles.each do |cron, calendar|
-        f = stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run opt_bin/"beanstalkd"
-            run_type :cron
-            cron cron.to_s
-          end
-        end
-
+      it "returns a valid timer" do
         unit = f.service.to_systemd_timer
         unit_expect = <<~SYSTEMD
           [Unit]
@@ -1357,34 +1266,106 @@ RSpec.describe Homebrew::Service do
 
           [Timer]
           Unit=sh.brew.formula_name.service
-          Persistent=true
-          OnCalendar=#{calendar}
+          OnUnitActiveSec=5
         SYSTEMD
         expect(unit).to eq(unit_expect)
+      end
+    end
+
+    context "with a partial timer definition" do
+      let(:f) do
+        service_formula do
+          run opt_bin/"beanstalkd"
+          run_type :immediate
+        end
+      end
+
+      it "returns a valid partial timer" do
+        unit = f.service.to_systemd_timer
+        unit_expect = <<~SYSTEMD
+          [Unit]
+          Description=Homebrew generated timer for formula_name
+
+          [Install]
+          WantedBy=timers.target
+
+          [Timer]
+          Unit=sh.brew.formula_name.service
+
+        SYSTEMD
+        expect(unit).to eq(unit_expect)
+      end
+    end
+
+    context "with an incomplete cron schedule" do
+      let(:f) do
+        service_formula do
+          run opt_bin/"beanstalkd"
+          run_type :cron
+          cron "1 2 3 4"
+        end
+      end
+
+      it "raises an error" do
+        expect do
+          f.service.to_systemd_timer
+        end.to raise_error TypeError, "Service#parse_cron expects a valid cron syntax"
+      end
+    end
+
+    test_each_hash({
+      "@hourly":   "*-*-* *:00:00",
+      "@daily":    "*-*-* 00:00:00",
+      "@weekly":   "Sun *-*-* 00:00:00",
+      "@monthly":  "*-*-1 00:00:00",
+      "@yearly":   "*-1-1 00:00:00",
+      "@annually": "*-1-1 00:00:00",
+      "5 5 5 5 5": "Fri *-5-5 05:05:00",
+    }) do |cron, calendar|
+      context "with the #{cron} cron schedule" do
+        let(:timer) do
+          f = service_formula do
+            run opt_bin/"beanstalkd"
+            run_type :cron
+            cron cron.to_s
+          end
+
+          f.service.to_systemd_timer
+        end
+
+        it "sets the systemd calendar" do
+          unit_expect = <<~SYSTEMD
+            [Unit]
+            Description=Homebrew generated timer for formula_name
+
+            [Install]
+            WantedBy=timers.target
+
+            [Timer]
+            Unit=sh.brew.formula_name.service
+            Persistent=true
+            OnCalendar=#{calendar}
+          SYSTEMD
+          expect(timer).to eq(unit_expect)
+        end
       end
     end
   end
 
   describe "#timed?" do
     it "returns false for immediate" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "test"]
-          run_type :immediate
-        end
+      f = service_formula do
+        run [opt_bin/"beanstalkd", "test"]
+        run_type :immediate
       end
 
       expect(f.service.timed?).to be(false)
     end
 
     it "returns true for interval" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "test"]
-          run_type :interval
-        end
+      f = service_formula do
+        run [opt_bin/"beanstalkd", "test"]
+        run_type :interval
       end
 
       expect(f.service.timed?).to be(true)
@@ -1393,47 +1374,35 @@ RSpec.describe Homebrew::Service do
 
   describe "#keep_alive?" do
     it "returns true when keep_alive set to hash" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "test"]
-          keep_alive crashed: true
-        end
+      f = service_formula do
+        run [opt_bin/"beanstalkd", "test"]
+        keep_alive crashed: true
       end
 
       expect(f.service.keep_alive?).to be(true)
     end
 
     it "returns true when keep_alive set to true" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "test"]
-          keep_alive true
-        end
+      f = service_formula do
+        run [opt_bin/"beanstalkd", "test"]
+        keep_alive true
       end
 
       expect(f.service.keep_alive?).to be(true)
     end
 
     it "returns false when keep_alive not set" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "test"]
-        end
+      f = service_formula do
+        run [opt_bin/"beanstalkd", "test"]
       end
 
       expect(f.service.keep_alive?).to be(false)
     end
 
     it "returns false when keep_alive set to false" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "test"]
-          keep_alive false
-        end
+      f = service_formula do
+        run [opt_bin/"beanstalkd", "test"]
+        keep_alive false
       end
 
       expect(f.service.keep_alive?).to be(false)
@@ -1441,109 +1410,117 @@ RSpec.describe Homebrew::Service do
   end
 
   describe "#command" do
-    it "returns @run data" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    describe "run arguments" do
+      let(:command) do
+        f = service_formula do
           run [opt_bin/"beanstalkd", "test"]
+          run_type :immediate
+        end
+
+        f.service.command
+      end
+
+      it "returns @run data" do
+        expect(command).to eq(["#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd", "test"])
+      end
+    end
+  end
+
+  describe "#command when simulating Linux" do
+    around do |example|
+      Homebrew::SimulateSystem.with(os: :linux) do
+        example.run
+      end
+    end
+
+    context "with a Linux command" do
+      let(:test_formula) do
+        service_formula do
+          run linux: [opt_bin/"beanstalkd", "test"]
           run_type :immediate
         end
       end
 
-      command = f.service.command
-      expect(command).to eq(["#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd", "test"])
-    end
-
-    context "when simulating Linux" do
-      around do |example|
-        Homebrew::SimulateSystem.with(os: :linux) do
-          example.run
-        end
-      end
-
       it "returns @run data" do
-        f = stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run linux: [opt_bin/"beanstalkd", "test"]
-            run_type :immediate
-          end
-        end
-
-        command = f.service.command
+        command = test_formula.service.command
         expect(command).to eq(["#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd", "test"])
       end
+    end
 
-      it "returns empty for macOS-only commands" do
-        f = stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run macos: [opt_bin/"beanstalkd", "test"]
-            run_type :immediate
-          end
+    context "with a macOS-only command" do
+      let(:test_formula) do
+        service_formula do
+          run macos: [opt_bin/"beanstalkd", "test"]
+          run_type :immediate
         end
-
-        command = f.service.command
-        expect(command).to be_empty
       end
 
-      it "returns the Linux command when both OS commands are defined" do
-        f = stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run macos: [opt_bin/"beanstalkd", "test", "macos"], linux: [opt_bin/"beanstalkd", "test", "linux"]
-            run_type :immediate
-          end
-        end
+      it "returns an empty result" do
+        command = test_formula.service.command
+        expect(command).to be_empty
+      end
+    end
 
-        command = f.service.command
+    context "when both OS commands are defined" do
+      let(:test_formula) do
+        service_formula do
+          run macos: [opt_bin/"beanstalkd", "test", "macos"], linux: [opt_bin/"beanstalkd", "test", "linux"]
+          run_type :immediate
+        end
+      end
+
+      it "returns the Linux command" do
+        command = test_formula.service.command
         expect(command).to eq(["#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd", "test", "linux"])
       end
     end
+  end
 
-    context "when simulating macOS" do
-      around do |example|
-        Homebrew::SimulateSystem.with(os: :macos) do
-          example.run
+  describe "#command when simulating macOS" do
+    around do |example|
+      Homebrew::SimulateSystem.with(os: :macos) do
+        example.run
+      end
+    end
+
+    context "with a macOS command" do
+      let(:test_formula) do
+        service_formula do
+          run macos: [opt_bin/"beanstalkd", "test"]
+          run_type :immediate
         end
       end
 
       it "returns @run data" do
-        f = stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run macos: [opt_bin/"beanstalkd", "test"]
-            run_type :immediate
-          end
-        end
-
-        command = f.service.command
+        command = test_formula.service.command
         expect(command).to eq(["#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd", "test"])
       end
+    end
 
-      it "returns empty for Linux-only commands" do
-        f = stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run linux: [opt_bin/"beanstalkd", "test"]
-            run_type :immediate
-          end
+    context "with a Linux-only command" do
+      let(:test_formula) do
+        service_formula do
+          run linux: [opt_bin/"beanstalkd", "test"]
+          run_type :immediate
         end
-
-        command = f.service.command
-        expect(command).to be_empty
       end
 
-      it "returns the macOS command when both OS commands are defined" do
-        f = stub_formula do
-          T.bind(self, T.class_of(Formula))
-          service do
-            run macos: [opt_bin/"beanstalkd", "test", "macos"], linux: [opt_bin/"beanstalkd", "test", "linux"]
-            run_type :immediate
-          end
-        end
+      it "returns an empty result" do
+        command = test_formula.service.command
+        expect(command).to be_empty
+      end
+    end
 
-        command = f.service.command
+    context "when both OS commands are defined" do
+      let(:test_formula) do
+        service_formula do
+          run macos: [opt_bin/"beanstalkd", "test", "macos"], linux: [opt_bin/"beanstalkd", "test", "linux"]
+          run_type :immediate
+        end
+      end
+
+      it "returns the macOS command" do
+        command = test_formula.service.command
         expect(command).to eq(["#{HOMEBREW_PREFIX}/opt/#{name}/bin/beanstalkd", "test", "macos"])
       end
     end
@@ -1566,19 +1543,18 @@ RSpec.describe Homebrew::Service do
 
     # NOTE: The calls to `Formula.generating_hash!` and `Formula.generated_hash!`
     #       are not idempotent so they can only be used in one test.
-    it "replaces local paths with placeholders" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run [opt_bin/"beanstalkd", "test"]
-          environment_variables PATH: std_service_path_env
-          working_dir Dir.home
-          cron "@weekly"
-          stop_timeout 15
-          sockets "tcp://0.0.0.0:80"
-        end
+    let!(:f) do
+      service_formula do
+        run [opt_bin/"beanstalkd", "test"]
+        environment_variables PATH: std_service_path_env
+        working_dir Dir.home
+        cron "@weekly"
+        stop_timeout 15
+        sockets "tcp://0.0.0.0:80"
       end
+    end
 
+    it "replaces local paths with placeholders" do
       Formula.generating_hash!
       expect(f.service.to_hash).to eq(serialized_hash)
       Formula.generated_hash!
@@ -1666,73 +1642,79 @@ RSpec.describe Homebrew::Service do
   end
 
   describe "#effective_environment_variables" do
-    it "returns formula vars when no env override file exists" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "when no env override file exists" do
+      let(:vars) do
+        f = service_formula do
           run opt_bin/"beanstalkd"
           environment_variables FOO: "BAR"
         end
+
+        f.service.effective_environment_variables
       end
 
-      vars = f.service.effective_environment_variables
-      expect(vars).to eq({ FOO: "BAR" })
+      it "returns formula vars" do
+        expect(vars).to eq({ FOO: "BAR" })
+      end
     end
 
-    it "merges user env overrides with formula vars" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with formula vars" do
+      let!(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           environment_variables FOO: "BAR"
         end
       end
 
-      with_env(HOMEBREW_USER_CONFIG_HOME: Dir.mktmpdir) do
+      before do
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
         services_dir = Pathname.new(ENV.fetch("HOMEBREW_USER_CONFIG_HOME")) / "services"
         services_dir.mkpath
         env_file = services_dir / "formula_name.env"
         env_file.write <<~ENV
           OLLAMA_HOST=0.0.0.0
         ENV
+      end
 
+      it "merges user env overrides" do
         vars = f.service.effective_environment_variables
         expect(vars).to eq({ FOO: "BAR", OLLAMA_HOST: "0.0.0.0" })
       end
     end
 
-    it "user env overrides take precedence over formula vars" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with user and formula variables" do
+      let!(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           environment_variables FOO: "BAR"
         end
       end
 
-      with_env(HOMEBREW_USER_CONFIG_HOME: Dir.mktmpdir) do
+      before do
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
         services_dir = Pathname.new(ENV.fetch("HOMEBREW_USER_CONFIG_HOME")) / "services"
         services_dir.mkpath
         env_file = services_dir / "formula_name.env"
         env_file.write <<~ENV
           FOO=QUX
         ENV
+      end
 
+      it "gives user overrides precedence" do
         vars = f.service.effective_environment_variables
         expect(vars).to eq({ FOO: "QUX" })
       end
     end
 
-    it "ignores comments and blank lines in env file" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with comments and blank lines in the env file" do
+      let!(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           environment_variables FOO: "BAR"
         end
       end
 
-      with_env(HOMEBREW_USER_CONFIG_HOME: Dir.mktmpdir) do
+      before do
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
         services_dir = Pathname.new(ENV.fetch("HOMEBREW_USER_CONFIG_HOME")) / "services"
         services_dir.mkpath
         env_file = services_dir / "formula_name.env"
@@ -1743,21 +1725,19 @@ RSpec.describe Homebrew::Service do
           # Another comment
           OLLAMA_ORIGINS=*
         ENV
+      end
 
+      it "ignores comments and blank lines" do
         vars = f.service.effective_environment_variables
         expect(vars).to eq({ FOO: "BAR", OLLAMA_HOST: "0.0.0.0", OLLAMA_ORIGINS: "*" })
       end
     end
 
-    it "skips lines without = and strips whitespace around =" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
-          run opt_bin/"beanstalkd"
-        end
-      end
+    context "without = and strips whitespace around =" do
+      let!(:f) { service_formula { run opt_bin/"beanstalkd" } }
 
-      with_env(HOMEBREW_USER_CONFIG_HOME: Dir.mktmpdir) do
+      before do
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
         services_dir = Pathname.new(ENV.fetch("HOMEBREW_USER_CONFIG_HOME")) / "services"
         services_dir.mkpath
         env_file = services_dir / "formula_name.env"
@@ -1770,118 +1750,128 @@ RSpec.describe Homebrew::Service do
           NORMAL=BAZ
           KEY_EMPTY_VALUE=
         ENV
+      end
 
-        expect { f.service.effective_environment_variables }
-          .to output(/invalid line.*MALFORMED_LINE/).to_stderr
-        expect { f.service.effective_environment_variables }
-          .to output(/invalid line.*KEY_WITH_NO_VALUE/).to_stderr
+      it "skips lines", :aggregate_failures do
+        expect { f.service.effective_environment_variables }.to output(/invalid line.*MALFORMED_LINE/).to_stderr
+        expect { f.service.effective_environment_variables }.to output(/invalid line.*KEY_WITH_NO_VALUE/).to_stderr
         vars = f.service.effective_environment_variables
         expect(vars).to eq({ FOO: "BAR", BLANK_KEY: "value", NORMAL: "BAZ", KEY_EMPTY_VALUE: "" })
       end
     end
 
-    it "includes user env overrides in to_plist" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a service that defines environment variables" do
+      let(:f) do
+        service_formula do
           run [opt_bin/"beanstalkd", "test"]
           environment_variables FOO: "BAR"
         end
       end
 
-      with_env(HOMEBREW_USER_CONFIG_HOME: Dir.mktmpdir) do
+      before do
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
         services_dir = Pathname.new(ENV.fetch("HOMEBREW_USER_CONFIG_HOME")) / "services"
         services_dir.mkpath
         env_file = services_dir / "formula_name.env"
         env_file.write <<~ENV
           OLLAMA_HOST=0.0.0.0
         ENV
+      end
 
+      it "includes user env overrides in to_plist" do
         plist = f.service.to_plist
-        expect(plist).to include("<key>OLLAMA_HOST</key>")
-        expect(plist).to include("<string>0.0.0.0</string>")
-        expect(plist).to include("<key>FOO</key>")
-        expect(plist).to include("<string>BAR</string>")
+        expected = [
+          "<key>OLLAMA_HOST</key>",
+          "<string>0.0.0.0</string>",
+          "<key>FOO</key>",
+          "<string>BAR</string>",
+        ]
+        expect(plist).to include(*expected)
       end
     end
 
-    it "includes user env overrides in to_systemd_unit" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with user environment overrides" do
+      let!(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           environment_variables FOO: "BAR"
         end
       end
 
-      with_env(HOMEBREW_USER_CONFIG_HOME: Dir.mktmpdir) do
+      before do
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
         services_dir = Pathname.new(ENV.fetch("HOMEBREW_USER_CONFIG_HOME")) / "services"
         services_dir.mkpath
         env_file = services_dir / "formula_name.env"
         env_file.write <<~ENV
           OLLAMA_HOST=0.0.0.0
         ENV
+      end
 
+      it "includes overrides in to_systemd_unit" do
         unit = f.service.to_systemd_unit
-        expect(unit).to include("Environment=\"FOO=BAR\"")
-        expect(unit).to include("Environment=\"OLLAMA_HOST=0.0.0.0\"")
+        expect(unit).to include("Environment=\"FOO=BAR\"", "Environment=\"OLLAMA_HOST=0.0.0.0\"")
       end
     end
 
-    it "skips world-writable env files" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a world-writable env file" do
+      let!(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           environment_variables FOO: "BAR"
         end
       end
 
-      with_env(HOMEBREW_USER_CONFIG_HOME: Dir.mktmpdir) do
+      before do
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
         services_dir = Pathname.new(ENV.fetch("HOMEBREW_USER_CONFIG_HOME")) / "services"
         services_dir.mkpath
         env_file = services_dir / "formula_name.env"
         env_file.write "OLLAMA_HOST=0.0.0.0"
         File.chmod 0666, env_file.to_s
+      end
 
+      it "skips the file", :aggregate_failures do
         expect { f.service.effective_environment_variables }.to output(/world-writable/).to_stderr
         vars = f.service.effective_environment_variables
         expect(vars).to eq({ FOO: "BAR" })
       end
     end
 
-    it "skips group-writable env files" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a group-writable env file" do
+      let!(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           environment_variables FOO: "BAR"
         end
       end
 
-      with_env(HOMEBREW_USER_CONFIG_HOME: Dir.mktmpdir) do
+      before do
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
         services_dir = Pathname.new(ENV.fetch("HOMEBREW_USER_CONFIG_HOME")) / "services"
         services_dir.mkpath
         env_file = services_dir / "formula_name.env"
         env_file.write "OLLAMA_HOST=0.0.0.0"
         File.chmod 0664, env_file.to_s
+      end
 
+      it "skips the file", :aggregate_failures do
         expect { f.service.effective_environment_variables }.to output(/group-writable/).to_stderr
         vars = f.service.effective_environment_variables
         expect(vars).to eq({ FOO: "BAR" })
       end
     end
 
-    it "follows symlinks to a safe target" do
-      f = stub_formula do
-        T.bind(self, T.class_of(Formula))
-        service do
+    context "with a symlink to a safe target" do
+      let!(:f) do
+        service_formula do
           run opt_bin/"beanstalkd"
           environment_variables FOO: "BAR"
         end
       end
 
-      with_env(HOMEBREW_USER_CONFIG_HOME: Dir.mktmpdir) do
+      before do
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
         services_dir = Pathname.new(ENV.fetch("HOMEBREW_USER_CONFIG_HOME")) / "services"
         services_dir.mkpath
         target = services_dir / "actual.env"
@@ -1890,7 +1880,9 @@ RSpec.describe Homebrew::Service do
 
         symlink = services_dir / "formula_name.env"
         File.symlink(target, symlink)
+      end
 
+      it "follows the symlink" do
         vars = f.service.effective_environment_variables
         expect(vars).to eq({ FOO: "BAR", OLLAMA_HOST: "0.0.0.0" })
       end

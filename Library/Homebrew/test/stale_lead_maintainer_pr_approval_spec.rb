@@ -7,19 +7,16 @@ require_relative "../../../.github/scripts/approve_stale_lead_maintainer_prs"
 RSpec.describe StaleLeadMaintainerPrApproval do
   subject(:approval) { described_class.new }
 
-  let(:sorbet_runtime_path) { Gem.loaded_specs.fetch("sorbet-runtime").full_gem_path }
-  let(:now) { Time.utc(2026, 9, 8, 12) }
-  let(:api_url) { "https://api.github.com/repos/Homebrew/brew" }
-  let(:report_query) { "state=open&head=Homebrew%3Aapprove-stale-lead-maintainer-prs&per_page=1" }
-  let(:event_name) { "schedule" }
-  let(:pr_number) { "" }
+  def sorbet_runtime_path = Gem.loaded_specs.fetch("sorbet-runtime").full_gem_path
+  def evaluation_time = Time.utc(2026, 9, 8, 12)
+  def api_url = "https://api.github.com/repos/Homebrew/brew"
   let(:approvals) { [] }
   let(:pull_request) do
     {
       "number"     => 1,
       "title"      => "Update a command",
       "user"       => { "login" => "lead-maintainer" },
-      "created_at" => (now - (48 * 60 * 60)).iso8601,
+      "created_at" => (evaluation_time - (48 * 60 * 60)).iso8601,
       "draft"      => false,
       "head"       => { "sha" => "head-sha", "repo" => { "full_name" => "Homebrew/brew", "fork" => false } },
     }
@@ -27,29 +24,33 @@ RSpec.describe StaleLeadMaintainerPrApproval do
   let(:reviews) do
     [{ "user"         => { "login" => "coderabbitai[bot]", "type" => "Bot" },
        "state"        => "COMMENTED",
-       "submitted_at" => (now - 3600).iso8601,
+       "submitted_at" => (evaluation_time - 3600).iso8601,
        "commit_id"    => "head-sha" }]
   end
-  let(:other_reviews) do
-    [{ "user"         => { "login" => "lead-maintainer", "type" => "User" },
-       "state"        => "APPROVED",
-       "submitted_at" => (now - (7 * 24 * 60 * 60)).iso8601 }]
-  end
   let(:search_pages) { { 1 => [{ "number" => 2 }] } }
-  let(:files) { [{ "filename" => "Library/Homebrew/cmd/example.rb" }] }
-  let(:check_runs) { [{ "name" => "tests", "status" => "completed", "conclusion" => "success" }] }
-  let(:statuses) { [] }
   let(:responses) do
+    other_review = { "user"         => { "login" => "lead-maintainer", "type" => "User" },
+                     "state"        => "APPROVED",
+                     "submitted_at" => (evaluation_time - (7 * 24 * 60 * 60)).iso8601 }
+    files = [{ "filename" => "Library/Homebrew/cmd/example.rb" }]
+    check_run = { "name" => "tests", "status" => "completed", "conclusion" => "success" }
+    branch_query = "state=open&head=Homebrew%3Aapprove-stale-lead-maintainer-prs&per_page=1"
     {
       "#{api_url}/pulls?per_page=100&state=open"             => [[pull_request]],
       "#{api_url}/pulls/1"                                   => pull_request,
-      "#{api_url}/pulls?#{report_query}"                     => [pull_request],
+      "#{api_url}/pulls?#{branch_query}"                     => [pull_request],
       "#{api_url}/pulls/1/reviews?per_page=100&"             => [reviews],
-      "#{api_url}/pulls/2/reviews?per_page=100&"             => [other_reviews],
+      "#{api_url}/pulls/2/reviews?per_page=100&"             => [[other_review]],
       "#{api_url}/pulls/1/files?per_page=100&"               => [files],
-      "#{api_url}/commits/head-sha/check-runs?per_page=100&" => [{ "check_runs" => check_runs }],
-      "#{api_url}/commits/head-sha/status"                   => { "statuses" => statuses },
+      "#{api_url}/commits/head-sha/check-runs?per_page=100&" => [{ "check_runs" => [check_run] }],
+      "#{api_url}/commits/head-sha/status"                   => { "statuses" => [] },
     }
+  end
+
+  def files = responses.fetch("#{api_url}/pulls/1/files?per_page=100&").fetch(0)
+
+  def check_runs
+    responses.fetch("#{api_url}/commits/head-sha/check-runs?per_page=100&").fetch(0).fetch("check_runs")
   end
 
   around do |example|
@@ -85,11 +86,11 @@ RSpec.describe StaleLeadMaintainerPrApproval do
   before do
     ENV["GITHUB_REPOSITORY"] = "Homebrew/brew"
     ENV["GITHUB_SERVER_URL"] = "https://github.com"
-    ENV["GITHUB_EVENT_NAME"] = event_name
-    ENV["PR_NUMBER"] = pr_number
+    ENV["GITHUB_EVENT_NAME"] = RSpec.current_example.metadata.fetch(:event_name, "schedule")
+    ENV["PR_NUMBER"] = RSpec.current_example.metadata.fetch(:pr_number, "")
     ENV.delete("GITHUB_STEP_SUMMARY")
     ENV.delete("GITHUB_REF_NAME")
-    allow(Time).to receive(:now).and_return(now)
+    allow(Time).to receive(:now).and_return(evaluation_time)
     allow(approval).to receive(:puts)
     allow(approval).to receive(:gh_api) do |url, *flags, data: {}|
       if flags == ["--method", "POST"]
@@ -104,26 +105,36 @@ RSpec.describe StaleLeadMaintainerPrApproval do
     end
   end
 
-  it "loads independently of Homebrew without running approvals" do
-    stdout, stderr, status = Open3.capture3(
-      { "RUBYOPT" => nil, "RUBYLIB" => nil, "GITHUB_REPOSITORY" => nil },
-      RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
-      "-e", "require ARGV.fetch(0); puts defined?(Homebrew).inspect",
-      File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
-    )
+  context "without running approvals" do
+    subject(:command_result) do
+      Open3.capture3(
+        { "RUBYOPT" => nil, "RUBYLIB" => nil, "GITHUB_REPOSITORY" => nil },
+        RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
+        "-e", "require ARGV.fetch(0); puts defined?(Homebrew).inspect",
+        File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
+      )
+    end
 
-    expect([status.success?, stdout, stderr]).to eq([true, "nil\n", ""])
+    it "loads independently of Homebrew" do
+      stdout, stderr, status = command_result
+      expect([status.success?, stdout, stderr]).to eq([true, "nil\n", ""])
+    end
   end
 
-  it "runs as a standalone Ruby script when there are no open PRs" do
-    stdout, stderr, status = Open3.capture3(
-      { "RUBYOPT" => nil, "RUBYLIB" => nil },
-      RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
-      File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
-    )
+  context "when there are no open PRs" do
+    subject(:command_result) do
+      Open3.capture3(
+        { "RUBYOPT" => nil, "RUBYLIB" => nil },
+        RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
+        File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
+      )
+    end
 
-    expect([status.success?, stdout, stderr])
-      .to eq([true, "Evaluating 0 pull request(s).\nApproving 0 pull request(s).\n", ""])
+    it "runs as a standalone Ruby script" do
+      stdout, stderr, status = command_result
+      expect([status.success?, stdout, stderr])
+        .to eq([true, "Evaluating 0 pull request(s).\nApproving 0 pull request(s).\n", ""])
+    end
   end
 
   it "approves an eligible PR at the age and recent-approval boundaries" do
@@ -134,58 +145,79 @@ RSpec.describe StaleLeadMaintainerPrApproval do
     )
   end
 
-  it "runs the complete approval path under standalone Ruby" do
-    query = URI.encode_www_form(
-      q:        "repo:Homebrew/brew is:pr reviewed-by:lead-maintainer review:approved updated:>=2026-09-01",
-      per_page: 100,
-      page:     1,
-    )
-    responses["https://api.github.com/search/issues?#{query}"] = { "items" => search_pages.fetch(1) }
-    responses["#{api_url}/pulls/1/reviews"] = {}
-    File.write("responses.json", JSON.generate(responses))
-    ENV["GH_TEST_RESPONSES"] = File.expand_path("responses.json")
-    File.write("clock.rb", "def Time.now = Time.at(#{now.to_i}).utc\n")
-    stdout, stderr, status = Open3.capture3(
-      { "RUBYOPT" => nil, "RUBYLIB" => nil },
-      RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
-      "-r", "./clock.rb", File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
-    )
+  context "with standalone Ruby" do
+    subject(:command_result) do
+      Open3.capture3(
+        { "RUBYOPT" => nil, "RUBYLIB" => nil },
+        RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
+        "-r", "./clock.rb", File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
+      )
+    end
 
-    expect([status.success?, stdout, stderr, JSON.parse(File.read(ENV.fetch("GH_TEST_INPUT")))])
-      .to match([true, include("Approved pull request #1."), "", hash_including("event" => "APPROVE")])
+    before do
+      query = URI.encode_www_form(
+        q:        "repo:Homebrew/brew is:pr reviewed-by:lead-maintainer review:approved updated:>=2026-09-01",
+        per_page: 100,
+        page:     1,
+      )
+      responses["https://api.github.com/search/issues?#{query}"] = { "items" => search_pages.fetch(1) }
+      responses["#{api_url}/pulls/1/reviews"] = {}
+      File.write("responses.json", JSON.generate(responses))
+      ENV["GH_TEST_RESPONSES"] = File.expand_path("responses.json")
+      File.write("clock.rb", "def Time.now = Time.at(#{evaluation_time.to_i}).utc\n")
+    end
+
+    it "runs the complete approval path" do
+      stdout, stderr, status = command_result
+      expect([status.success?, stdout, stderr, JSON.parse(File.read(ENV.fetch("GH_TEST_INPUT")))])
+        .to match([true, include("Approved pull request #1."), "", hash_including("event" => "APPROVE")])
+    end
   end
 
-  it "parses non-ASCII API responses without a UTF-8 locale" do
-    pull_request["title"] = "Update a command \u{1F37A}"
-    query = URI.encode_www_form(
-      q:        "repo:Homebrew/brew is:pr reviewed-by:lead-maintainer review:approved updated:>=2026-09-01",
-      per_page: 100,
-      page:     1,
-    )
-    responses["https://api.github.com/search/issues?#{query}"] = { "items" => search_pages.fetch(1) }
-    responses["#{api_url}/pulls/1/reviews"] = {}
-    File.write("responses.json", JSON.generate(responses))
-    File.write("clock.rb", "def Time.now = Time.at(#{now.to_i}).utc\n")
-    stdout, stderr, status = Open3.capture3(
-      { "RUBYOPT" => nil, "RUBYLIB" => nil, "LC_ALL" => "C", "LANG" => "C",
-        "GH_TEST_RESPONSES" => File.expand_path("responses.json") },
-      RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
-      "-r", "./clock.rb", File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
-    )
+  context "without a UTF-8 locale and with non-ASCII pull request titles" do
+    subject(:command_result) do
+      Open3.capture3(
+        { "RUBYOPT" => nil, "RUBYLIB" => nil, "LC_ALL" => "C", "LANG" => "C",
+          "GH_TEST_RESPONSES" => File.expand_path("responses.json") },
+        RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
+        "-r", "./clock.rb", File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
+      )
+    end
 
-    expect([status.success?, stdout, stderr]).to match([true, include("\u{1F37A}"), ""])
+    before do
+      pull_request["title"] = "Update a command \u{1F37A}"
+      query = URI.encode_www_form(
+        q:        "repo:Homebrew/brew is:pr reviewed-by:lead-maintainer review:approved updated:>=2026-09-01",
+        per_page: 100,
+        page:     1,
+      )
+      responses["https://api.github.com/search/issues?#{query}"] = { "items" => search_pages.fetch(1) }
+      responses["#{api_url}/pulls/1/reviews"] = {}
+      File.write("responses.json", JSON.generate(responses))
+      File.write("clock.rb", "def Time.now = Time.at(#{evaluation_time.to_i}).utc\n")
+    end
+
+    it "parses non-ASCII API responses" do
+      stdout, stderr, status = command_result
+      expect([status.success?, stdout, stderr]).to match([true, include("\u{1F37A}"), ""])
+    end
   end
 
-  it "reports a non-ASCII API error without a UTF-8 locale" do
-    stdout, stderr, status = Open3.capture3(
-      { "RUBYOPT" => nil, "RUBYLIB" => nil, "LC_ALL" => "C", "LANG" => "C",
-        "GH_TEST_ERROR" => "gh: not found \u{1F37A}", "GH_TEST_EXIT" => "1" },
-      RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
-      File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
-    )
+  context "without a UTF-8 locale and with a non-ASCII API error" do
+    subject(:command_result) do
+      Open3.capture3(
+        { "RUBYOPT" => nil, "RUBYLIB" => nil, "LC_ALL" => "C", "LANG" => "C",
+          "GH_TEST_ERROR" => "gh: not found \u{1F37A}", "GH_TEST_EXIT" => "1" },
+        RbConfig.ruby, "-I", "#{sorbet_runtime_path}/lib",
+        File.expand_path("../../../.github/scripts/approve_stale_lead_maintainer_prs.rb", __dir__)
+      )
+    end
 
-    expect([status.success?, stdout, stderr])
-      .to match([false, "", include("GitHub API request failed: gh: not found \u{1F37A}")])
+    it "reports a non-ASCII API error" do
+      stdout, stderr, status = command_result
+      expect([status.success?, stdout, stderr])
+        .to match([false, "", include("GitHub API request failed: gh: not found \u{1F37A}")])
+    end
   end
 
   it "rejects a draft" do
@@ -217,14 +249,15 @@ RSpec.describe StaleLeadMaintainerPrApproval do
   end
 
   it "rejects a PR younger than 48 hours" do
-    pull_request["created_at"] = (now - (48 * 60 * 60) + 1).iso8601
+    pull_request["created_at"] = (evaluation_time - (48 * 60 * 60) + 1).iso8601
     approval.run
 
     expect(approvals).to be_empty
   end
 
   it "rejects a recent approval older than seven days" do
-    other_reviews.first["submitted_at"] = (now - (7 * 24 * 60 * 60) - 1).iso8601
+    responses.fetch("#{api_url}/pulls/2/reviews?per_page=100&").fetch(0).first["submitted_at"] =
+      (evaluation_time - (7 * 24 * 60 * 60) - 1).iso8601
     approval.run
 
     expect(approvals).to be_empty
@@ -297,15 +330,19 @@ RSpec.describe StaleLeadMaintainerPrApproval do
     expect(approvals).to be_empty
   end
 
-  it "preserves the existing exclusion for the GitHub helper" do
-    files << { "filename" => "Library/Homebrew/utils/github.rb" }
-    approval.run
+  test_each(%w[github.rb github/organisation.rb github/api/rest.rb]) do |path|
+    it "rejects changes to utils/#{path}" do
+      files << { "filename" => "Library/Homebrew/utils/#{path}" }
+      approval.run
 
-    expect(approvals).to be_empty
+      expect(approvals).to be_empty
+    end
   end
 
   it "rejects a failing non-required check" do
-    check_runs << { "name" => "optional", "status" => "completed", "conclusion" => "failure" }
+    check_runs << {
+      "name" => "optional", "status" => "completed", "conclusion" => "failure"
+    }
     approval.run
 
     expect(approvals).to be_empty
@@ -326,26 +363,29 @@ RSpec.describe StaleLeadMaintainerPrApproval do
     expect(approvals).to be_empty
   end
 
-  it "accepts neutral and skipped checks" do
-    check_runs.push(
-      { "name" => "neutral", "status" => "completed", "conclusion" => "neutral" },
-      { "name" => "skipped", "status" => "completed", "conclusion" => "skipped" },
-    )
-    approval.run
+  context "with neutral and skipped checks" do
+    before do
+      check_runs.push(
+        { "name" => "neutral", "status" => "completed", "conclusion" => "neutral" },
+        { "name" => "skipped", "status" => "completed", "conclusion" => "skipped" },
+      )
+      approval.run
+    end
 
-    expect(approvals.length).to eq(1)
+    it "accepts both results" do
+      expect(approvals.length).to eq(1)
+    end
   end
 
   it "rejects a failing commit status" do
-    statuses << { "context" => "external CI", "state" => "failure" }
+    responses.fetch("#{api_url}/commits/head-sha/status").fetch("statuses") << { "context" => "external CI",
+                                                                                 "state"   => "failure" }
     approval.run
 
     expect(approvals).to be_empty
   end
 
-  context "when triggered by a push" do
-    let(:event_name) { "push" }
-
+  context "when triggered by a push", event_name: "push" do
     it "reports eligibility without approving" do
       approval.run
 
@@ -353,19 +393,18 @@ RSpec.describe StaleLeadMaintainerPrApproval do
     end
   end
 
-  context "when triggered manually" do
-    let(:event_name) { "workflow_dispatch" }
-    let(:pr_number) { "1" }
-
-    it "fails a request for an ineligible PR" do
+  context "when triggered manually", event_name: "workflow_dispatch", pr_number: "1" do
+    subject(:status) do
       pull_request["draft"] = true
 
-      status = begin
+      begin
         approval.run
       rescue SystemExit => e
         e.status
       end
+    end
 
+    it "fails a request for an ineligible PR" do
       expect(status).to eq(1)
     end
 
@@ -384,7 +423,7 @@ RSpec.describe StaleLeadMaintainerPrApproval do
   end
 
   context "when running on a weekend" do
-    let(:now) { Time.utc(2026, 9, 12, 12) }
+    def evaluation_time = Time.utc(2026, 9, 12, 12)
 
     it "does not approve" do
       approval.run

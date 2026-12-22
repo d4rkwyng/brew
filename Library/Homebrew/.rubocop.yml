@@ -49,8 +49,8 @@ Lint/HeredocMethodCallPosition:
 Lint/UnusedPrivateMethod:
   Enabled: true
 
-# TODO: Reduce the remaining elevated Metrics and RSpec limits to their
-# upstream defaults as the code is refactored.
+# TODO: Reduce the remaining elevated Metrics limits to their upstream
+# defaults as the code is refactored.
 Metrics:
   Enabled: true
   Exclude:
@@ -61,7 +61,7 @@ Metrics/AbcSize:
   Max: 195
 
 Metrics/BlockLength:
-  Max: 100
+  Max: 95
   CountAsOne: [array, hash, heredoc]
   AllowedMethods:
     - refine
@@ -73,9 +73,6 @@ Metrics/BlockLength:
     - shared_examples_for
     - shared_context
 
-Metrics/BlockNesting:
-  Max: 3
-
 Metrics/ClassLength:
   Max: 1000
   CountAsOne: [array, hash, heredoc]
@@ -84,23 +81,20 @@ Metrics/CollectionLiteralLength:
   Max: 100
 
 Metrics/CyclomaticComplexity:
-  Max: 80
+  Max: 75
 
 Metrics/MethodLength:
   Max: 140
   CountAsOne: [array, hash, heredoc]
 
 Metrics/ModuleLength:
-  Max: 500
   CountAsOne: [array, hash, heredoc]
 
 Metrics/ParameterLists:
-  # TODO: Refactor long positional parameter lists so we can lower Max to 5
-  # with CountKeywordArgs: false.
-  Max: 20
+  CountKeywordArgs: false
 
 Metrics/PerceivedComplexity:
-  Max: 100
+  Max: 80
 
 Naming/InclusiveLanguage:
   Enabled: true
@@ -134,16 +128,13 @@ Performance/OpenStruct:
 
 RSpec/ExampleLength:
   Enabled: true
-  Max: 50
   CountAsOne: [array, hash, heredoc]
 
 RSpec/MultipleExpectations:
   Enabled: true
-  Max: 25
 
 RSpec/MultipleMemoizedHelpers:
   Enabled: true
-  Max: 25
 
 RSpec/NestedGroups:
   Enabled: true
@@ -168,6 +159,12 @@ Sorbet/HasSigil:
 
 Sorbet/SingleLineRbiClassModuleDefinitions:
   Enabled: true
+
+Style/ClassMethodsDefinitions:
+  Enabled: true
+  Exclude:
+    # Fixtures model Tapioca-generated RBI files, which use `class << self`.
+    - "test/support/fixtures/**/*"
 
 # Only enforce documentation for public APIs.
 # Include list checked by Homebrew/PublicApiDocumentation.
@@ -236,14 +233,16 @@ Style/Documentation:
     - livecheck/strategy/xorg.rb
     - livecheck/strategy/yaml.rb
     - os.rb
-    - os/mac.rb
+    - os/mac/sdks.rb
     - resource.rb
     - service.rb
     - startup/config.rb
     - utils/gzip.rb
     - utils/inreplace.rb
     - utils/output.rb
+    - utils/output/errors.rb
     - utils/path.rb
+    - utils/path/packages.rb
     - utils/shebang.rb
     - utils/string_inreplace_extension.rb
     - version.rb

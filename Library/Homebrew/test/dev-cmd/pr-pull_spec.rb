@@ -9,15 +9,8 @@ require "tap"
 require "cmd/shared_examples/args_parse"
 
 RSpec.describe Homebrew::DevCmd::PrPull do
-  let(:pr_pull) { described_class.new(["foo"]) }
-  let(:formula_rebuild) do
-    <<~RUBY
-      class Foo < Formula
-        desc "Helpful description"
-        url "https://brew.sh/foo-1.0.tgz"
-      end
-    RUBY
-  end
+  subject(:pr_pull) { described_class.new(["foo"]) }
+
   let(:formula_revision) do
     <<~RUBY
       class Foo < Formula
@@ -26,46 +19,10 @@ RSpec.describe Homebrew::DevCmd::PrPull do
       end
     RUBY
   end
-  let(:formula_version) do
-    <<~RUBY
-      class Foo < Formula
-        url "https://brew.sh/foo-2.0.tgz"
-      end
-    RUBY
-  end
   let(:formula) do
     <<~RUBY
       class Foo < Formula
         url "https://brew.sh/foo-1.0.tgz"
-      end
-    RUBY
-  end
-  let(:cask_rebuild) do
-    <<~RUBY
-      cask "food" do
-        desc "Helpful description"
-        version "1.0"
-        sha256 "a"
-        url "https://brew.sh/food-\#{version}.tgz"
-      end
-    RUBY
-  end
-  let(:cask_checksum) do
-    <<~RUBY
-      cask "food" do
-        desc "Helpful description"
-        version "1.0"
-        sha256 "b"
-        url "https://brew.sh/food-\#{version}.tgz"
-      end
-    RUBY
-  end
-  let(:cask_version) do
-    <<~RUBY
-      cask "food" do
-        version "2.0"
-        sha256 "a"
-        url "https://brew.sh/food-\#{version}.tgz"
       end
     RUBY
   end
@@ -78,10 +35,29 @@ RSpec.describe Homebrew::DevCmd::PrPull do
       end
     RUBY
   end
-  let(:tap) { Tap.fetch("Homebrew", "foo") }
-  let(:formula_file) { tap.path/"Formula/foo.rb" }
-  let(:cask_file) { tap.cask_dir/"food.rb" }
-  let(:path) { Pathname(HOMEBREW_TAP_DIRECTORY/"homebrew/homebrew-foo") }
+
+  def formula_version
+    <<~RUBY
+      class Foo < Formula
+        url "https://brew.sh/foo-2.0.tgz"
+      end
+    RUBY
+  end
+
+  def cask_version
+    <<~RUBY
+      cask "food" do
+        version "2.0"
+        sha256 "a"
+        url "https://brew.sh/food-\#{version}.tgz"
+      end
+    RUBY
+  end
+
+  def tap = Tap.fetch("Homebrew", "foo")
+  def formula_file = tap.path/"Formula/foo.rb"
+  def cask_file = tap.cask_dir/"food.rb"
+  def path = Pathname(HOMEBREW_TAP_DIRECTORY/"homebrew/homebrew-foo")
 
   include FileUtils
 
@@ -108,91 +84,96 @@ RSpec.describe Homebrew::DevCmd::PrPull do
 
     after { FileUtils.rm_rf(third_party_tap.path.parent) }
 
-    it "reports an invalid changed formula in a third-party tap" do
-      third_party_formula = third_party_tap.formula_dir/"foo.rb"
-      third_party_formula.dirname.mkpath
-      third_party_formula.write(formula)
-
-      cd third_party_tap.path do
-        SystemCommand.safe_system Utils::Git.git, "init"
-        SystemCommand.safe_system Utils::Git.git, "add", third_party_formula
-        SystemCommand.safe_system Utils::Git.git, "commit", "-m", "foo 1.0 (new formula)"
-        original_hash = Utils.safe_popen_read("git", "rev-parse", "HEAD").chomp
-        third_party_formula.write <<~RUBY
-          class Foo < Formula
-            url "https://brew.sh/foo-2.0.tgz"
-            no_autobump! because: "some reason"
-          end
-        RUBY
-        SystemCommand.safe_system Utils::Git.git, "commit", third_party_formula, "-m", "foo 2.0"
-        Formulary.clear_cache
-
+    context "with a trusted third-party tap" do
+      before do
         allow(Homebrew::Trust).to receive(:trusted_tap?).with(third_party_tap).and_return(true)
         allow(Tap).to receive(:from_path).and_return(third_party_tap)
         allow(Utils::Git).to receive(:set_name_email!)
         allow(Utils::Git).to receive(:setup_gpg!)
         allow(GitHub).to receive_messages(pull_request_labels: [], issues: [], get_workflow_run: [],
                                           get_artifact_urls: [])
-        ENV["GITHUB_SHA"] = original_hash
 
-        expect do
-          described_class.new([
-            "1", "--tap=#{third_party_tap.name}", "--head-sha=#{third_party_tap.git_head}",
-            "--no-commit", "--no-upload"
-          ]).run
-        end.to raise_error(TapFormulaUnreadableError, /no_autobump! can only be used in official Homebrew taps/)
+        third_party_formula = write_test_file(third_party_tap.formula_dir/"foo.rb", formula)
+        cd third_party_tap.path do
+          SystemCommand.safe_system Utils::Git.git, "init"
+          SystemCommand.safe_system Utils::Git.git, "add", third_party_formula
+          SystemCommand.safe_system Utils::Git.git, "commit", "-m", "foo 1.0 (new formula)"
+          original_hash = Utils.safe_popen_read("git", "rev-parse", "HEAD").chomp
+          third_party_formula.write <<~RUBY
+            class Foo < Formula
+              url "https://brew.sh/foo-2.0.tgz"
+              no_autobump! because: "some reason"
+            end
+          RUBY
+          SystemCommand.safe_system Utils::Git.git, "commit", third_party_formula, "-m", "foo 2.0"
+          Formulary.clear_cache
+
+          ENV["GITHUB_SHA"] = original_hash
+        end
+      end
+
+      it "reports an invalid changed formula in a third-party tap" do
+        cd third_party_tap.path do
+          expect do
+            described_class.new([
+              "1", "--tap=#{third_party_tap.name}", "--head-sha=#{third_party_tap.git_head}",
+              "--no-commit", "--no-upload"
+            ]).run
+          end.to raise_error(TapFormulaUnreadableError, /no_autobump! can only be used in official Homebrew taps/)
+        end
       end
     end
   end
 
   describe "#autosquash!" do
-    it "squashes a formula or cask correctly" do
-      secondary_author = "Someone Else <me@example.com>"
-      (tap.path/"Formula").mkpath
-      formula_file.write(formula)
+    let(:cask_rebuild) do
+      <<~RUBY
+        cask "food" do
+          desc "Helpful description"
+          version "1.0"
+          sha256 "a"
+          url "https://brew.sh/food-\#{version}.tgz"
+        end
+      RUBY
+    end
+
+    def initial_commit(file, contents, message)
+      file.dirname.mkpath
+      file.write(contents)
       cd tap.path do
         SystemCommand.safe_system Utils::Git.git, "init"
-        SystemCommand.safe_system Utils::Git.git, "add", formula_file
-        SystemCommand.safe_system Utils::Git.git, "commit", "-m", "foo 1.0 (new formula)"
-        original_hash = Utils.popen_read("git", "rev-parse", "HEAD", err: :err).chomp
-        File.write(formula_file, formula_revision)
-        SystemCommand.safe_system Utils::Git.git, "commit", formula_file, "-m", "revision"
-        File.write(formula_file, formula_version)
-        SystemCommand.safe_system Utils::Git.git, "commit", formula_file, "-m", "version",
-                                  "--author=#{secondary_author}"
-        pr_pull.autosquash!(original_hash, tap:)
-        expect(tap.git_repository.commit_message).to include("foo 2.0")
-        expect(tap.git_repository.commit_message).to include("Co-authored-by: #{secondary_author}")
-      end
-
-      (path/"Casks").mkpath
-      cask_file.write(cask)
-      cd path do
-        SystemCommand.safe_system Utils::Git.git, "add", cask_file
-        SystemCommand.safe_system Utils::Git.git, "commit", "-m", "food 1.0 (new cask)"
-        original_hash = Utils.popen_read("git", "rev-parse", "HEAD", err: :err).chomp
-        File.write(cask_file, cask_rebuild)
-        SystemCommand.safe_system Utils::Git.git, "commit", cask_file, "-m", "rebuild"
-        File.write(cask_file, cask_version)
-        SystemCommand.safe_system Utils::Git.git, "commit", cask_file, "-m", "version", "--author=#{secondary_author}"
-        pr_pull.autosquash!(original_hash, tap:)
-        git_repo = GitRepository.new(path)
-        expect(git_repo.commit_message).to include("food 2.0")
-        expect(git_repo.commit_message).to include("Co-authored-by: #{secondary_author}")
+        SystemCommand.safe_system Utils::Git.git, "add", file
+        SystemCommand.safe_system Utils::Git.git, "commit", "-m", message
+        Utils.popen_read("git", "rev-parse", "HEAD", err: :err).chomp
       end
     end
 
-    context "when squashing raises an error" do
-      let!(:original_hash) do
-        (tap.path/"Formula").mkpath
-        formula_file.write(formula)
-        cd(tap.path) do
-          SystemCommand.safe_system Utils::Git.git, "init"
-          SystemCommand.safe_system Utils::Git.git, "add", formula_file
-          SystemCommand.safe_system Utils::Git.git, "commit", "-m", "foo 1.0 (new formula)"
-          Utils.popen_read("git", "rev-parse", "HEAD", err: :err).chomp
-        end
+    def squash_changes(file, original_hash, change, message, version)
+      cd tap.path do
+        File.write(file, change)
+        SystemCommand.safe_system Utils::Git.git, "commit", file, "-m", message
+        File.write(file, version)
+        SystemCommand.safe_system Utils::Git.git, "commit", file, "-m", "version", "--author=#{secondary_author}"
+        pr_pull.autosquash!(original_hash, tap:)
       end
+    end
+
+    def secondary_author = "Someone Else <me@example.com>"
+
+    it "squashes a formula revision and version bump" do
+      original_hash = initial_commit(formula_file, formula, "foo 1.0 (new formula)")
+      squash_changes(formula_file, original_hash, formula_revision, "revision", formula_version)
+      expect(tap.git_repository.commit_message).to include("foo 2.0", "Co-authored-by: #{secondary_author}")
+    end
+
+    it "squashes a cask rebuild and version bump" do
+      original_hash = initial_commit(cask_file, cask, "food 1.0 (new cask)")
+      squash_changes(cask_file, original_hash, cask_rebuild, "rebuild", cask_version)
+      expect(GitRepository.new(path).commit_message).to include("food 2.0", "Co-authored-by: #{secondary_author}")
+    end
+
+    context "when squashing raises an error" do
+      let!(:original_hash) { initial_commit(formula_file, formula, "foo 1.0 (new formula)") }
 
       before do
         cd tap.path do
@@ -202,50 +183,56 @@ RSpec.describe Homebrew::DevCmd::PrPull do
         allow(Utils::Git).to receive(:cherry_pick!).and_raise(
           ErrorDuringExecution.new(["git", "cherry-pick"], status: 1),
         )
+
+        allow(pr_pull).to receive(:system).and_call_original
       end
 
-      it "aborts the cherry-pick when cherry_picked is true" do
+      it "aborts the cherry-pick when cherry_picked is true", :aggregate_failures do
         cd(tap.path) do
-          allow(pr_pull).to receive(:system).and_call_original
           expect(pr_pull).to receive(:system).with("git", "-C", tap.path.to_s, "cherry-pick", "--abort")
-          expect do
-            pr_pull.autosquash!(original_hash, tap:, cherry_picked: true)
-          end.to raise_error(ErrorDuringExecution)
+          expect { pr_pull.autosquash!(original_hash, tap:, cherry_picked: true) }
+            .to raise_error(ErrorDuringExecution)
         end
       end
 
-      it "does not abort the cherry-pick when cherry_picked is false" do
+      it "does not abort the cherry-pick when cherry_picked is false", :aggregate_failures do
         cd(tap.path) do
-          allow(pr_pull).to receive(:system).and_call_original
           expect(pr_pull).not_to receive(:system).with("git", "-C", tap.path.to_s, "cherry-pick", "--abort")
-          expect do
-            pr_pull.autosquash!(original_hash, tap:, cherry_picked: false)
-          end.to raise_error(ErrorDuringExecution)
+          expect { pr_pull.autosquash!(original_hash, tap:, cherry_picked: false) }
+            .to raise_error(ErrorDuringExecution)
         end
       end
     end
   end
 
   describe "#signoff!" do
-    it "signs off a formula or cask" do
-      (tap.path/"Formula").mkpath
-      formula_file.write(formula)
-      cd tap.path do
-        SystemCommand.safe_system Utils::Git.git, "init"
-        SystemCommand.safe_system Utils::Git.git, "add", formula_file
-        SystemCommand.safe_system Utils::Git.git, "commit", "-m", "foo 1.0 (new formula)"
-      end
-      pr_pull.signoff!(tap.git_repository)
-      expect(tap.git_repository.commit_message).to include("Signed-off-by:")
+    context "with a formula in the tap" do
+      before do
+        (tap.path/"Formula").mkpath
+        formula_file.write(formula)
 
-      (path/"Casks").mkpath
-      cask_file.write(cask)
-      cd path do
-        SystemCommand.safe_system Utils::Git.git, "add", cask_file
-        SystemCommand.safe_system Utils::Git.git, "commit", "-m", "food 1.0 (new cask)"
+        cd(tap.path) { SystemCommand.safe_system Utils::Git.git, "init" }
       end
-      pr_pull.signoff!(tap.git_repository)
-      expect(tap.git_repository.commit_message).to include("Signed-off-by:")
+
+      def commit_and_sign(file, message)
+        cd tap.path do
+          SystemCommand.safe_system Utils::Git.git, "add", file
+          SystemCommand.safe_system Utils::Git.git, "commit", "-m", message
+        end
+        pr_pull.signoff!(tap.git_repository)
+      end
+
+      it "signs off a formula" do
+        commit_and_sign(formula_file, "foo 1.0 (new formula)")
+        expect(tap.git_repository.commit_message).to include("Signed-off-by:")
+      end
+
+      it "signs off a cask" do
+        (path/"Casks").mkpath
+        cask_file.write(cask)
+        commit_and_sign(cask_file, "food 1.0 (new cask)")
+        expect(tap.git_repository.commit_message).to include("Signed-off-by:")
+      end
     end
   end
 
@@ -264,6 +251,33 @@ RSpec.describe Homebrew::DevCmd::PrPull do
 
     it "returns nil for an unknown cask" do
       expect(pr_pull.get_package(tap, "foo", cask_file, "")).to be_nil
+    end
+
+    context "with a third-party tap", :trust_store do
+      def tap = Tap.fetch("someone", "foo")
+
+      it "refuses an untrusted cask before evaluating its source" do
+        expect { pr_pull.get_package(tap, "food", cask_file, 'raise "cask evaluated"') }
+          .to raise_error(Homebrew::UntrustedTapError, %r{someone/foo/food})
+      end
+
+      it "loads the cask when the tap is trusted" do
+        Homebrew::Trust.trust!(:tap, tap)
+
+        expect(pr_pull.get_package(tap, "food", cask_file, cask)).to be_a(Cask::Cask)
+      end
+
+      it "loads the cask when only the cask is trusted" do
+        Homebrew::Trust.trust!(:cask, "someone/foo/food")
+
+        expect(pr_pull.get_package(tap, "food", cask_file, cask)).to be_a(Cask::Cask)
+      end
+
+      it "loads the cask when tap trust is not required" do
+        allow(Homebrew::EnvConfig).to receive(:no_require_tap_trust?).and_return(true)
+
+        expect(pr_pull.get_package(tap, "food", cask_file, cask)).to be_a(Cask::Cask)
+      end
     end
   end
 
@@ -285,6 +299,14 @@ RSpec.describe Homebrew::DevCmd::PrPull do
     end
 
     it "correctly bumps a cask checksum" do
+      cask_checksum = <<~RUBY
+        cask "food" do
+          desc "Helpful description"
+          version "1.0"
+          sha256 "b"
+          url "https://brew.sh/food-\#{version}.tgz"
+        end
+      RUBY
       expect(pr_pull.determine_bump_subject(cask, cask_checksum, cask_file)).to eq("food: checksum update")
     end
 
@@ -295,6 +317,12 @@ RSpec.describe Homebrew::DevCmd::PrPull do
     end
 
     it "correctly bumps a formula rebuild" do
+      formula_rebuild = <<~RUBY
+        class Foo < Formula
+          desc "Helpful description"
+          url "https://brew.sh/foo-1.0.tgz"
+        end
+      RUBY
       expect(pr_pull.determine_bump_subject(formula, formula_rebuild, formula_file)).to eq("foo: rebuild")
     end
 

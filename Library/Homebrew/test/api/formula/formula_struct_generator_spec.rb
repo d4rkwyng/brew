@@ -65,74 +65,50 @@ RSpec.describe Homebrew::API::Formula::FormulaStructGenerator do
     ]
   end
 
-  let(:requirements_array) do
-    [
-      { "name" => "linux", "specs" => ["head"] },
-      { "name" => "codesign", "specs" => ["stable", "head"] },
-      { "name" => "arch", "version" => "arm64", "specs" => ["stable", "head"] },
-      { "name" => "macos", "version" => "14", "specs" => ["stable"] },
-      { "name" => "maximum_macos", "version" => "13", "specs" => ["stable", "head"], "contexts" => ["build"] },
-      { "name" => "xcode", "specs" => ["stable", "head"] },
-      { "name" => "xcode", "version" => "11.2", "specs" => ["stable", "head"], "contexts" => ["build", "test"] },
-    ]
-  end
+  describe "::process_dependencies_and_requirements" do
+    let(:requirements) do
+      [
+        { "name" => "linux", "specs" => ["head"] },
+        { "name" => "codesign", "specs" => ["stable", "head"] },
+        { "name" => "arch", "version" => "arm64", "specs" => ["stable", "head"] },
+        { "name" => "macos", "version" => "14", "specs" => ["stable"] },
+        { "name" => "maximum_macos", "version" => "13", "specs" => ["stable", "head"], "contexts" => ["build"] },
+        { "name" => "xcode", "specs" => ["stable", "head"] },
+        { "name" => "xcode", "version" => "11.2", "specs" => ["stable", "head"], "contexts" => ["build", "test"] },
+      ]
+    end
 
-  let(:stable_requirements_args) do
-    [
-      { arch: [:arm64] },
-      { macos: [:sonoma] },
-      { maximum_macos: [:ventura, :build] },
-      :xcode,
-      { xcode: ["11.2", :build, :test] },
-    ]
-  end
+    def expected_requirements(spec)
+      arch = { arch: [:arm64] }
+      platform = if spec == :stable
+        [arch, { macos: [:sonoma] }]
+      else
+        [:linux, arch]
+      end
 
-  let(:head_requirements_args) do
-    [
-      :linux,
-      { arch: [:arm64] },
-      { maximum_macos: [:ventura, :build] },
-      :xcode,
-      { xcode: ["11.2", :build, :test] },
-    ]
-  end
+      [*platform, { maximum_macos: [:ventura, :build] }, :xcode, { xcode: ["11.2", :build, :test] }]
+    end
 
-  specify "::process_dependencies_and_requirements", :aggregate_failures do
-    expect(
-      described_class.process_dependencies_and_requirements(
-        raw_dependency_hash, requirements_array, :stable
-      ),
-    ).to eq [dependency_args + stable_requirements_args, uses_from_macos_args]
+    test_each([:stable, :head]) do |spec|
+      it "combines dependencies and #{spec} requirements" do
+        expect(described_class.process_dependencies_and_requirements(raw_dependency_hash, requirements, spec))
+          .to eq([dependency_args + expected_requirements(spec), uses_from_macos_args])
+      end
 
-    expect(
-      described_class.process_dependencies_and_requirements(
-        raw_dependency_hash, requirements_array, :head
-      ),
-    ).to eq [dependency_args + head_requirements_args, uses_from_macos_args]
+      it "returns #{spec} requirements without dependencies" do
+        expect(described_class.process_dependencies_and_requirements(nil, requirements,
+                                                                     spec)).to eq([expected_requirements(spec), []])
+      end
+    end
 
-    expect(
-      described_class.process_dependencies_and_requirements(
-        raw_dependency_hash, nil, :head
-      ),
-    ).to eq [dependency_args, uses_from_macos_args]
+    it "returns dependencies without requirements" do
+      expect(described_class.process_dependencies_and_requirements(raw_dependency_hash, nil, :head))
+        .to eq([dependency_args, uses_from_macos_args])
+    end
 
-    expect(
-      described_class.process_dependencies_and_requirements(
-        nil, requirements_array, :stable
-      ),
-    ).to eq [stable_requirements_args, []]
-
-    expect(
-      described_class.process_dependencies_and_requirements(
-        nil, requirements_array, :head
-      ),
-    ).to eq [head_requirements_args, []]
-
-    expect(
-      described_class.process_dependencies_and_requirements(
-        nil, nil, :stable
-      ),
-    ).to eq [[], []]
+    it "returns empty lists without dependencies or requirements" do
+      expect(described_class.process_dependencies_and_requirements(nil, nil, :stable)).to eq([[], []])
+    end
   end
 
   it "annotates no_linkage dependencies without duplicating them" do
@@ -172,31 +148,40 @@ RSpec.describe Homebrew::API::Formula::FormulaStructGenerator do
       ])
     end
 
-    it "preserves custom autobump and lifecycle reasons through both API formats" do
-      hash["no_autobump_message"] = ":vendor-managed"
-      hash["deprecate_args"] = { "date" => "2020-01-01", "because" => "\\vendor-managed" }
-      hash["disable_args"] = { "date" => "2021-01-01", "because" => ":vendor-managed" }
-      restored = Homebrew::API::FormulaStruct.deserialize(JSON.parse(JSON.generate(struct.serialize)))
+    context "with custom autobump and lifecycle reasons" do
+      before do
+        hash["no_autobump_message"] = ":vendor-managed"
+        hash["deprecate_args"] = { "date" => "2020-01-01", "because" => "\\vendor-managed" }
+        hash["disable_args"] = { "date" => "2021-01-01", "because" => ":vendor-managed" }
+      end
 
-      expect([struct, restored]).to all(
-        have_attributes(
-          no_autobump_args: { because: ":vendor-managed" },
-          deprecate_args:   { date: "2020-01-01", because: "\\vendor-managed" },
-          disable_args:     { date: "2021-01-01", because: ":vendor-managed" },
-        ),
-      )
+      it "preserves the reasons through both API formats" do
+        restored = Homebrew::API::FormulaStruct.deserialize(JSON.parse(JSON.generate(struct.serialize)))
+
+        expect([struct, restored]).to all(
+          have_attributes(
+            no_autobump_args: { because: ":vendor-managed" },
+            deprecate_args:   { date: "2020-01-01", because: "\\vendor-managed" },
+            disable_args:     { date: "2021-01-01", because: ":vendor-managed" },
+          ),
+        )
+      end
     end
 
-    it "keeps requirements from a formula hash that wasn't converted to JSON" do
-      requirements_formula = formula do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/foo-1.0.tar.gz"
-        depends_on arch: :arm64
-        depends_on macos: :sonoma
+    context "with a formula hash that has not been converted to JSON" do
+      before do
+        requirements_formula = formula do
+          T.bind(self, T.class_of(Formula))
+          url "https://brew.sh/foo-1.0.tar.gz"
+          depends_on arch: :arm64
+          depends_on macos: :sonoma
+        end
+        hash["requirements"] = requirements_formula.to_hash["requirements"]
       end
-      hash["requirements"] = requirements_formula.to_hash["requirements"]
 
-      expect(struct.stable_dependencies).to eq([{ arch: [:arm64] }, { macos: [:sonoma] }])
+      it "keeps its requirements" do
+        expect(struct.stable_dependencies).to eq([{ arch: [:arm64] }, { macos: [:sonoma] }])
+      end
     end
 
     test_each([[:arm64_sonoma, false], [:arm64_ventura, true], [:sonoma, true]]) do |(tag, incompatible)|
@@ -212,7 +197,7 @@ RSpec.describe Homebrew::API::Formula::FormulaStructGenerator do
       end
     end
 
-    it "falls back to stable deps when head_dependencies is absent" do
+    it "falls back to stable deps when head_dependencies is absent", :aggregate_failures do
       hash.update({
         "dependencies"             => ["foo"],
         "recommended_dependencies" => [],
@@ -253,27 +238,30 @@ RSpec.describe Homebrew::API::Formula::FormulaStructGenerator do
     end
 
     context "when input contains placeholders" do
-      let(:caveats_with_placeholder) { "Message about $HOMEBREW_CELLAR/foo/1.0.0/bin/foo" }
-      let(:log_path_with_placeholder) { "$HOMEBREW_PREFIX/var/log/foo.log" }
+      def caveats_with_placeholder = "Message about $HOMEBREW_CELLAR/foo/1.0.0/bin/foo"
 
       before do
         stub_const("HOMEBREW_PREFIX", "/tmp/homebrew")
         stub_const("HOMEBREW_CELLAR", "/tmp/homebrew/Cellar")
         hash.update({
           "caveats"      => caveats_with_placeholder,
-          "service_args" => [[:log_path, log_path_with_placeholder]],
+          "service_args" => [[:log_path, "$HOMEBREW_PREFIX/var/log/foo.log"]],
         })
       end
 
       it "replaces them when not generating JSON" do
-        expect(struct.caveats).to eq "Message about /tmp/homebrew/Cellar/foo/1.0.0/bin/foo"
-        expect(struct.service_args).to eq [[:log_path, "/tmp/homebrew/var/log/foo.log"]]
+        expect(struct).to have_attributes(
+          caveats:      "Message about /tmp/homebrew/Cellar/foo/1.0.0/bin/foo",
+          service_args: eq([[:log_path, "/tmp/homebrew/var/log/foo.log"]]),
+        )
       end
 
       it "preserves them when generating JSON" do
         allow(Formula).to receive(:generating_hash?).and_return(true)
-        expect(struct.caveats).to eq caveats_with_placeholder
-        expect(struct.service_args).to eq [[:log_path, log_path_with_placeholder]]
+        expect(struct).to have_attributes(
+          caveats:      eq(caveats_with_placeholder),
+          service_args: eq([[:log_path, "$HOMEBREW_PREFIX/var/log/foo.log"]]),
+        )
       end
     end
   end

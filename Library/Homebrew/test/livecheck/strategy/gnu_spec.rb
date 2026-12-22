@@ -99,13 +99,12 @@ RSpec.describe Homebrew::Livecheck::Strategy::Gnu do
 
     HTML
   end
-  let(:matches) { ["1.2.2", "1.2.3"] }
 
   describe "::match?" do
-    it "returns true for a [non-Savannah] GNU URL" do
-      expect(gnu.match?(gnu_urls[:no_version_dir])).to be true
-      expect(gnu.match?(gnu_urls[:software_page])).to be true
-      expect(gnu.match?(gnu_urls[:subdomain])).to be true
+    test_each([:no_version_dir, :software_page, :subdomain]) do |type|
+      it "returns true for a [non-Savannah] GNU URL (#{type})" do
+        expect(gnu.match?(gnu_urls[type])).to be(true)
+      end
     end
 
     it "returns false for a Savannah GNU URL" do
@@ -118,10 +117,10 @@ RSpec.describe Homebrew::Livecheck::Strategy::Gnu do
   end
 
   describe "::generate_input_values" do
-    it "returns a hash containing url and regex for a [non-Savannah] GNU URL" do
-      expect(gnu.generate_input_values(gnu_urls[:no_version_dir])).to eq(generated[:no_version_dir])
-      expect(gnu.generate_input_values(gnu_urls[:software_page])).to eq(generated[:software_page])
-      expect(gnu.generate_input_values(gnu_urls[:subdomain])).to eq(generated[:subdomain])
+    test_each([:no_version_dir, :software_page, :subdomain]) do |type|
+      it "returns a hash containing url and regex for a [non-Savannah] GNU URL (#{type})" do
+        expect(gnu.generate_input_values(gnu_urls[type])).to eq(generated[type])
+      end
     end
 
     it "returns an empty hash for a Savannah GNU URL" do
@@ -136,7 +135,7 @@ RSpec.describe Homebrew::Livecheck::Strategy::Gnu do
   describe "::find_versions" do
     let(:match_data) do
       cached = {
-        matches: matches.to_h { |v| [v, Version.new(v)] },
+        matches: ["1.2.2", "1.2.3"].to_h { |v| [v, Version.new(v)] },
         regex:   generated[:no_version_dir][:regex],
         url:     generated[:no_version_dir][:url],
         cached:  true,
@@ -151,7 +150,9 @@ RSpec.describe Homebrew::Livecheck::Strategy::Gnu do
     it "finds versions in provided content" do
       expect(gnu.find_versions(url: gnu_urls[:no_version_dir], content:))
         .to eq(match_data[:cached])
+    end
 
+    it "finds versions in provided content with a strategy block" do
       # This `strategy` block is unnecessary but it's intended to test using a
       # generated regex in a `strategy` block.
       expect(gnu.find_versions(url: gnu_urls[:no_version_dir], content:) do |page, regex|

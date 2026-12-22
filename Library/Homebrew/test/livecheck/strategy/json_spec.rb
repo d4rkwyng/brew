@@ -6,8 +6,7 @@ require "livecheck/strategy"
 RSpec.describe Homebrew::Livecheck::Strategy::Json do
   subject(:json) { described_class }
 
-  let(:http_url) { "https://brew.sh/blog/" }
-  let(:non_http_url) { "ftp://brew.sh/" }
+  def http_url = "https://brew.sh/blog/"
   let(:regex) { /^v?(\d+(?:\.\d+)+)$/i }
   let(:content) do
     <<~JSON
@@ -51,7 +50,7 @@ RSpec.describe Homebrew::Livecheck::Strategy::Json do
     end
 
     it "returns false for a non-HTTP URL" do
-      expect(json.match?(non_http_url)).to be false
+      expect(json.match?("ftp://brew.sh/")).to be false
     end
   end
 
@@ -71,17 +70,20 @@ RSpec.describe Homebrew::Livecheck::Strategy::Json do
         .to raise_error(RuntimeError, "Content could not be parsed as JSON.")
     end
 
-    it "returns an array of version strings when given content and a block" do
+    it "extracts a version without a regex" do
       # Returning a string from block
       expect(json.versions_from_content(content_simple) { |json| json["version"] }).to eq(matches[:simple])
-      expect(json.versions_from_content(content_simple, regex) do |json|
-        json["version"][regex, 1]
-      end).to eq(matches[:simple])
+    end
 
+    it "extracts a version with a regex" do
+      expect(json.versions_from_content(content_simple, regex) { |json| json["version"][regex, 1] })
+        .to eq(matches[:simple])
+    end
+
+    it "extracts an array of versions with a regex" do
       # Returning an array of strings from block
       expect(json.versions_from_content(content, regex) do |json, regex|
-        json["versions"].select { |item| item["version"]&.match?(regex) }
-                        .map { |item| item["version"][regex, 1] }
+        json["versions"].select { |item| item["version"]&.match?(regex) }.map { |item| item["version"][regex, 1] }
       end).to eq(matches[:content])
     end
 
@@ -124,7 +126,9 @@ RSpec.describe Homebrew::Livecheck::Strategy::Json do
         json["versions"].select { |item| item["version"]&.match?(regex) }
                         .map { |item| item["version"][regex, 1] }
       end).to eq(match_data[:cached])
+    end
 
+    it "finds versions in content using a block without a regex" do
       # NOTE: A regex should be provided using the `#regex` method in a
       #       `livecheck` block but we're using a regex literal in the
       #       `strategy` block here simply to ensure this method works as

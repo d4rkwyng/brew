@@ -344,21 +344,15 @@ module Homebrew
             return Formulary.from_bottle(name, @override_spec || :stable, force_bottle: @force_bottle, flags: @flags)
           end
 
-          unreadable_error = nil
-
           formula_or_kegs = if only != :cask
             begin
               case method
               when nil, :factory, :bottle, :resolve_cask
                 Formulary.factory(name, @override_spec || :stable, warn:, force_bottle: @force_bottle, flags: @flags)
-              when :resolve
-                resolve_formula(name)
-              when :latest_kegs
-                resolve_latest_keg(name)
-              when :default_kegs
-                resolve_default_keg(name)
-              when :kegs
-                resolve_kegs(name)[1]
+              when :resolve then resolve_formula(name)
+              when :latest_kegs then resolve_latest_keg(name)
+              when :default_kegs then resolve_default_keg(name)
+              when :kegs then resolve_kegs(name)[1]
               else
                 raise
               end
@@ -367,7 +361,7 @@ module Homebrew
                    FormulaSpecificationError => e
               # Need to rescue before `FormulaUnavailableError` (superclass of this)
               # The formula was found, but there's a problem with its implementation
-              unreadable_error ||= e
+              unreadable_error = e
               nil
             rescue NoSuchKegError, FormulaUnavailableError => e
               raise e if only == :formula
@@ -390,10 +384,10 @@ module Homebrew
               config = Cask::Config.from_args(@parent) if @cask_options
               untrusted_installed_cask = (load_untrusted_installed_cask(name, config:) if want_keg_like_cask)
               candidate_cask = untrusted_installed_cask
-              candidate_cask ||= if want_keg_like_cask || [:resolve, :resolve_cask].include?(method)
+              candidate_cask ||= if want_keg_like_cask || method == :resolve
                 Cask::CaskLoader.load_prefer_installed(name, config:, warn:)
               else
-                Cask::CaskLoader.load(name, config:, warn:)
+                Cask::CaskLoader.load(name, config:, warn:, fallback_to_installed: method == :resolve_cask)
               end
               if unreadable_error
                 onoe <<~EOS
@@ -563,31 +557,26 @@ module Homebrew
       sig { params(name: String).returns(Keg) }
       def resolve_default_keg(name)
         rack, kegs = resolve_kegs(name)
+        return kegs.fetch(0) if kegs.length == 1
 
-        linked_keg_ref = HOMEBREW_LINKED_KEGS/rack.basename
-        opt_prefix = HOMEBREW_PREFIX/"opt/#{rack.basename}"
+        preferred = kegs.find(&:optlinked?) || kegs.find(&:linked?)
+        return preferred if preferred
 
         begin
-          return Keg.new(Utils::Path.resolved_path(opt_prefix)) if opt_prefix.symlink? && opt_prefix.directory?
-          if linked_keg_ref.symlink? && linked_keg_ref.directory?
-            return Keg.new(Utils::Path.resolved_path(linked_keg_ref))
-          end
-          return kegs.fetch(0) if kegs.length == 1
-
           f = if name.include?("/") || File.exist?(name)
             Formulary.factory(name)
           else
             Formulary.from_rack(rack)
           end
 
-          unless (prefix = f.latest_installed_prefix).directory?
-            raise MultipleVersionsInstalledError, <<~EOS
-              #{rack.basename} has multiple installed versions
-              Run `brew uninstall --force #{rack.basename}` to remove all versions.
-            EOS
-          end
+          prefix = f.latest_installed_prefix.to_s
+          latest = kegs.find { |keg| keg.to_path == prefix }
+          return latest if latest
 
-          Keg.new(prefix)
+          raise MultipleVersionsInstalledError, <<~EOS
+            #{rack.basename} has multiple installed versions
+            Run `brew uninstall --force #{name}` to remove all versions.
+          EOS
         rescue FormulaUnavailableError
           raise MultipleVersionsInstalledError, <<~EOS
             Multiple kegs installed to #{rack}

@@ -5,30 +5,37 @@ require "cmd/link"
 require "cmd/shared_examples/args_parse"
 
 RSpec.describe Homebrew::Cmd::Link do
+  let(:cask) { Cask::CaskLoader.from_path(cask_path("with-binary")) }
+
+  let(:cmd) { described_class.new(["--cask", "with-binary"]) }
+
   it_behaves_like "parseable arguments"
 
-  it "uses formula-aware conflict handling when linking a Formula" do
-    formula = formula "testball" do
-      T.bind(self, T.class_of(Formula))
-      url "foo-1.0"
-    end
-    keg = instance_double(Keg, rack: HOMEBREW_CELLAR/"testball", linked?: false, name: "testball")
-
-    cmd = described_class.new(["testball"])
+  def link_command(keg, keg_only:)
+    cmd = described_class.new([keg.name])
     allow(cmd.args.named).to receive(:to_kegs_to_casks).and_return([[keg], []])
-    allow(Formulary).to receive(:keg_only?).with(keg.rack).and_return(false)
-    allow(keg).to receive(:to_formula).and_return(formula)
-    expect(Homebrew::Unlink).to receive(:unlink_link_overwrite_formulae).with(formula, verbose: false)
+    allow(Formulary).to receive(:keg_only?).with(keg.rack).and_return(keg_only)
     allow(keg).to receive(:lock).and_yield
-    expect(keg).to receive(:link).with(dry_run: false, verbose: false, overwrite: false).and_return(1)
-
-    expect { cmd.run }.to output(/Linking .*1 symlinks created\./).to_stdout
+    cmd
   end
 
-  it "links a given Cask's symlinked artifacts", :cask do
-    cask = Cask::CaskLoader.from_path(cask_path("with-binary"))
+  context "when linking a Formula" do
+    let!(:test_formula) { formula("testball", url: "foo-1.0") }
+
+    let(:keg) { instance_double(Keg, rack: HOMEBREW_CELLAR/"testball", linked?: false, name: "testball") }
+
+    it "uses formula-aware conflict handling", :aggregate_failures do
+      cmd = link_command(keg, keg_only: false)
+      allow(keg).to receive(:to_formula).and_return(test_formula)
+      expect(Homebrew::Unlink).to receive(:unlink_link_overwrite_formulae).with(test_formula, verbose: false)
+      expect(keg).to receive(:link).with(dry_run: false, verbose: false, overwrite: false).and_return(1)
+
+      expect { cmd.run }.to output(/Linking .*1 symlinks created\./).to_stdout
+    end
+  end
+
+  it "links a given Cask's symlinked artifacts", :aggregate_failures, :cask do
     InstallHelper.install_without_artifacts_with_caskfile(cask)
-    cmd = described_class.new(["--cask", "with-binary"])
     allow(cmd.args.named).to receive(:to_kegs_to_casks).and_return([[], [cask]])
 
     expect { cmd.run }.to output(/Linking Binary 'binary'/).to_stdout
@@ -36,66 +43,62 @@ RSpec.describe Homebrew::Cmd::Link do
   end
 
   it "refuses to link a Cask over an existing file before linking anything", :cask do
-    cask = Cask::CaskLoader.from_path(cask_path("with-binary"))
     InstallHelper.install_without_artifacts_with_caskfile(cask)
     cask.config.binarydir.mkpath
     FileUtils.touch cask.config.binarydir/"binary"
-    cmd = described_class.new(["--cask", "with-binary"])
     allow(cmd.args.named).to receive(:to_kegs_to_casks).and_return([[], [cask]])
 
     expect { cmd.run }.to raise_error(Cask::CaskError, /brew link --cask --overwrite with-binary/)
   end
 
-  it "links a given Formula", :integration_test do
-    setup_test_formula "testball", tab_attributes: { installed_on_request: true }
-    Formula["testball"].any_installed_keg&.unlink
-    Formula["testball"].bin.mkpath
-    FileUtils.touch Formula["testball"].bin/"testfile"
+  context "with an installed formula" do
+    before do
+      setup_test_formula "testball", tab_attributes: { installed_on_request: true }
+      Formula["testball"].any_installed_keg&.unlink
+      Formula["testball"].bin.mkpath
+      FileUtils.touch Formula["testball"].bin/"testfile"
+    end
 
-    expect { brew "link", "testball" }
-      .to output(/Linking/).to_stdout
-      .and not_to_output.to_stderr
-      .and be_a_success
-    expect(HOMEBREW_PREFIX/"bin/testfile").to be_a_file
+    it "links the given formula", :aggregate_failures, :integration_test do
+      expect { brew "link", "testball" }.to output(/Linking/).to_stdout.and not_to_output.to_stderr.and be_a_success
+      expect(HOMEBREW_PREFIX/"bin/testfile").to be_a_file
+    end
   end
 
   test_each_hash({
     "@-versioned" => "testball-link-output@1.0",
     "-full"       => "testball-link-output-full",
   }) do |formula_type, formula_name|
-    it "does not print keg-only output when linking a #{formula_type} formula" do
-      test_formula = formula(formula_name) do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/#{formula_name}-1.0"
-        keg_only :versioned_formula
+    context "with a #{formula_type} formula" do
+      let(:keg) { instance_double(Keg) }
 
-        def caveats
-          "unexpected caveat output"
+      before do
+        test_formula = formula(formula_name, url: "https://brew.sh/#{formula_name}-1.0") do
+          T.bind(self, T.class_of(Formula))
+          keg_only :versioned_formula
+
+          def caveats = "unexpected caveat output"
+
+          def post_install; end
         end
-
-        def post_install; end
+        allow(keg).to receive_messages(
+          rack:       HOMEBREW_CELLAR/formula_name,
+          linked?:    false,
+          link:       1,
+          name:       formula_name,
+          to_formula: test_formula,
+          to_s:       "#{formula_name}/1.0",
+        )
+        allow(Homebrew::Unlink).to receive(:unlink_link_overwrite_formulae)
       end
-      keg = instance_double(
-        Keg,
-        rack:       HOMEBREW_CELLAR/formula_name,
-        linked?:    false,
-        name:       formula_name,
-        to_formula: test_formula,
-        to_s:       "#{formula_name}/1.0",
-      )
-      cmd = described_class.new([formula_name])
 
-      allow(cmd.args.named).to receive(:to_kegs_to_casks).and_return([[keg], []])
-      allow(Formulary).to receive(:keg_only?).with(keg.rack).and_return(true)
-      allow(Homebrew::Unlink).to receive(:unlink_link_overwrite_formulae)
-      allow(keg).to receive(:lock).and_yield
-      allow(keg).to receive(:link).and_return(1)
-      unexpected_output = /unexpected caveat output|unexpected post_install output|
-                           If you need to have this software first in your PATH|keg-only/x
+      it "does not print keg-only output when linking" do
+        cmd = link_command(keg, keg_only: true)
+        unexpected_output = /unexpected caveat output|unexpected post_install output|
+                             If you need to have this software first in your PATH|keg-only/x
 
-      expect { cmd.run }
-        .to not_to_output(unexpected_output).to_stdout
-        .and not_to_output.to_stderr
+        expect { cmd.run }.to not_to_output(unexpected_output).to_stdout.and not_to_output.to_stderr
+      end
     end
   end
 end

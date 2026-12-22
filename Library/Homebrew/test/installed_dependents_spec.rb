@@ -99,24 +99,29 @@ RSpec.describe InstalledDependents do
       tab_dependencies(keg, deps, homebrew_version: "1.1.5")
     end
 
-    specify "a dependency with no Tap in Tab" do
-      tap_dep = setup_test_keg("baz", "1.0")
-      dependent = setup_test_keg("bar", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
-        depends_on "baz"
+    context "with no Tap in Tab" do
+      let!(:tap_dep) { setup_test_keg("baz", "1.0") }
+
+      before do
+        dependent = setup_test_keg("bar", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+          depends_on "baz"
+        end
+
+        # allow tap_dep to be linked too
+        FileUtils.rm_r tap_dep/"bin"
+        tap_dep.link
+
+        alter_tab(keg) { |t| t.source["tap"] = nil }
+
+        tab_dependencies dependent, nil
       end
 
-      # allow tap_dep to be linked too
-      FileUtils.rm_r tap_dep/"bin"
-      tap_dep.link
-
-      alter_tab(keg) { |t| t.source["tap"] = nil }
-
-      tab_dependencies dependent, nil
-
-      result = described_class.find_some_installed_dependents([keg, tap_dep])
-      expect(result).to eq([[keg, tap_dep], ["bar"]])
+      specify "a dependency" do
+        result = described_class.find_some_installed_dependents([keg, tap_dep])
+        expect(result).to eq([[keg, tap_dep], ["bar"]])
+      end
     end
 
     specify "no dependencies anywhere" do
@@ -125,134 +130,185 @@ RSpec.describe InstalledDependents do
       expect(described_class.find_some_installed_dependents([keg])).to be_nil
     end
 
-    specify "nil tab falls back to formula definitions" do
-      dependent = setup_test_keg("bar", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
-      end
-      tab_dependencies dependent, nil
-      expect(described_class.find_some_installed_dependents([keg])).to eq([[keg], ["bar"]])
-    end
-
-    specify "untrusted dependencies that match a keg being removed" do
-      dependent = setup_test_keg("bar", "1.0")
-      dependent_formula = dependent.to_formula
-      dependency = Dependency.new("untrusted/tap/dependency")
-      allow(dependent_formula).to receive(:missing_dependencies).and_return([dependency])
-      allow(dependency).to receive(:to_installed_formula).and_raise(Homebrew::UntrustedTapError)
-
-      untrusted_tap = Tap.fetch("untrusted/tap")
-      loader = instance_double(Formulary::FormulaLoader, name: "dependency", tap: untrusted_tap)
-      allow(Formulary).to receive(:loader_for).and_call_original
-      allow(Formulary).to receive(:loader_for).with("untrusted/tap/dependency", warn: false).and_return(loader)
-
-      untrusted_keg = setup_test_keg("dependency", "1.0")
-      alter_tab(untrusted_keg) { |tab| tab.tap = untrusted_tap }
-      allow(untrusted_keg).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
-      untrusted_keg.optlink
-
-      result = described_class.find_some_installed_dependents([untrusted_keg], formulae: [dependent_formula])
-      expect(result).to eq([[untrusted_keg], ["bar"]])
-    end
-
-    specify "unqualified untrusted dependencies match a keg being removed" do
-      dependent = setup_test_keg("bar", "1.0")
-      dependent_formula = dependent.to_formula
-      dependency = Dependency.new("dependency")
-      allow(dependent_formula).to receive(:missing_dependencies).and_return([dependency])
-      allow(dependency).to receive(:to_installed_formula).and_raise(Homebrew::UntrustedTapError)
-
-      untrusted_tap = Tap.fetch("untrusted/tap")
-      untrusted_keg = setup_test_keg("dependency", "1.0")
-      alter_tab(untrusted_keg) { |tab| tab.tap = untrusted_tap }
-      allow(untrusted_keg).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
-      untrusted_keg.optlink
-      loader = instance_double(Formulary::FormulaLoader, name: "dependency", tap: untrusted_tap)
-      allow(Formulary).to receive(:loader_for).and_call_original
-      allow(Formulary).to receive(:loader_for).with("dependency", warn: false).and_return(loader)
-
-      result = described_class.find_some_installed_dependents([untrusted_keg], formulae: [dependent_formula])
-      expect(result).to eq([[untrusted_keg], ["bar"]])
-    end
-
-    specify "renamed untrusted dependencies match the destination keg being removed" do
-      dependent = setup_test_keg("bar", "1.0")
-      dependent_formula = dependent.to_formula
-      dependency = Dependency.new("untrusted/tap/old")
-      allow(dependent_formula).to receive(:missing_dependencies).and_return([dependency])
-      allow(dependency).to receive(:to_installed_formula).and_raise(Homebrew::UntrustedTapError)
-
-      untrusted_tap = Tap.fetch("untrusted/tap")
-      loader = instance_double(Formulary::FormulaLoader, name: "new", tap: untrusted_tap)
-      allow(Formulary).to receive(:loader_for).and_call_original
-      allow(Formulary).to receive(:loader_for).with("untrusted/tap/old", warn: false).and_return(loader)
-
-      renamed_keg = setup_test_keg("new", "1.0")
-      alter_tab(renamed_keg) { |tab| tab.tap = untrusted_tap }
-      allow(renamed_keg).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
-      renamed_keg.optlink
-
-      result = described_class.find_some_installed_dependents([renamed_keg], formulae: [dependent_formula])
-      expect(result).to eq([[renamed_keg], ["bar"]])
-    end
-
-    specify "ambiguous unqualified untrusted dependencies match all possible kegs" do
-      dependent = setup_test_keg("bar", "1.0")
-      dependent_formula = dependent.to_formula
-      dependency = Dependency.new("dependency")
-      allow(dependent_formula).to receive(:missing_dependencies).and_return([dependency])
-
-      first_tap = Tap.fetch("untrusted/first")
-      second_tap = Tap.fetch("untrusted/second")
-      loaders = [
-        instance_double(Formulary::FormulaLoader, name: "dependency", tap: first_tap),
-        instance_double(Formulary::FormulaLoader, name: "dependency", tap: second_tap),
-      ]
-      allow(Formulary).to receive(:loader_for).and_call_original
-      allow(Formulary).to receive(:loader_for).with("dependency", any_args)
-                                              .and_raise(TapFormulaAmbiguityError.new("dependency", loaders))
-
-      first_keg = setup_test_keg("dependency-first", "1.0")
-      second_keg = setup_test_keg("dependency-second", "1.0")
-      [first_keg, second_keg].zip([first_tap, second_tap]).each do |candidate, tap|
-        allow(candidate).to receive_messages(name: "dependency", optlinked?: true)
-        allow(candidate).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
-        alter_tab(candidate) { |tab| tab.tap = tap }
+    context "with a nil tab" do
+      before do
+        dependent = setup_test_keg("bar", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
+        tab_dependencies dependent, nil
       end
 
-      result = described_class.find_some_installed_dependents([first_keg, second_keg], formulae: [dependent_formula])
-      expect(result).to eq([[first_keg, second_keg], ["bar"]])
-    end
-
-    specify "does not match an untrusted dependency to a keg from another tap" do
-      dependent = setup_test_keg("bar", "1.0")
-      dependent_formula = dependent.to_formula
-      dependency = Dependency.new("untrusted/first/dependency")
-      allow(dependent_formula).to receive(:missing_dependencies).and_return([dependency])
-      allow(dependency).to receive(:to_installed_formula).and_raise(Homebrew::UntrustedTapError)
-
-      first_tap = Tap.fetch("untrusted/first")
-      second_tap = Tap.fetch("untrusted/second")
-      loader = instance_double(Formulary::FormulaLoader, name: "dependency", tap: first_tap)
-      allow(Formulary).to receive(:loader_for).and_call_original
-      allow(Formulary).to receive(:loader_for).with("untrusted/first/dependency", warn: false)
-                                              .and_return(loader)
-
-      other_keg = setup_test_keg("dependency", "1.0")
-      alter_tab(other_keg) { |tab| tab.tap = second_tap }
-      allow(other_keg).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
-      other_keg.optlink
-
-      expect(described_class.find_some_installed_dependents([other_keg], formulae: [dependent_formula])).to be_nil
-    end
-
-    specify "uninstalling dependent and dependency" do
-      dependent = setup_test_keg("bar", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
+      specify "falls back to formula definitions" do
+        expect(described_class.find_some_installed_dependents([keg])).to eq([[keg], ["bar"]])
       end
-      tab_dependencies dependent, nil
-      expect(described_class.find_some_installed_dependents([keg, dependent])).to be_nil
+    end
+
+    context "with an untrusted dependency matching a keg being removed" do
+      let(:dependent) { setup_test_keg("bar", "1.0") }
+
+      let!(:dependent_formula) { dependent.to_formula }
+
+      let(:untrusted_keg) { setup_test_keg("dependency", "1.0") }
+
+      before do
+        dependency = Dependency.new("untrusted/tap/dependency")
+        allow(dependent_formula).to receive(:missing_dependencies).and_return([dependency])
+        allow(dependency).to receive(:to_installed_formula).and_raise(Homebrew::UntrustedTapError)
+
+        untrusted_tap = Tap.fetch("untrusted/tap")
+        loader = instance_double(Formulary::FormulaLoader, name: "dependency", tap: untrusted_tap)
+        allow(Formulary).to receive(:loader_for).and_call_original
+        allow(Formulary).to receive(:loader_for).with("untrusted/tap/dependency", warn: false).and_return(loader)
+
+        alter_tab(untrusted_keg) { |tab| tab.tap = untrusted_tap }
+        allow(untrusted_keg).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
+      end
+
+      specify "untrusted dependencies that match a keg being removed" do
+        untrusted_keg.optlink
+
+        result = described_class.find_some_installed_dependents([untrusted_keg], formulae: [dependent_formula])
+        expect(result).to eq([[untrusted_keg], ["bar"]])
+      end
+    end
+
+    context "with an unqualified untrusted dependency" do
+      let(:dependent) { setup_test_keg("bar", "1.0") }
+
+      let!(:dependent_formula) { dependent.to_formula }
+
+      let(:untrusted_keg) { setup_test_keg("dependency", "1.0") }
+
+      before do
+        dependency = Dependency.new("dependency")
+        allow(dependent_formula).to receive(:missing_dependencies).and_return([dependency])
+        allow(dependency).to receive(:to_installed_formula).and_raise(Homebrew::UntrustedTapError)
+
+        untrusted_tap = Tap.fetch("untrusted/tap")
+
+        alter_tab(untrusted_keg) { |tab| tab.tap = untrusted_tap }
+        allow(untrusted_keg).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
+        untrusted_keg.optlink
+        loader = instance_double(Formulary::FormulaLoader, name: "dependency", tap: untrusted_tap)
+        allow(Formulary).to receive(:loader_for).and_call_original
+        allow(Formulary).to receive(:loader_for).with("dependency", warn: false).and_return(loader)
+      end
+
+      specify "matches a keg being removed" do
+        result = described_class.find_some_installed_dependents([untrusted_keg], formulae: [dependent_formula])
+        expect(result).to eq([[untrusted_keg], ["bar"]])
+      end
+    end
+
+    context "with a renamed untrusted dependency" do
+      let(:dependent) { setup_test_keg("bar", "1.0") }
+
+      let!(:dependent_formula) { dependent.to_formula }
+
+      let(:renamed_keg) { setup_test_keg("new", "1.0") }
+
+      before do
+        dependency = Dependency.new("untrusted/tap/old")
+        allow(dependent_formula).to receive(:missing_dependencies).and_return([dependency])
+        allow(dependency).to receive(:to_installed_formula).and_raise(Homebrew::UntrustedTapError)
+
+        untrusted_tap = Tap.fetch("untrusted/tap")
+        loader = instance_double(Formulary::FormulaLoader, name: "new", tap: untrusted_tap)
+        allow(Formulary).to receive(:loader_for).and_call_original
+        allow(Formulary).to receive(:loader_for).with("untrusted/tap/old", warn: false).and_return(loader)
+
+        alter_tab(renamed_keg) { |tab| tab.tap = untrusted_tap }
+        allow(renamed_keg).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
+      end
+
+      specify "matches the destination keg being removed" do
+        renamed_keg.optlink
+
+        result = described_class.find_some_installed_dependents([renamed_keg], formulae: [dependent_formula])
+        expect(result).to eq([[renamed_keg], ["bar"]])
+      end
+    end
+
+    context "with two untrusted taps providing the same dependency" do
+      subject(:dependent_formula) { setup_test_keg("bar", "1.0").to_formula }
+
+      def first_tap = Tap.fetch("untrusted/first")
+
+      def second_tap = Tap.fetch("untrusted/second")
+
+      let(:first_keg) { setup_test_keg("dependency-first", "1.0") }
+
+      let(:second_keg) { setup_test_keg("dependency-second", "1.0") }
+
+      before do
+        allow(dependent_formula).to receive(:missing_dependencies).and_return([Dependency.new("dependency")])
+
+        loaders = [
+          instance_double(Formulary::FormulaLoader, name: "dependency", tap: first_tap),
+          instance_double(Formulary::FormulaLoader, name: "dependency", tap: second_tap),
+        ]
+        allow(Formulary).to receive(:loader_for).and_call_original
+        allow(Formulary).to receive(:loader_for).with("dependency", any_args)
+                                                .and_raise(TapFormulaAmbiguityError.new("dependency", loaders))
+
+        first_keg
+
+        [first_keg, second_keg].zip([first_tap, second_tap]).each do |candidate, tap|
+          allow(candidate).to receive_messages(name: "dependency", optlinked?: true)
+          allow(candidate).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
+          alter_tab(candidate) { |tab| tab.tap = tap }
+        end
+      end
+
+      specify "ambiguous unqualified untrusted dependencies match all possible kegs" do
+        result = described_class.find_some_installed_dependents([first_keg, second_keg],
+                                                                formulae: [dependent_formula])
+        expect(result).to eq([[first_keg, second_keg], ["bar"]])
+      end
+    end
+
+    context "with a keg from another tap" do
+      let(:dependent) { setup_test_keg("bar", "1.0") }
+
+      let!(:dependent_formula) { dependent.to_formula }
+
+      let(:other_keg) { setup_test_keg("dependency", "1.0") }
+
+      before do
+        dependency = Dependency.new("untrusted/first/dependency")
+        allow(dependent_formula).to receive(:missing_dependencies).and_return([dependency])
+        allow(dependency).to receive(:to_installed_formula).and_raise(Homebrew::UntrustedTapError)
+
+        first_tap = Tap.fetch("untrusted/first")
+        second_tap = Tap.fetch("untrusted/second")
+        loader = instance_double(Formulary::FormulaLoader, name: "dependency", tap: first_tap)
+        allow(Formulary).to receive(:loader_for).and_call_original
+        allow(Formulary).to receive(:loader_for).with("untrusted/first/dependency", warn: false).and_return(loader)
+
+        alter_tab(other_keg) { |tab| tab.tap = second_tap }
+      end
+
+      specify "does not match the untrusted dependency to the keg" do
+        allow(other_keg).to receive(:to_formula).and_raise(Homebrew::UntrustedTapError)
+        other_keg.optlink
+
+        expect(described_class.find_some_installed_dependents([other_keg], formulae: [dependent_formula])).to be_nil
+      end
+    end
+
+    context "with a dependent and dependency being uninstalled" do
+      let(:dependent) do
+        setup_test_keg("bar", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
+      end
+
+      specify "uninstalling dependent and dependency" do
+        tab_dependencies dependent, nil
+        expect(described_class.find_some_installed_dependents([keg, dependent])).to be_nil
+      end
     end
 
     specify "projected formula and cask removals do not block uninstall" do
@@ -263,36 +319,46 @@ RSpec.describe InstalledDependents do
       expect(described_class.find_some_installed_dependents([keg], formulae: [], casks: [cask])).to be_nil
     end
 
-    specify "renamed dependency with nil tab" do
-      dependent = setup_test_keg("bar", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
+    context "with nil tab" do
+      before do
+        dependent = setup_test_keg("bar", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
+        tab_dependencies dependent, nil
+
+        stub_formula_loader Formula["foo"], "homebrew/core/foo-old"
       end
-      tab_dependencies dependent, nil
 
-      stub_formula_loader Formula["foo"], "homebrew/core/foo-old"
-      renamed_path = HOMEBREW_CELLAR/"foo-old"
-      (HOMEBREW_CELLAR/"foo").rename(renamed_path)
-      renamed_keg = Keg.new(renamed_path/keg.version.to_s)
+      specify "renamed dependency" do
+        renamed_path = HOMEBREW_CELLAR/"foo-old"
+        (HOMEBREW_CELLAR/"foo").rename(renamed_path)
+        renamed_keg = Keg.new(renamed_path/keg.version.to_s)
 
-      result = described_class.find_some_installed_dependents([renamed_keg])
-      expect(result).to eq([[renamed_keg], ["bar"]])
+        result = described_class.find_some_installed_dependents([renamed_keg])
+        expect(result).to eq([[renamed_keg], ["bar"]])
+      end
     end
 
-    specify "renamed dependency with tab data" do
-      dependent = setup_test_keg("bar", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
+    context "with tab data" do
+      before do
+        dependent = setup_test_keg("bar", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
+        tab_dependencies dependent, [{ "full_name" => "foo", "version" => "1.0" }]
+
+        stub_formula_loader Formula["foo"], "homebrew/core/foo-old"
       end
-      tab_dependencies dependent, [{ "full_name" => "foo", "version" => "1.0" }]
 
-      stub_formula_loader Formula["foo"], "homebrew/core/foo-old"
-      renamed_path = HOMEBREW_CELLAR/"foo-old"
-      (HOMEBREW_CELLAR/"foo").rename(renamed_path)
-      renamed_keg = Keg.new(renamed_path/keg.version.to_s)
+      specify "renamed dependency" do
+        renamed_path = HOMEBREW_CELLAR/"foo-old"
+        (HOMEBREW_CELLAR/"foo").rename(renamed_path)
+        renamed_keg = Keg.new(renamed_path/keg.version.to_s)
 
-      result = described_class.find_some_installed_dependents([renamed_keg])
-      expect(result).to eq([[renamed_keg], ["bar"]])
+        result = described_class.find_some_installed_dependents([renamed_keg])
+        expect(result).to eq([[renamed_keg], ["bar"]])
+      end
     end
 
     specify "empty dependencies in Tab" do
@@ -320,13 +386,18 @@ RSpec.describe InstalledDependents do
       expect(described_class.find_some_installed_dependents([keg])).to eq([[keg], ["bar"]])
     end
 
-    specify "old tab version falls back to formula definitions" do
-      dependent = setup_test_keg("bar", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
+    context "with an old tab version" do
+      before do
+        dependent = setup_test_keg("bar", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
+        unreliable_tab_dependencies dependent, [{ "full_name" => "baz", "version" => "1.0" }]
       end
-      unreliable_tab_dependencies dependent, [{ "full_name" => "baz", "version" => "1.0" }]
-      expect(described_class.find_some_installed_dependents([keg])).to eq([[keg], ["bar"]])
+
+      specify "falls back to formula definitions" do
+        expect(described_class.find_some_installed_dependents([keg])).to eq([[keg], ["bar"]])
+      end
     end
 
     specify "non-opt-linked" do
@@ -373,27 +444,37 @@ RSpec.describe InstalledDependents do
       c
     end
 
-    specify "stale tab without dependency does not block uninstall" do
-      # Formula definition says bar depends on foo, but the tab only
-      # records baz — foo should not block uninstall because we trust
-      # the tab over the formula definition.
-      stub_formula("baz")
-      dependent = setup_test_keg("bar", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
+    context "without dependency does not block uninstall" do
+      before do
+        # Formula definition says bar depends on foo, but the tab only
+        # records baz — foo should not block uninstall because we trust
+        # the tab over the formula definition.
+        stub_formula("baz")
+        dependent = setup_test_keg("bar", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
+        tab_dependencies dependent, [{ "full_name" => "baz", "version" => "1.0" }]
       end
-      tab_dependencies dependent, [{ "full_name" => "baz", "version" => "1.0" }]
-      expect(described_class.find_some_installed_dependents([keg])).to be_nil
+
+      specify "stale tab" do
+        expect(described_class.find_some_installed_dependents([keg])).to be_nil
+      end
     end
 
-    specify "tab with dependency blocks uninstall" do
-      # Tab records that bar depends on foo — foo should block uninstall.
-      dependent = setup_test_keg("bar", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
+    context "with a dependency in the tab" do
+      before do
+        # Tab records that bar depends on foo — foo should block uninstall.
+        dependent = setup_test_keg("bar", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
+        tab_dependencies dependent, [{ "full_name" => "foo", "version" => "1.0" }]
       end
-      tab_dependencies dependent, [{ "full_name" => "foo", "version" => "1.0" }]
-      expect(described_class.find_some_installed_dependents([keg])).to eq([[keg], ["bar"]])
+
+      specify "blocks uninstall" do
+        expect(described_class.find_some_installed_dependents([keg])).to eq([[keg], ["bar"]])
+      end
     end
 
     specify "identify dependent casks" do
@@ -509,16 +590,21 @@ RSpec.describe InstalledDependents do
       expect(described_class.build_dependents_by_name(installed, installed)).to eq("foo" => ["bar"])
     end
 
-    it "looks up a build dependency once for all the formulae that need it" do
-      setup_test_keg("baz", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo" => :build
+    context "for all the formulae that need it" do
+      before do
+        setup_test_keg("baz", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo" => :build
+        end
       end
-      formulae = installed
-      allow(Formulary).to receive(:factory).and_call_original
-      expect(Formulary).to receive(:factory).with("foo", warn: false).once.and_call_original
 
-      described_class.build_dependents_by_name(formulae, formulae)
+      it "looks up a build dependency once" do
+        formulae = installed
+        allow(Formulary).to receive(:factory).and_call_original
+        expect(Formulary).to receive(:factory).with("foo", warn: false).once.and_call_original
+
+        described_class.build_dependents_by_name(formulae, formulae)
+      end
     end
 
     it "keeps a build dependency whose tap is untrusted" do
@@ -639,20 +725,19 @@ RSpec.describe InstalledDependents do
       end
     end
 
+    def commands_for_receipt(&latest_dependencies)
+      dependent_keg = setup_test_keg("bar", "1.0")
+      tab = Tab.empty
+      tab.tabfile = dependent_keg/AbstractTab::FILENAME
+      tab.runtime_dependencies = [{ "full_name" => "foo" }]
+      tab.write
+      stub_formula("bar", "2.0", &latest_dependencies)
+
+      dependent = Formulary.from_rack(HOMEBREW_CELLAR/"bar")
+      described_class.commands_to_drop_dependencies({ "foo" => "foo" }, [dependent])
+    end
+
     context "when the dependent's latest version makes the dependency a choice" do
-      # The dependent as `Formula.installed` loads it, with its install receipt as build options.
-      def commands_for_receipt(&latest_dependencies)
-        dependent_keg = setup_test_keg("bar", "1.0")
-        tab = Tab.empty
-        tab.tabfile = dependent_keg/AbstractTab::FILENAME
-        tab.runtime_dependencies = [{ "full_name" => "foo" }]
-        tab.write
-        stub_formula("bar", "2.0", &latest_dependencies)
-
-        dependent = Formulary.from_rack(HOMEBREW_CELLAR/"bar")
-        described_class.commands_to_drop_dependencies({ "foo" => "foo" }, [dependent])
-      end
-
       it "upgrades it when the dependency is optional and was not selected" do
         commands = commands_for_receipt do
           T.bind(self, T.class_of(Formula))
@@ -670,8 +755,10 @@ RSpec.describe InstalledDependents do
 
         expect(commands).to eq([])
       end
+    end
 
-      it "upgrades it when a dependency of the latest version was installed without the dependency it recommends" do
+    context "when a transitive dependency was installed without its recommended dependency" do
+      before do
         installed_keg = setup_test_keg("baz", "1.0") do
           T.bind(self, T.class_of(Formula))
           depends_on "foo" => :recommended
@@ -680,6 +767,9 @@ RSpec.describe InstalledDependents do
         tab.tabfile = installed_keg/AbstractTab::FILENAME
         tab.used_options = ["--without-foo"]
         tab.write
+      end
+
+      it "upgrades it" do
         commands = commands_for_receipt do
           T.bind(self, T.class_of(Formula))
           depends_on "baz"
@@ -687,12 +777,17 @@ RSpec.describe InstalledDependents do
 
         expect(commands).to eq(["brew upgrade bar"])
       end
+    end
 
-      it "suggests nothing when the latest version selects the dependency as an option of its own dependency" do
+    context "when the latest version enables an optional transitive dependency" do
+      before do
         stub_formula("baz") do
           T.bind(self, T.class_of(Formula))
           depends_on "foo" => :optional
         end
+      end
+
+      it "suggests nothing" do
         commands = commands_for_receipt do
           T.bind(self, T.class_of(Formula))
           depends_on "baz" => "with-foo"
@@ -713,12 +808,13 @@ RSpec.describe InstalledDependents do
   end
 
   describe "::prune_stale_dependencies" do
-    let(:dependent_keg) do
+    subject(:dependent_keg) do
       setup_test_keg("bar", "1.0") do
         T.bind(self, T.class_of(Formula))
         depends_on "baz"
       end
     end
+
     let(:dependent) { Formulary.factory("bar") }
     let(:receipt_dependencies) do
       JSON.parse((dependent_keg/AbstractTab::FILENAME).read).fetch("runtime_dependencies").map { it["full_name"] }
@@ -758,27 +854,37 @@ RSpec.describe InstalledDependents do
       expect(described_class.find_some_installed_dependents([keg])).to be_nil
     end
 
-    it "skips the dependency tree when one of the dependent's dependencies declares the dependency" do
-      setup_test_keg("baz", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
+    context "when one of the dependent's dependencies declares the dependency" do
+      before do
+        setup_test_keg("baz", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
       end
-      expect(dependent).not_to receive(:recursive_dependencies)
 
-      described_class.prune_stale_dependencies([dependent, Formulary.factory("baz")])
+      it "skips the dependency tree" do
+        expect(dependent).not_to receive(:recursive_dependencies)
+
+        described_class.prune_stale_dependencies([dependent, Formulary.factory("baz")])
+      end
     end
 
-    it "keeps a dependency that the receipt lists under the name it had before it was renamed" do
-      setup_test_keg("baz", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
+    context "with a receipt listing a dependency by its old name" do
+      before do
+        setup_test_keg("baz", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
+        allow(Formulary.factory("foo")).to receive(:possible_names).and_return(%w[foo foo-old])
+        (HOMEBREW_PREFIX/"opt/foo-old").make_relative_symlink(HOMEBREW_CELLAR/"foo/1.0")
       end
-      allow(Formulary.factory("foo")).to receive(:possible_names).and_return(%w[foo foo-old])
-      (HOMEBREW_PREFIX/"opt/foo-old").make_relative_symlink(HOMEBREW_CELLAR/"foo/1.0")
-      write_receipt(dependent_keg, "baz", "foo-old")
-      described_class.prune_stale_dependencies(Formula.installed)
 
-      expect(receipt_dependencies).to eq(["baz", "foo-old"])
+      it "keeps the renamed dependency" do
+        write_receipt(dependent_keg, "baz", "foo-old")
+        described_class.prune_stale_dependencies(Formula.installed)
+
+        expect(receipt_dependencies).to eq(["baz", "foo-old"])
+      end
     end
 
     it "keeps a dependency that the dependent's keg links to" do
@@ -827,14 +933,18 @@ RSpec.describe InstalledDependents do
       expect(receipt_dependencies).to eq(["baz"])
     end
 
-    it "keeps a dependency whose link another process removes during the check" do
-      allow(dependent).to receive(:runtime_dependencies) do
-        (HOMEBREW_PREFIX/"opt/foo").unlink
-        []
+    context "when another process removes the link during the check" do
+      before do
+        allow(dependent).to receive(:runtime_dependencies) do
+          (HOMEBREW_PREFIX/"opt/foo").unlink
+          []
+        end
+        described_class.prune_stale_dependencies([dependent])
       end
-      described_class.prune_stale_dependencies([dependent])
 
-      expect(receipt_dependencies).to eq(["baz", "foo"])
+      it "keeps the dependency" do
+        expect(receipt_dependencies).to eq(["baz", "foo"])
+      end
     end
 
     it "keeps a dependency that is not installed" do
@@ -844,15 +954,20 @@ RSpec.describe InstalledDependents do
       expect(receipt_dependencies).to eq(["baz", "foo"])
     end
 
-    it "keeps a dependency that another installed formula still declares" do
-      other_keg = setup_test_keg("qux", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "foo"
+    context "when another installed formula still declares the dependency" do
+      let(:other_keg) do
+        setup_test_keg("qux", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "foo"
+        end
       end
-      write_receipt(other_keg, "foo")
-      described_class.prune_stale_dependencies(Formula.installed)
 
-      expect(receipt_dependencies).to eq(["baz", "foo"])
+      it "keeps the dependency" do
+        write_receipt(other_keg, "foo")
+        described_class.prune_stale_dependencies(Formula.installed)
+
+        expect(receipt_dependencies).to eq(["baz", "foo"])
+      end
     end
 
     it "keeps the receipt of a dependent that is not the latest version" do
@@ -862,15 +977,19 @@ RSpec.describe InstalledDependents do
       expect(receipt_dependencies).to eq(["baz", "foo"])
     end
 
-    it "keeps the receipt of a dependent that declares a dependency through an alias" do
-      stub_formula_loader Formulary.factory("baz"), "baz-alias"
-      setup_test_keg("bar", "1.0") do
-        T.bind(self, T.class_of(Formula))
-        depends_on "baz-alias"
+    context "with a dependency declared through an alias" do
+      before do
+        stub_formula_loader Formulary.factory("baz"), "baz-alias"
+        setup_test_keg("bar", "1.0") do
+          T.bind(self, T.class_of(Formula))
+          depends_on "baz-alias"
+        end
+        described_class.prune_stale_dependencies(Formula.installed)
       end
-      described_class.prune_stale_dependencies(Formula.installed)
 
-      expect(receipt_dependencies).to eq(["baz", "foo"])
+      it "keeps the dependent's receipt" do
+        expect(receipt_dependencies).to eq(["baz", "foo"])
+      end
     end
 
     it "keeps the receipt of a dependent whose dependency tree cannot be loaded" do

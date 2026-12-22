@@ -7,6 +7,8 @@ require "patch"
 require "formula_installer"
 
 RSpec.describe Sandbox do
+  let!(:directory) { mktmpdir }
+
   let(:sandbox) { described_class.new }
   let(:archive) { TEST_FIXTURE_DIR/"cask/container.tar.gz" }
 
@@ -20,113 +22,140 @@ RSpec.describe Sandbox do
     allow(sandbox).to receive(:apply_before_exec?).and_return(false)
   end
 
-  it "extracts archives in a separate process using its private temporary directory" do
-    temporary_directory = mktmpdir
-    directory = mktmpdir
-    HOMEBREW_TEMP.chmod(0555)
+  describe "archive extraction" do
+    before do
+      temporary_directory = mktmpdir
+      HOMEBREW_TEMP.chmod(0555)
 
-    UnpackStrategy::Tar.new(archive, temporary_directory:).extract(to: directory)
+      UnpackStrategy::Tar.new(archive, temporary_directory:).extract(to: directory)
+    end
 
-    expect(directory/"container").to be_a_file
-  ensure
-    HOMEBREW_TEMP.chmod(0755)
+    after { HOMEBREW_TEMP.chmod(0755) }
+
+    it "uses a separate process with its own temporary directory" do
+      expect(directory/"container").to be_a_file
+    end
   end
 
-  it "extracts archives on another macOS volume without reopening the source in the worker" do
-    source = mktmpdir/"archive.tar.gz"
-    FileUtils.cp archive, source
-    strategy = UnpackStrategy::Tar.new(source)
-    directory = mktmpdir
-    allow(described_class).to receive(:disclaims_tcc_responsibility?).and_return(true)
-    allow(strategy.path).to receive(:stat).and_return(instance_double(File::Stat, dev: HOMEBREW_TEMP.stat.dev + 1))
-    allow(sandbox).to receive(:capture).and_wrap_original do |original, *args, **kwargs|
-      source.rename("#{source}.unavailable")
-      begin
-        original.call(*args, **kwargs)
-      ensure
-        File.rename("#{source}.unavailable", source)
+  context "with a copy of the archive" do
+    let(:source) { mktmpdir/"archive.tar.gz" }
+
+    before do
+      FileUtils.cp archive, source
+
+      strategy = UnpackStrategy::Tar.new(source)
+      allow(described_class).to receive(:disclaims_tcc_responsibility?).and_return(true)
+      allow(strategy.path).to receive(:stat).and_return(instance_double(File::Stat, dev: HOMEBREW_TEMP.stat.dev + 1))
+      allow(sandbox).to receive(:capture).and_wrap_original do |original, *args, **kwargs|
+        source.rename("#{source}.unavailable")
+        begin
+          original.call(*args, **kwargs)
+        ensure
+          File.rename("#{source}.unavailable", source)
+        end
+      end
+
+      strategy.extract(to: directory)
+    end
+
+    it "extracts archives on another macOS volume without reopening the source in the worker" do
+      expect(directory/"container").to be_a_file
+    end
+  end
+
+  context "with multiple ZIP files" do
+    let!(:temporary_directory) { mktmpdir }
+
+    before do
+      source = mktmpdir
+      FileUtils.cp TEST_FIXTURE_DIR/"cask/caffeine.zip", source/"x.incomplete"
+      FileUtils.cp TEST_FIXTURE_DIR/"cask/MyFancyApp.zip", source/"x[!?]incomplete"
+      HOMEBREW_TEMP.chmod(0555)
+
+      UnpackStrategy::Zip.new(source/"x[!?]incomplete", merge_xattrs:        true,
+                                                        temporary_directory:).extract(to: directory)
+    end
+
+    after { HOMEBREW_TEMP.chmod(0755) }
+
+    it "extracts only the selected ZIP in a worker's private temporary directory", :needs_unzip do
+      expect([directory.children(false).map(&:to_s), temporary_directory.children]).to eq([["MyFancyApp"], []])
+    end
+  end
+
+  context "with nested disk images" do
+    before do
+      mount = UnpackStrategy::Dmg::Mount.new(mktmpdir)
+      (mount.path/"container").mkpath
+      (mount.path/"container/file").write("contents")
+      (mount.path/"Applications").make_symlink("/Applications")
+      image = UnpackStrategy::Dmg.new(TEST_FIXTURE_DIR/"cask/container.dmg")
+      allow(image).to receive(:mount).and_yield([mount])
+      allow(UnpackStrategy::Dmg).to receive(:new).and_return(image)
+      archive = mktmpdir/"nested.tar"
+      system "tar", "-cf", archive.to_s, "-C", (TEST_FIXTURE_DIR/"cask").to_s, "container.dmg"
+
+      UnpackStrategy::Tar.new(archive).extract_nestedly(to: directory, prioritize_extension: true)
+    end
+
+    it "mounts images in the parent and copies their contents in a worker", :needs_macos do
+      expect((directory/"container/file").read).to eq("contents")
+    end
+  end
+
+  context "with a lone symlink" do
+    before do
+      source = mktmpdir
+      target = mktmpdir/"target"
+      target.write("outside")
+      (source/"link").make_symlink(target)
+
+      UnpackStrategy::Directory.new(source).extract_nestedly(to: directory)
+    end
+
+    it "preserves the link without extracting its target" do
+      expect(directory/"link").to be_a_symlink
+    end
+  end
+
+  context "when a symlink replaces an extraction directory" do
+    let!(:strategy) { UnpackStrategy::Tar.new(archive) }
+
+    before do
+      outside = mktmpdir
+      (outside/"first").write("")
+      (outside/"second").write("")
+      allow(strategy).to receive(:extract) do |to:, **|
+        to.rmdir
+        to.make_symlink(outside)
       end
     end
 
-    strategy.extract(to: directory)
-
-    expect(directory/"container").to be_a_file
-  end
-
-  it "extracts only the selected ZIP in a worker using its private temporary directory", :needs_unzip do
-    temporary_directory = mktmpdir
-    directory = mktmpdir
-    source = mktmpdir
-    FileUtils.cp TEST_FIXTURE_DIR/"cask/caffeine.zip", source/"x.incomplete"
-    FileUtils.cp TEST_FIXTURE_DIR/"cask/MyFancyApp.zip", source/"x[!?]incomplete"
-    HOMEBREW_TEMP.chmod(0555)
-
-    UnpackStrategy::Zip.new(source/"x[!?]incomplete", merge_xattrs: true, temporary_directory:).extract(to: directory)
-
-    expect([directory.children(false).map(&:to_s), temporary_directory.children]).to eq([["MyFancyApp"], []])
-  ensure
-    HOMEBREW_TEMP.chmod(0755)
-  end
-
-  it "mounts nested disk images in the parent and copies their contents in a worker", :needs_macos do
-    mount = UnpackStrategy::Dmg::Mount.new(mktmpdir)
-    (mount.path/"container").mkpath
-    (mount.path/"container/file").write("contents")
-    (mount.path/"Applications").make_symlink("/Applications")
-    image = UnpackStrategy::Dmg.new(TEST_FIXTURE_DIR/"cask/container.dmg")
-    allow(image).to receive(:mount).and_yield([mount])
-    allow(UnpackStrategy::Dmg).to receive(:new).and_return(image)
-    archive = mktmpdir/"nested.tar"
-    system "tar", "-cf", archive.to_s, "-C", (TEST_FIXTURE_DIR/"cask").to_s, "container.dmg"
-    directory = mktmpdir
-
-    UnpackStrategy::Tar.new(archive).extract_nestedly(to: directory, prioritize_extension: true)
-
-    expect((directory/"container/file").read).to eq("contents")
-  end
-
-  it "preserves a lone symlink instead of extracting its target" do
-    source = mktmpdir
-    target = mktmpdir/"target"
-    target.write("outside")
-    (source/"link").make_symlink(target)
-    directory = mktmpdir
-
-    UnpackStrategy::Directory.new(source).extract_nestedly(to: directory)
-
-    expect(directory/"link").to be_a_symlink
-  end
-
-  it "rejects an extraction directory replaced with a symlink before granting access" do
-    strategy = UnpackStrategy::Tar.new(archive)
-    outside = mktmpdir
-    (outside/"first").write("")
-    (outside/"second").write("")
-    allow(strategy).to receive(:extract) do |to:, **|
-      to.rmdir
-      to.make_symlink(outside)
+    it "rejects the symlink before granting access" do
+      expect { strategy.extract_nestedly(to: mktmpdir) }.to raise_error(/Extraction directory is a symlink/)
     end
-
-    expect { strategy.extract_nestedly(to: mktmpdir) }.to raise_error(/Extraction directory is a symlink/)
   end
 
   it "isolates patch validation" do
-    directory = mktmpdir
     (directory/"file").write("before\n")
     expect(sandbox).to receive(:capture).and_call_original
 
     Patch.ensure_targets_within!("--- file\n+++ file\n@@ -1 +1 @@\n-before\n+after\n", strip: :p0, base: directory)
   end
 
-  it "rejects a patch directory symlink before granting write access" do
-    directory = mktmpdir
-    outside = mktmpdir
-    (outside/"file").write("before\n")
-    (directory/"subdir").make_symlink(outside)
-    patch = StringPatch.new(:p0, "--- file\n+++ file\n@@ -1 +1 @@\n-before\n+after\n")
-    patch.directory = "subdir"
+  context "with a symlinked patch directory" do
+    before do
+      outside = mktmpdir
+      (outside/"file").write("before\n")
+      (directory/"subdir").make_symlink(outside)
+    end
 
-    expect { directory.cd { patch.apply } }.to raise_error(/Patch directory escapes the staged source tree/)
+    it "rejects the symlink before granting write access" do
+      patch = StringPatch.new(:p0, "--- file\n+++ file\n@@ -1 +1 @@\n-before\n+after\n")
+      patch.directory = "subdir"
+
+      expect { directory.cd { patch.apply } }.to raise_error(/Patch directory escapes the staged source tree/)
+    end
   end
 
   it "isolates local VCS repository inspection" do
@@ -150,27 +179,86 @@ RSpec.describe Sandbox do
     expect { strategy.ref? }.to raise_error(/VCS download path is a symlink/)
   end
 
-  it "isolates bottle relocation" do
-    path = HOMEBREW_CELLAR/"sandbox-test/1"
-    path.mkpath
-    (path/"file").write("@@HOMEBREW_PREFIX@@/bin\n")
-    expect(sandbox).to receive(:capture).and_call_original
+  context "with an installed formula" do
+    let(:test_formula) { formula("sandbox-test", url: "foo-1.0") }
 
-    Keg.new(path).replace_placeholders_with_locations([Pathname("file")], skip_linkage: true)
-  end
+    def link = test_formula.bin/"link"
 
-  it "repairs install linkage in the sandbox without failing the installation" do
-    formula = formula("sandbox-test") do
-      T.bind(self, T.class_of(Formula))
-      url "foo-1.0"
+    before do
+      test_formula.bin.mkpath
+      (test_formula.prefix/"target").write("@@HOMEBREW_PREFIX@@/bin\n")
+      link.make_symlink(test_formula.prefix/"target")
     end
-    formula.prefix.mkpath
-    (formula.prefix/"target").write("")
-    link = formula.prefix/"link"
-    link.make_symlink(formula.prefix/"target")
 
-    FormulaInstaller.new(formula).fix_dynamic_linkage(Keg.new(formula.prefix))
+    it "isolates bottle relocation with read-only Bootsnap" do
+      expect(sandbox).to receive(:capture)
+        .with(anything, hash_including(env: { "HOMEBREW_BOOTSNAP_READONLY" => "1" }))
+        .and_call_original
 
-    expect([link.readlink.to_s, Homebrew.failed?]).to eq(["target", false])
+      Keg.new(test_formula.prefix).replace_placeholders_with_locations([Pathname("target")], skip_linkage: true)
+    end
+
+    it "repairs install linkage in the sandbox without failing the installation" do
+      FormulaInstaller.new(test_formula).fix_dynamic_linkage(Keg.new(test_formula.prefix))
+
+      expect([link.readlink.to_s, Homebrew.failed?]).to eq(["../target", false])
+    end
+
+    context "when pouring a bottle" do
+      let(:installer) { FormulaInstaller.new(test_formula, ignore_deps: true, quiet: true) }
+
+      before do
+        downloader = instance_double(AbstractDownloadStrategy, basename: "sandbox-test", stage: nil)
+        allow(installer).to receive_messages(downloadable: instance_double(Resource, downloader:), pour_bottle?: true)
+        allow(test_formula.bottle_specification).to receive(:tag_to_cellar).and_return(HOMEBREW_CELLAR.to_s)
+      end
+
+      def write_bottle_tab(built_prefix: HOMEBREW_PREFIX.to_s)
+        Tab.new(tabfile: test_formula.prefix/AbstractTab::FILENAME, source: { "versions" => {} },
+                built_prefix:, changed_files: ["target"]).write
+      end
+
+      it "relocates the bottle and repairs its linkage in one worker", :aggregate_failures do
+        write_bottle_tab
+        expect(sandbox).to receive(:capture).once.and_call_original
+        installer.install
+        installer.finish
+
+        expect([link.readlink.to_s, link.read]).to eq(["../target", "#{HOMEBREW_PREFIX}/bin\n"])
+      end
+
+      it "reports a linkage failure without a backtrace or aborting the pour" do
+        write_bottle_tab
+        test_formula.bin.chmod(0555)
+        expect { installer.pour }.to output(/Failed.*linkage/).to_stderr.and not_to_output(/\.rb:\d+/).to_stdout
+      ensure
+        test_formula.bin.chmod(0755)
+      end
+
+      test_each(%w[ASCII-8BIT UTF-8]) do |encoding|
+        it "reports #{encoding} linkage errors containing invalid UTF-8 without aborting the pour" do
+          write_bottle_tab
+          failure = directory/"failure.rb"
+          failure.write <<~RUBY
+            require "global"
+            require "keg"
+            Keg.prepend(Module.new do
+              def fix_dynamic_linkage = raise "café\\xFF".b.force_encoding("#{encoding}")
+            end)
+          RUBY
+          allow(sandbox).to receive(:sandbox_command) { |args, _| args.insert(1, "-r#{failure}") }
+
+          expect { installer.pour }.to output(/Failed.*linkage/).to_stderr.and output(/café\uFFFD/).to_stdout
+        end
+      end
+
+      it "defers linkage repair until after prefix relocation", :aggregate_failures do
+        write_bottle_tab(built_prefix: "#{HOMEBREW_PREFIX}-longer")
+        installer.install
+        expect(link.readlink).to eq(test_formula.prefix/"target")
+        installer.finish
+        expect(link.readlink.to_s).to eq("../target")
+      end
+    end
   end
 end

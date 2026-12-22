@@ -5,8 +5,9 @@ require "utils/shell"
 
 RSpec.describe Utils::Shell do
   describe "::interactive" do
-    it "starts an interactive shell session" do
-      dir = mktmpdir
+    let(:dir) { mktmpdir }
+
+    before do
       shell = dir/"myshell"
       File.write shell, <<~SH
         #!/bin/sh
@@ -14,7 +15,9 @@ RSpec.describe Utils::Shell do
       SH
       FileUtils.chmod 0755, shell
       ENV["SHELL"] = shell.to_s
+    end
 
+    it "starts an interactive shell session", :aggregate_failures do
       expect { described_class.interactive }.not_to raise_error
       expect(dir/"called").to exist
     end
@@ -77,31 +80,41 @@ RSpec.describe Utils::Shell do
     end
 
     it "returns nil when input is invalid" do
-      expect(described_class.from_path("")).to be_nil
-      expect(described_class.from_path("@@@@@@")).to be_nil
-      expect(described_class.from_path("invalid_shell-4.2")).to be_nil
+      expect([
+        described_class.from_path(""),
+        described_class.from_path("@@@@@@"),
+        described_class.from_path("invalid_shell-4.2"),
+      ]).to all(be_nil)
     end
   end
 
-  specify "::sh_quote" do
-    expect(described_class.sh_quote("")).to eq("''")
-    expect(described_class.sh_quote("\\")).to eq("\\\\")
-    expect(described_class.sh_quote("\n")).to eq("'\n'")
-    expect(described_class.sh_quote("$")).to eq("\\$")
-    expect(described_class.sh_quote("word")).to eq("word")
+  test_each([
+    ["", "''"],
+    ["\\", "\\\\"],
+    ["\n", "'\n'"],
+    ["$", "\\$"],
+    ["word", "word"],
+  ]) do |input, expected|
+    it "::sh_quote for #{input.inspect}" do
+      expect(described_class.sh_quote(input)).to eq(expected)
+    end
   end
 
   it "allows tilde expansion in sh values" do
     expect(described_class.sh_quote("~/tmp")).to eq("~/tmp")
   end
 
-  specify "::csh_quote" do
-    expect(described_class.csh_quote("")).to eq("''")
-    expect(described_class.csh_quote("\\")).to eq("\\\\")
+  test_each([
+    ["", "''"],
+    ["\\", "\\\\"],
     # NOTE: This test is different than for `sh`.
-    expect(described_class.csh_quote("\n")).to eq("'\\\n'")
-    expect(described_class.csh_quote("$")).to eq("\\$")
-    expect(described_class.csh_quote("word")).to eq("word")
+    ["\n", "'\\\n'"],
+    ["$", "\\$"],
+    ["word", "word"],
+  ]) do |input, expected|
+    it "::csh_quote for #{input.inspect}" do
+      expect(described_class.csh_quote(input)).to eq(expected)
+    end
   end
 
   it "allows tilde expansion in csh values" do
@@ -303,12 +316,16 @@ RSpec.describe Utils::Shell do
     end
   end
 
-  specify "::pwsh_quote" do
-    expect(described_class.pwsh_quote("")).to eq("''")
-    expect(described_class.pwsh_quote("word")).to eq("'word'")
+  test_each([
+    ["", "''"],
+    ["word", "'word'"],
     # A literal single quote is doubled; nothing else is special.
-    expect(described_class.pwsh_quote("it's")).to eq("'it''s'")
-    expect(described_class.pwsh_quote("$env:PATH")).to eq("'$env:PATH'")
+    ["it's", "'it''s'"],
+    ["$env:PATH", "'$env:PATH'"],
+  ]) do |input, expected|
+    it "::pwsh_quote for #{input.inspect}" do
+      expect(described_class.pwsh_quote(input)).to eq(expected)
+    end
   end
 
   describe "::shell_with_prompt" do
@@ -317,22 +334,28 @@ RSpec.describe Utils::Shell do
     let(:prompt) { "test" }
     let(:path) { "/some/path" }
 
-    it "returns zsh-specific prompt configuration" do
-      preferred_path = "/bin/zsh"
-      ENV["SHELL"] = preferred_path
-      ENV["PATH"] = path
-      zdotdir = "#{HOMEBREW_TEMP}/brew-zsh-prompt-#{Process.euid}"
-      expect(described_class.shell_with_prompt(prompt, preferred_path:, notice:, home:)).to eq \
-        "BREW_PROMPT_PATH=\"#{path}\" BREW_PROMPT_TYPE=\"#{prompt}\" ZDOTDIR=\"#{zdotdir}\" #{preferred_path}"
+    context "for zsh" do
+      let(:preferred_path) { "/bin/zsh" }
+
+      it "returns zsh-specific prompt configuration" do
+        ENV["SHELL"] = preferred_path
+        ENV["PATH"] = path
+        zdotdir = "#{HOMEBREW_TEMP}/brew-zsh-prompt-#{Process.euid}"
+        expect(described_class.shell_with_prompt(prompt, preferred_path:, notice:, home:)).to eq \
+          "BREW_PROMPT_PATH=\"#{path}\" BREW_PROMPT_TYPE=\"#{prompt}\" ZDOTDIR=\"#{zdotdir}\" #{preferred_path}"
+      end
     end
 
-    it "returns bash-specific prompt configuration" do
-      preferred_path = "/bin/bash"
-      ENV["SHELL"] = "/bin/bash"
-      ENV["PATH"] = path
-      rcfile = "#{HOMEBREW_LIBRARY_PATH}/utils/bash/brew-sh-prompt-bashrc.bash"
-      expect(described_class.shell_with_prompt(prompt, preferred_path:, notice:, home:)).to eq \
-        "BREW_PROMPT_PATH=\"#{path}\" BREW_PROMPT_TYPE=\"#{prompt}\" #{preferred_path} --rcfile \"#{rcfile}\""
+    context "for bash" do
+      let(:preferred_path) { "/bin/bash" }
+
+      it "returns bash-specific prompt configuration" do
+        ENV["SHELL"] = "/bin/bash"
+        ENV["PATH"] = path
+        rcfile = "#{HOMEBREW_LIBRARY_PATH}/utils/bash/brew-sh-prompt-bashrc.bash"
+        expect(described_class.shell_with_prompt(prompt, preferred_path:, notice:, home:)).to eq \
+          "BREW_PROMPT_PATH=\"#{path}\" BREW_PROMPT_TYPE=\"#{prompt}\" #{preferred_path} --rcfile \"#{rcfile}\""
+      end
     end
 
     it "returns generic shell prompt configuration" do

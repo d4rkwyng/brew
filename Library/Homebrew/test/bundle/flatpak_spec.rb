@@ -78,17 +78,21 @@ RSpec.describe Homebrew::Bundle::Flatpak do
       expect(described_class.get_remote_url("flatpak", "flathub")).to eq("https://example.com/repo/")
     end
 
-    it "reads an installed origin from an LF row before the final row" do
-      allow(Homebrew::Bundle).to receive(:system).and_return(true)
-      allow(described_class).to receive(:command_output)
-        .with("flatpak", args: ["list", "--app", "--columns=application,origin"])
-        .and_return("Example.App\texample-origin\nOther.App\tother-origin\n")
+    describe ".installed_packages" do
+      before do
+        allow(Homebrew::Bundle).to receive(:system).and_return(true)
+        allow(described_class).to receive(:command_output)
+          .with("flatpak", args: ["list", "--app", "--columns=application,origin"])
+          .and_return("Example.App\texample-origin\nOther.App\tother-origin\n")
 
-      described_class.install_flatpakref!("flatpak", "Example.App", "https://example.com/app.flatpakref",
-                                          verbose: false)
+        described_class.install_flatpakref!("flatpak", "Example.App", "https://example.com/app.flatpakref",
+                                            verbose: false)
+      end
 
-      expect(described_class.installed_packages)
-        .to eq([{ name: "Example.App", remote: "example-origin", remote_url: nil }])
+      it "reads an installed origin from an LF row before the final row" do
+        expect(described_class.installed_packages)
+          .to eq([{ name: "Example.App", remote: "example-origin", remote_url: nil }])
+      end
     end
   end
 
@@ -125,24 +129,31 @@ RSpec.describe Homebrew::Bundle::Flatpak do
       expect { described_class.packages }.to raise_error(ErrorDuringExecution, /remote unavailable/)
     end
 
-    it "retries remote discovery without reset" do
+    it "retries remote discovery without reset", :aggregate_failures do
       expect { described_class.packages }.to raise_error(ErrorDuringExecution)
       flatpak.write successful_inventory_script
       expect(described_class.packages_with_remotes)
         .to eq([{ name: "Example.App", remote: "flathub", remote_url: "https://example.com/repo/" }])
     end
 
-    it "reports refresh failure after installation without reinstalling" do
-      flatpak.write successful_inventory_script
-      described_class.packages
-      expect(Homebrew::Bundle).to receive(:system).once.and_return(true)
-      flatpak.write "#!/bin/sh\nexit 2\n"
-      expect do
+    context "with a failed inventory refresh after installation" do
+      before do
+        flatpak.write successful_inventory_script
+        described_class.packages
+        flatpak.write "#!/bin/sh\nexit 2\n"
+      end
+
+      let(:install_ref) do
         described_class.install_flatpakref!(flatpak.to_s, "Example.App", "https://example.com/app.flatpakref",
                                             verbose: false)
-      end.to raise_error(ErrorDuringExecution)
-      flatpak.write "#!/bin/sh\nexit 0\n"
-      expect(described_class.packages).to eq([])
+      end
+
+      it "reports the failure without reinstalling", :aggregate_failures do
+        expect(Homebrew::Bundle).to receive(:system).once.and_return(true)
+        expect { install_ref }.to raise_error(ErrorDuringExecution)
+        flatpak.write "#!/bin/sh\nexit 0\n"
+        expect(described_class.packages).to eq([])
+      end
     end
   end
 
@@ -161,34 +172,34 @@ RSpec.describe Homebrew::Bundle::Flatpak do
   end
 
   describe "cleanup" do
-    test_each([false, nil]) do |result|
-      it "continues after #{result.inspect} with the resolved executable and unchanged environment" do
-        Homebrew.failed = false
-        ENV["PATH"] = "/usr/bin:/bin"
-        allow(described_class).to receive(:package_manager_executable)
-          .and_return(Pathname("/example/bin/flatpak"))
-        expect(Kernel).to receive(:system)
-          .with("/example/bin/flatpak", "uninstall", "-y", "--system", "org.example.App")
-          .ordered do
-          expect(ENV.fetch("PATH")).to eq("/usr/bin:/bin")
-          result
-        end
-        expect(Kernel).to receive(:system)
-          .with("/example/bin/flatpak", "uninstall", "-y", "--system", "org.example.Second")
-          .ordered
-          .and_return(true)
+    before do
+      Homebrew.failed = false
+      ENV["PATH"] = "/usr/bin:/bin"
+      allow(described_class).to receive(:package_manager_executable).and_return(Pathname("/example/bin/flatpak"))
+    end
 
-        expect do
-          described_class.cleanup!(%w[org.example.App org.example.Second])
-        end.to(
-          change(Homebrew, :failed?).from(false)
-            .to(true)
-            .and(output(
-              a_string_including("Failed to uninstall Flatpak packages: org.example.App"),
-            ).to_stderr)
-            .and(output("Uninstalled 1 flatpak\n").to_stdout),
-        )
+    def expect_partial_failure(result)
+      uninstall = ["/example/bin/flatpak", "uninstall", "-y", "--system"]
+      expect(Kernel).to receive(:system).with(*uninstall, "org.example.App").ordered do
+        expect(ENV.fetch("PATH")).to eq("/usr/bin:/bin")
+        result
       end
+      expect(Kernel).to receive(:system).with(*uninstall, "org.example.Second").ordered.and_return(true)
+
+      expect { described_class.cleanup!(%w[org.example.App org.example.Second]) }.to(
+        change(Homebrew, :failed?).from(false)
+          .to(true)
+          .and(output(a_string_including("Failed to uninstall Flatpak packages: org.example.App")).to_stderr)
+          .and(output("Uninstalled 1 flatpak\n").to_stdout),
+      )
+    end
+
+    it "continues with the resolved executable and unchanged environment after failure", :aggregate_failures do
+      expect_partial_failure(false)
+    end
+
+    it "continues with the resolved executable and unchanged environment after a launch error", :aggregate_failures do
+      expect_partial_failure(nil)
     end
   end
 
@@ -210,54 +221,53 @@ RSpec.describe Homebrew::Bundle::Flatpak do
       end
 
       it "3-tier remote handling checks Tier 1 package with default remote (flathub)" do
-        allow(described_class).to receive(:package_installed?)
-          .with("org.example.App", remote: "flathub")
-          .and_return(true)
+        allow(described_class).to receive(:package_installed?).with("org.example.App", remote: "flathub")
+                                                              .and_return(true)
 
-        result = checker.installed_and_up_to_date?(
-          { name: "org.example.App", options: {} },
-        )
+        result = checker.installed_and_up_to_date?({ name: "org.example.App", options: {} })
         expect(result).to be(true)
       end
 
       it "3-tier remote handling checks Tier 1 package with named remote" do
-        allow(described_class).to receive(:package_installed?)
-          .with("org.example.App", remote: "example-remote")
-          .and_return(true)
+        allow(described_class).to receive(:package_installed?).with("org.example.App", remote: "example-remote")
+                                                              .and_return(true)
 
-        result = checker.installed_and_up_to_date?(
-          { name: "org.example.App", options: { remote: "example-remote" } },
-        )
-        expect(result).to be(true)
-      end
-
-      it "3-tier remote handling checks Tier 2 package with URL remote (resolves to single-app remote)" do
-        allow(described_class).to receive(:package_installed?)
-          .with("org.example.SourceApp", remote: "org.example.SourceApp-origin")
-          .and_return(true)
-
-        result = checker.installed_and_up_to_date?(
-          { name: "org.example.SourceApp", options: { remote: "https://example.com/beta-repo/" } },
-        )
+        result = checker.installed_and_up_to_date?({ name: "org.example.App", options: { remote: "example-remote" } })
         expect(result).to be(true)
       end
 
       it "3-tier remote handling checks Tier 2 package with .flatpakref by name only" do
-        allow(described_class).to receive(:package_installed?)
-          .with("org.example.App", with: nil)
-          .and_return(true)
+        allow(described_class).to receive(:package_installed?).with("org.example.App", with: nil).and_return(true)
 
         result = checker.installed_and_up_to_date?(
           { name: "org.example.App", options: { remote: "https://example.com/app.flatpakref" } },
         )
         expect(result).to be(true)
       end
+    end
 
-      it "3-tier remote handling checks Tier 3 package with URL and remote name" do
+    describe "#installed_and_up_to_date? with URL remote (resolves to single-app remote)" do
+      before do
         allow(described_class).to receive(:package_installed?)
-          .with("org.example.SourceApp", remote: "example-beta")
+          .with("org.example.SourceApp", remote: "org.example.SourceApp-origin")
           .and_return(true)
+      end
 
+      it "3-tier remote handling checks Tier 2 package" do
+        result = checker.installed_and_up_to_date?(
+          { name: "org.example.SourceApp", options: { remote: "https://example.com/beta-repo/" } },
+        )
+        expect(result).to be(true)
+      end
+    end
+
+    describe "#installed_and_up_to_date? with URL and remote name" do
+      before do
+        allow(described_class).to receive(:package_installed?).with("org.example.SourceApp", remote: "example-beta")
+                                                              .and_return(true)
+      end
+
+      it "3-tier remote handling checks Tier 3 package" do
         result = checker.installed_and_up_to_date?(
           { name:    "org.example.SourceApp",
             options: { remote: "example-beta", url: "https://example.com/beta-repo/" } },
@@ -295,16 +305,19 @@ RSpec.describe Homebrew::Bundle::Flatpak do
       end
 
       it "returns an empty list and dumps an empty string" do
-        expect(dumper.packages).to be_empty
-        expect(dumper.dump).to eql("")
+        expect(dumper).to have_attributes(packages: be_empty, dump: eql(""))
       end
     end
 
-    context "when flatpak is installed" do
+    shared_context "when flatpak is installed" do
       before do
         described_class.reset!
         allow(described_class).to receive(:package_manager_executable).and_return(Pathname.new("flatpak"))
       end
+    end
+
+    context "when flatpak is installed" do
+      include_context "when flatpak is installed"
 
       it "returns remote URLs" do
         allow(described_class).to receive(:command_output)
@@ -314,29 +327,6 @@ RSpec.describe Homebrew::Bundle::Flatpak do
           "flathub"        => "https://dl.flathub.org/repo/",
           "example-remote" => "https://example.com/other-repo/",
         })
-      end
-
-      it "returns package list with remotes and URLs" do
-        allow(described_class).to receive(:command_output)
-          .with(Pathname("flatpak"), args: ["list", "--app", "--columns=application,origin"])
-          .and_return("org.example.App\tflathub\ncom.example.OtherApp\tflathub\n")
-        allow(described_class).to receive(:command_output)
-          .with(Pathname("flatpak"), args: ["remote-list", "--system", "--columns=name,url"])
-          .and_return("flathub\thttps://dl.flathub.org/repo/\n")
-        expect(dumper.packages_with_remotes).to eql([
-          { name: "com.example.OtherApp", remote: "flathub", remote_url: "https://dl.flathub.org/repo/" },
-          { name: "org.example.App", remote: "flathub", remote_url: "https://dl.flathub.org/repo/" },
-        ])
-      end
-
-      it "returns package names only" do
-        allow(described_class).to receive(:command_output)
-          .with(Pathname("flatpak"), args: ["list", "--app", "--columns=application,origin"])
-          .and_return("org.example.App\tflathub\ncom.example.OtherApp\tflathub\n")
-        allow(described_class).to receive(:command_output)
-          .with(Pathname("flatpak"), args: ["remote-list", "--system", "--columns=name,url"])
-          .and_return("flathub\thttps://dl.flathub.org/repo/\n")
-        expect(dumper.packages).to eql(["com.example.OtherApp", "org.example.App"])
       end
 
       it "3-tier dump format dumps Tier 1 packages without remote (flathub default)" do
@@ -384,8 +374,49 @@ RSpec.describe Homebrew::Bundle::Flatpak do
           "flatpak \"com.custom.App\", remote: \"custom-repo\"",
         )
       end
+    end
 
-      it "3-tier dump format dumps mixed packages correctly" do
+    context "when flatpak is installed with remotes and URLs" do
+      include_context "when flatpak is installed"
+
+      before do
+        allow(described_class).to receive(:command_output)
+          .with(Pathname("flatpak"), args: ["list", "--app", "--columns=application,origin"])
+          .and_return("org.example.App\tflathub\ncom.example.OtherApp\tflathub\n")
+      end
+
+      it "returns package list" do
+        allow(described_class).to receive(:command_output)
+          .with(Pathname("flatpak"), args: ["remote-list", "--system", "--columns=name,url"])
+          .and_return("flathub\thttps://dl.flathub.org/repo/\n")
+        expect(dumper.packages_with_remotes).to eql([
+          { name: "com.example.OtherApp", remote: "flathub", remote_url: "https://dl.flathub.org/repo/" },
+          { name: "org.example.App", remote: "flathub", remote_url: "https://dl.flathub.org/repo/" },
+        ])
+      end
+    end
+
+    context "when flatpak is installed with package metadata" do
+      include_context "when flatpak is installed"
+
+      before do
+        allow(described_class).to receive(:command_output)
+          .with(Pathname("flatpak"), args: ["list", "--app", "--columns=application,origin"])
+          .and_return("org.example.App\tflathub\ncom.example.OtherApp\tflathub\n")
+      end
+
+      it "returns package names only" do
+        allow(described_class).to receive(:command_output)
+          .with(Pathname("flatpak"), args: ["remote-list", "--system", "--columns=name,url"])
+          .and_return("flathub\thttps://dl.flathub.org/repo/\n")
+        expect(dumper.packages).to eql(["com.example.OtherApp", "org.example.App"])
+      end
+    end
+
+    context "when flatpak is installed with mixed packages" do
+      include_context "when flatpak is installed"
+
+      before do
         allow(dumper).to receive(:packages_with_remotes).and_return([
           { name: "com.example.OtherApp", remote: "flathub", remote_url: "https://dl.flathub.org/repo/" },
           { name: "org.example.SourceApp", remote: "org.example.SourceApp-origin",
@@ -393,17 +424,27 @@ RSpec.describe Homebrew::Bundle::Flatpak do
           { name: "io.example.ThirdApp", remote: "example-beta",
             remote_url: "https://example.com/beta-repo/" },
         ])
+      end
+
+      it "dumps all three tiers" do
         expect(dumper.dump).to eql(
           "flatpak \"com.example.OtherApp\"\n" \
           "flatpak \"org.example.SourceApp\", remote: \"https://example.com/beta-repo/\"\n" \
           "flatpak \"io.example.ThirdApp\", remote: \"example-beta\", url: \"https://example.com/beta-repo/\"",
         )
       end
+    end
 
-      it "handles packages without origin" do
+    context "when flatpak is installed without origin" do
+      include_context "when flatpak is installed"
+
+      before do
         allow(described_class).to receive(:command_output)
           .with(Pathname("flatpak"), args: ["list", "--app", "--columns=application,origin"])
           .and_return("org.example.App\n")
+      end
+
+      it "handles packages" do
         allow(described_class).to receive(:command_output)
           .with(Pathname("flatpak"), args: ["remote-list", "--system", "--columns=name,url"])
           .and_return("flathub\thttps://dl.flathub.org/repo/\n")
@@ -415,6 +456,19 @@ RSpec.describe Homebrew::Bundle::Flatpak do
   end
 
   describe "installing" do
+    def expect_flatpak_install(remote, *apps)
+      expect(Homebrew::Bundle).to receive(:system)
+        .with("flatpak", "install", "-y", "--system", remote, *apps, verbose: false)
+        .and_return(true)
+    end
+
+    def expect_flatpak_remote(remote)
+      expect(Homebrew::Bundle).to receive(:system)
+        .with("flatpak", "remote-add", "--if-not-exists", "--system", "--no-gpg-verify", remote,
+              "https://example.com/beta-repo/", verbose: false)
+        .and_return(true)
+    end
+
     before do
       allow(described_class).to receive(:package_outdated?).and_return(false)
     end
@@ -425,7 +479,7 @@ RSpec.describe Homebrew::Bundle::Flatpak do
         allow(described_class).to receive(:package_manager_executable).and_return(nil)
       end
 
-      it "fails with installation guidance without attempting installation" do
+      it "fails with installation guidance without attempting installation", :aggregate_failures do
         expect(Homebrew::Bundle).not_to receive(:system)
         expect(described_class.preinstall!("org.example.App")).to be(true)
         expect { expect(described_class.install!("org.example.App")).to be(false) }
@@ -439,17 +493,13 @@ RSpec.describe Homebrew::Bundle::Flatpak do
                                                    package_manager_executable: Pathname.new("flatpak"))
       end
 
-      it "installs refs sharing a remote in one batch" do
+      it "installs refs sharing a remote in one batch", :aggregate_failures do
         entries = [
           Homebrew::Bundle::Dsl::Entry.new(:flatpak, "org.example.App", remote: "flathub"),
           Homebrew::Bundle::Dsl::Entry.new(:flatpak, "org.example.OtherApp", remote: "flathub"),
         ]
         expect(described_class.batch_installable?("org.example.App", remote: "flathub")).to be(true)
-        expect(Homebrew::Bundle).to receive(:system)
-          .with("flatpak", "install", "-y", "--system", "flathub",
-                "org.example.App", "org.example.OtherApp", verbose: false)
-          .and_return(true)
-
+        expect_flatpak_install("flathub", "org.example.App", "org.example.OtherApp")
         expect(described_class.install_batch!(entries, verbose: false)).to be(true)
       end
 
@@ -466,7 +516,7 @@ RSpec.describe Homebrew::Bundle::Flatpak do
         allow(described_class).to receive(:package_manager_executable).and_return(Pathname.new("flatpak"))
       end
 
-      it "skips when package is installed" do
+      it "skips when package is installed", :aggregate_failures do
         allow(described_class).to receive(:installed_packages)
           .and_return([{ name: "org.example.App", remote: "flathub" }])
 
@@ -475,145 +525,113 @@ RSpec.describe Homebrew::Bundle::Flatpak do
       end
     end
 
-    context "when Flatpak is installed and package is not installed" do
+    shared_context "when Flatpak is installed and package is not installed" do
       before do
         allow(described_class).to receive_messages(package_manager_executable: Pathname.new("flatpak"),
                                                    installed_packages:         [])
       end
+    end
 
-      it "Tier 1: no URL (flathub default) installs package from flathub" do
+    context "when Flatpak is installed and package is not installed" do
+      include_context "when Flatpak is installed and package is not installed"
+
+      let(:different_url) { "https://different.url/repo/" }
+      let(:source_url) { "https://example.com/beta-repo/" }
+
+      it "Tier 1: no URL (flathub default) installs package from flathub", :aggregate_failures do
         expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "install", "-y", "--system", "flathub", "org.example.App",
-                                verbose: false)
+          receive(:system).with("flatpak", "install", "-y", "--system", "flathub", "org.example.App", verbose: false)
                           .and_return(true)
         expect(described_class.preinstall!("org.example.App")).to be(true)
         expect(described_class.install!("org.example.App")).to be(true)
       end
 
-      it "Tier 1: no URL (flathub default) installs package from named remote" do
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "install", "-y", "--system", "example-remote", "org.example.App",
-                                verbose: false)
-                          .and_return(true)
+      it "Tier 1: no URL (flathub default) installs package from named remote", :aggregate_failures do
+        expect_flatpak_install("example-remote", "org.example.App")
         expect(described_class.preinstall!("org.example.App", remote: "example-remote")).to be(true)
         expect(described_class.install!("org.example.App", remote: "example-remote")).to be(true)
       end
 
-      it "Tier 2: URL only (single-app remote) creates single-app remote with -origin suffix" do
+      def install_source_app(remote, **options)
+        described_class.install!("org.example.SourceApp", remote:, **options)
+      end
+
+      it "Tier 2: URL only (single-app remote) creates single-app remote with -origin suffix", :aggregate_failures do
         allow(described_class).to receive(:get_remote_url).and_return(nil)
-
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "remote-add", "--if-not-exists", "--system",
-                                "--no-gpg-verify", "org.example.SourceApp-origin",
-                                "https://example.com/beta-repo/", verbose: false)
-                          .and_return(true)
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "install", "-y", "--system", "org.example.SourceApp-origin",
-                                "org.example.SourceApp", verbose: false)
-                          .and_return(true)
-
-        expect(described_class.preinstall!("org.example.SourceApp", remote: "https://example.com/beta-repo/"))
-          .to be(true)
-        expect(described_class.install!("org.example.SourceApp", remote: "https://example.com/beta-repo/"))
-          .to be(true)
+        expect_flatpak_remote("org.example.SourceApp-origin")
+        expect_flatpak_install("org.example.SourceApp-origin", "org.example.SourceApp")
+        expect(described_class.preinstall!("org.example.SourceApp", remote: source_url)).to be(true)
+        expect(install_source_app(source_url)).to be(true)
       end
 
-      it "Tier 2: URL only (single-app remote) replaces single-app remote when URL changes" do
-        allow(described_class).to receive(:get_remote_url)
-          .with(anything, "org.example.SourceApp-origin")
-          .and_return("https://old.url/repo/")
-
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "remote-delete", "--system", "--force",
-                                "org.example.SourceApp-origin", verbose: false)
-                          .and_return(true)
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "remote-add", "--if-not-exists", "--system",
-                                "--no-gpg-verify", "org.example.SourceApp-origin",
-                                "https://example.com/beta-repo/", verbose: false)
-                          .and_return(true)
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "install", "-y", "--system", "org.example.SourceApp-origin",
-                                "org.example.SourceApp", verbose: false)
-                          .and_return(true)
-
-        expect(described_class.install!("org.example.SourceApp", remote: "https://example.com/beta-repo/"))
-          .to be(true)
+      it "Tier 3: URL + name (shared remote) creates named shared remote", :aggregate_failures do
+        allow(described_class).to receive(:get_remote_url).and_return(nil)
+        expect_flatpak_remote("example-beta")
+        expect_flatpak_install("example-beta", "org.example.SourceApp")
+        expect(install_source_app("example-beta", url: source_url)).to be(true)
       end
 
-      it "Tier 2: URL only (single-app remote) installs from .flatpakref directly" do
+      it "Tier 3: URL + name (shared remote) warns but uses existing remote with different URL",
+         :aggregate_failures do
+        allow(described_class).to receive(:get_remote_url).with(anything, "example-beta").and_return(different_url)
+
+        # Should NOT try to add remote (uses existing)
+        expect(Homebrew::Bundle).not_to receive(:system).with("flatpak", "remote-add", any_args)
+        # Should NOT try to delete remote (user explicitly named it)
+        expect(Homebrew::Bundle).not_to receive(:system).with("flatpak", "remote-delete", any_args)
+        expect_flatpak_install("example-beta", "org.example.SourceApp")
+        expect(install_source_app("example-beta", url: source_url)).to be(true)
+      end
+
+      it "Tier 3: URL + name (shared remote) reuses existing shared remote when URL matches", :aggregate_failures do
+        allow(described_class).to receive(:get_remote_url).with(anything, "example-beta")
+                                                          .and_return(source_url)
+
+        # Should NOT try to add remote (already exists with same URL)
+        expect(Homebrew::Bundle).not_to receive(:system).with("flatpak", "remote-add", any_args)
+        expect_flatpak_install("example-beta", "org.example.SourceApp")
+        expect(install_source_app("example-beta", url: source_url)).to be(true)
+      end
+    end
+
+    context "when Flatpak is installed and package is not installed and URL changes" do
+      include_context "when Flatpak is installed and package is not installed"
+
+      let(:remote) { "org.example.SourceApp-origin" }
+
+      let(:url) { "https://example.com/beta-repo/" }
+
+      it "Tier 2: URL only (single-app remote) replaces single-app remote", :aggregate_failures do
+        allow(described_class).to receive(:get_remote_url).with(anything, remote).and_return("https://old.url/repo/")
+
+        [
+          ["remote-delete", "--system", "--force", remote],
+          ["remote-add", "--if-not-exists", "--system", "--no-gpg-verify", remote, url],
+          ["install", "-y", "--system", remote, "org.example.SourceApp"],
+        ].each do |args|
+          expect(Homebrew::Bundle).to receive(:system).with("flatpak", *args, verbose: false).and_return(true)
+        end
+
+        expect(described_class.install!("org.example.SourceApp", remote: url)).to be(true)
+      end
+    end
+
+    context "when Flatpak is installed and package is not installed with a URL-only single-app remote" do
+      include_context "when Flatpak is installed and package is not installed"
+
+      before do
         allow(described_class).to receive(:command_output)
           .with("flatpak", args: ["list", "--app", "--columns=application,origin"])
           .and_return("org.example.App\texample-origin\n")
+      end
 
+      it "installs directly from the .flatpakref", :aggregate_failures do
         expect(Homebrew::Bundle).to \
           receive(:system).with("flatpak", "install", "-y", "--system",
                                 "https://example.com/app.flatpakref", verbose: false)
                           .and_return(true)
 
-        expect(described_class.install!("org.example.App", remote: "https://example.com/app.flatpakref"))
-          .to be(true)
-      end
-
-      it "Tier 3: URL + name (shared remote) creates named shared remote" do
-        allow(described_class).to receive(:get_remote_url).and_return(nil)
-
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "remote-add", "--if-not-exists", "--system", "--no-gpg-verify",
-                                "example-beta", "https://example.com/beta-repo/", verbose: false)
-                          .and_return(true)
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "install", "-y", "--system", "example-beta",
-                                "org.example.SourceApp", verbose: false)
-                          .and_return(true)
-
-        expect(described_class.install!("org.example.SourceApp",
-                                        remote: "example-beta",
-                                        url:    "https://example.com/beta-repo/"))
-          .to be(true)
-      end
-
-      it "Tier 3: URL + name (shared remote) warns but uses existing remote with different URL" do
-        allow(described_class).to receive(:get_remote_url)
-          .with(anything, "example-beta")
-          .and_return("https://different.url/repo/")
-
-        # Should NOT try to add remote (uses existing)
-        expect(Homebrew::Bundle).not_to receive(:system)
-          .with("flatpak", "remote-add", any_args)
-        # Should NOT try to delete remote (user explicitly named it)
-        expect(Homebrew::Bundle).not_to receive(:system)
-          .with("flatpak", "remote-delete", any_args)
-
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "install", "-y", "--system", "example-beta",
-                                "org.example.SourceApp", verbose: false)
-                          .and_return(true)
-
-        expect(described_class.install!("org.example.SourceApp",
-                                        remote: "example-beta",
-                                        url:    "https://example.com/beta-repo/"))
-          .to be(true)
-      end
-
-      it "Tier 3: URL + name (shared remote) reuses existing shared remote when URL matches" do
-        allow(described_class).to receive(:get_remote_url)
-          .with(anything, "example-beta")
-          .and_return("https://example.com/beta-repo/")
-
-        # Should NOT try to add remote (already exists with same URL)
-        expect(Homebrew::Bundle).not_to receive(:system)
-          .with("flatpak", "remote-add", any_args)
-
-        expect(Homebrew::Bundle).to \
-          receive(:system).with("flatpak", "install", "-y", "--system", "example-beta",
-                                "org.example.SourceApp", verbose: false)
-                          .and_return(true)
-
-        expect(described_class.install!("org.example.SourceApp",
-                                        remote: "example-beta",
-                                        url:    "https://example.com/beta-repo/"))
-          .to be(true)
+        expect(described_class.install!("org.example.App", remote: "https://example.com/app.flatpakref")).to be(true)
       end
     end
 

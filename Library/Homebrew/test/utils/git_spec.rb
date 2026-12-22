@@ -5,14 +5,10 @@ require "utils/git"
 
 RSpec.describe Utils::Git do
   let(:file) { "README.md" }
-  # Allow instance variables here for a simpler `before do` block.
-  # rubocop:disable RSpec/InstanceVariable
-  let(:file_hash_one) { @h1[0..6] }
-  let(:file_hash_two) { @h2[0..6] }
-  let(:files) { ["README.md", "LICENSE.txt"] }
-  let(:files_hash_one) { [@h3[0..6], ["LICENSE.txt"]] }
-  let(:files_hash_two) { [@h2[0..6], ["README.md"]] }
-  let(:cherry_pick_commit) { @cherry_pick_commit[0..6] }
+  let(:commits) { {} }
+
+  def file_hash_one = commits.fetch(:readme_added)[0..6]
+  def file_hash_two = commits.fetch(:readme_updated)[0..6]
 
   around do |example|
     described_class.clear_available_cache
@@ -30,17 +26,17 @@ RSpec.describe Utils::Git do
       File.write("README.md", "README")
       system git, "add", HOMEBREW_CACHE/"README.md"
       system git, "commit", "-m", "File added"
-      @h1 = Utils.popen_read("git", "rev-parse", "HEAD", err: :err)
+      commits[:readme_added] = Utils.popen_read("git", "rev-parse", "HEAD", err: :err)
 
       File.write("README.md", "# README")
       system git, "add", HOMEBREW_CACHE/"README.md"
       system git, "commit", "-m", "written to File"
-      @h2 = Utils.popen_read("git", "rev-parse", "HEAD", err: :err)
+      commits[:readme_updated] = Utils.popen_read("git", "rev-parse", "HEAD", err: :err)
 
       File.write("LICENSE.txt", "LICENCE")
       system git, "add", HOMEBREW_CACHE/"LICENSE.txt"
       system git, "commit", "-m", "File added"
-      @h3 = Utils.popen_read("git", "rev-parse", "HEAD", err: :err)
+      commits[:licence_added] = Utils.popen_read("git", "rev-parse", "HEAD", err: :err)
 
       File.write("LICENSE.txt", "LICENSE")
       system git, "add", HOMEBREW_CACHE/"LICENSE.txt"
@@ -49,16 +45,14 @@ RSpec.describe Utils::Git do
       File.write("LICENSE.txt", "test")
       system git, "add", HOMEBREW_CACHE/"LICENSE.txt"
       system git, "commit", "-m", "written to File"
-      @cherry_pick_commit = Utils.popen_read("git", "rev-parse", "HEAD", err: :err)
+      commits[:cherry_pick] = Utils.popen_read("git", "rev-parse", "HEAD", err: :err)
       system git, "reset", "--hard", "HEAD^"
     end
   end
 
-  # rubocop:enable RSpec/InstanceVariable
-
   describe "#cherry_pick!" do
     it "can cherry pick a commit" do
-      expect(described_class.cherry_pick!(HOMEBREW_CACHE, cherry_pick_commit)).to be_truthy
+      expect(described_class.cherry_pick!(HOMEBREW_CACHE, commits[:cherry_pick][0..6])).to be_truthy
     end
 
     it "aborts when cherry picking an existing hash" do
@@ -91,13 +85,15 @@ RSpec.describe Utils::Git do
     end
 
     it "returns empty when file doesn't exist" do
-      expect(described_class.file_at_commit(HOMEBREW_CACHE, "foo.txt", file_hash_one)).to eq("")
-      expect(described_class.file_at_commit(HOMEBREW_CACHE, "LICENSE.txt", file_hash_one)).to eq("")
+      expect([
+        described_class.file_at_commit(HOMEBREW_CACHE, "foo.txt", file_hash_one),
+        described_class.file_at_commit(HOMEBREW_CACHE, "LICENSE.txt", file_hash_one),
+      ]).to all(eq(""))
     end
   end
 
   describe "::changed_files" do
-    it "diffs against the `origin/HEAD` merge-base, ignoring a stale local default branch" do
+    before do
       git = HOMEBREW_SHIMS_PATH/"shared/git"
       HOMEBREW_CACHE.cd do
         system git, "checkout", "--quiet", "-b", "feature"
@@ -105,7 +101,9 @@ RSpec.describe Utils::Git do
         system git, "branch", "--force", "main", "HEAD~2" # stale local default branch
         File.write("README.md", "changed")
       end
+    end
 
+    it "diffs against the `origin/HEAD` merge-base, ignoring a stale local default branch" do
       expect(described_class.changed_files(HOMEBREW_CACHE)).to eq(["README.md"])
     end
   end
@@ -139,11 +137,13 @@ RSpec.describe Utils::Git do
   end
 
   describe "#last_revision_commit_of_files" do
+    let(:files) { ["README.md", "LICENSE.txt"] }
+
     context "when before_commit is nil" do
       it "gives last revision commit" do
         expect(
           described_class.last_revision_commit_of_files(HOMEBREW_CACHE, files),
-        ).to eq(files_hash_one)
+        ).to eq([commits[:licence_added][0..6], ["LICENSE.txt"]])
       end
     end
 
@@ -153,7 +153,7 @@ RSpec.describe Utils::Git do
           described_class.last_revision_commit_of_files(HOMEBREW_CACHE,
                                                         files,
                                                         before_commit: file_hash_two),
-        ).to eq(files_hash_two)
+        ).to eq([commits[:readme_updated][0..6], ["README.md"]])
       end
     end
   end
@@ -198,16 +198,17 @@ RSpec.describe Utils::Git do
 
   describe "::version" do
     test_each([true, false]) do |success|
-      it "invalidates selection after an invalid version probe (success: #{success})" do
-        selection_cache = HOMEBREW_CACHE/"tool-selection/git"
-        selection_cache.dirname.mkpath
-        selection_cache.write "cached selection"
-        status = instance_double(Process::Status, success?: success)
-        stdout = success ? "invalid version" : "git version 99.0.0"
-        allow(described_class).to receive(:system_command)
-          .and_return(instance_double(SystemCommand::Result, to_a: [stdout, "", status]))
+      context "with an invalid version probe (success=#{success})" do
+        let!(:selection_cache) { write_test_file(HOMEBREW_CACHE/"tool-selection/git", "cached selection") }
 
-        expect([described_class.version, selection_cache.exist?]).to eq([Version::NULL, false])
+        it "invalidates selection" do
+          status = instance_double(Process::Status, success?: success)
+          stdout = success ? "invalid version" : "git version 99.0.0"
+          allow(described_class).to receive(:system_command)
+            .and_return(instance_double(SystemCommand::Result, to_a: [stdout, "", status]))
+
+          expect([described_class.version, selection_cache.exist?]).to eq([Version::NULL, false])
+        end
       end
     end
 
@@ -225,19 +226,21 @@ RSpec.describe Utils::Git do
     it "doesn't fail if git already available" do
       expect { described_class.ensure_installed! }.not_to raise_error
     end
+  end
 
-    context "when git is not already available" do
+  describe "::ensure_installed! when git is not already available" do
+    before do
+      stub_const("HOMEBREW_SHIMS_PATH", HOMEBREW_PREFIX/"bin/shim")
+    end
+
+    it "can't install brewed git if homebrew/core and the API are unavailable" do
+      ENV["HOMEBREW_NO_INSTALL_FROM_API"] = "1"
+      allow_any_instance_of(Pathname).to receive(:directory?).and_return(false)
+      expect { described_class.ensure_installed! }.to raise_error("Git is unavailable")
+    end
+
+    context "without accepting the system stub" do
       before do
-        stub_const("HOMEBREW_SHIMS_PATH", HOMEBREW_PREFIX/"bin/shim")
-      end
-
-      it "can't install brewed git if homebrew/core and the API are unavailable" do
-        ENV["HOMEBREW_NO_INSTALL_FROM_API"] = "1"
-        allow_any_instance_of(Pathname).to receive(:directory?).and_return(false)
-        expect { described_class.ensure_installed! }.to raise_error("Git is unavailable")
-      end
-
-      it "installs Git through the API without accepting the system stub" do
         ENV.delete("HOMEBREW_TEST_GENERIC_OS")
         ENV.delete("HOMEBREW_NO_INSTALL_FROM_API")
         allow(CoreTap.instance).to receive(:installed?).and_return(false)
@@ -247,30 +250,35 @@ RSpec.describe Utils::Git do
         allow(formula).to receive(:ensure_installed!).with(no_args) do
           allow(described_class).to receive(:available?).and_return(true)
         end
+      end
 
+      it "installs Git through the API" do
         expect { described_class.ensure_installed! }.not_to raise_error
       end
+    end
 
-      it "raises error if can't install git" do
-        allow(CoreTap.instance).to receive(:installed?).and_return(true)
-        formula_double = instance_double(Formula)
-        allow(Formula).to receive(:[]).with("git").and_return(formula_double)
-        allow(formula_double).to receive(:ensure_installed!).with(no_args).and_raise(RuntimeError)
+    it "raises error if can't install git" do
+      allow(CoreTap.instance).to receive(:installed?).and_return(true)
+      formula_double = instance_double(Formula)
+      allow(Formula).to receive(:[]).with("git").and_return(formula_double)
+      allow(formula_double).to receive(:ensure_installed!).with(no_args).and_raise(RuntimeError)
 
-        expect { described_class.ensure_installed! }.to raise_error("Git is unavailable")
-      end
+      expect { described_class.ensure_installed! }.to raise_error("Git is unavailable")
+    end
 
-      it "keeps using the git shim after the formula install helper" do
+    context "with a missing Git installation" do
+      before do
         ENV.delete("HOMEBREW_TEST_GENERIC_OS")
-        expect(described_class).to receive(:available?).and_return(false)
         allow(CoreTap.instance).to receive(:installed?).and_return(true)
         formula_double = instance_double(Formula)
         allow(Formula).to receive(:[]).with("git").and_return(formula_double)
         allow(formula_double).to receive(:ensure_installed!).with(no_args).and_return(formula_double)
+      end
+
+      it "keeps using the git shim after the formula install helper", :aggregate_failures do
+        expect(described_class).to receive(:available?).and_return(false)
         expect(described_class).to receive(:available?).and_return(true)
-
         described_class.ensure_installed!
-
         expect(described_class.git).to eq(HOMEBREW_SHIMS_PATH/"shared/git")
       end
     end
@@ -281,19 +289,23 @@ RSpec.describe Utils::Git do
       stub_const("HOMEBREW_SHIMS_PATH", HOMEBREW_PREFIX/"bin/shim")
       expect(described_class).to be_remote_exists("blah")
     end
+  end
 
-    context "when git is available" do
-      it "terminates options before the URL" do
-        expect(SystemCommand).to receive(:quiet_system)
-          .with("git", "ls-remote", "--end-of-options", "-u:evil")
-          .and_return(false)
+  describe "::remote_exists? when git is available" do
+    it "terminates options before the URL" do
+      expect(SystemCommand).to receive(:quiet_system)
+        .with("git", "ls-remote", "--end-of-options", "-u:evil")
+        .and_return(false)
 
-        described_class.remote_exists?("-u:evil")
-      end
+      described_class.remote_exists?("-u:evil")
+    end
 
-      it "returns true when git remote exists", :needs_network do
+    context "when git remote exists" do
+      let(:url) { "https://github.com/Homebrew/homebrew.github.io" }
+
+      before do
         git = HOMEBREW_SHIMS_PATH/"shared/git"
-        url = "https://github.com/Homebrew/homebrew.github.io"
+
         repo = HOMEBREW_CACHE/"hey"
         repo.mkpath
 
@@ -301,13 +313,15 @@ RSpec.describe Utils::Git do
           system git, "init"
           system git, "remote", "add", "origin", url
         end
+      end
 
+      it "returns true", :needs_network do
         expect(described_class).to be_remote_exists(url)
       end
+    end
 
-      it "returns false when git remote does not exist" do
-        expect(described_class).not_to be_remote_exists("blah")
-      end
+    it "returns false when git remote does not exist" do
+      expect(described_class).not_to be_remote_exists("blah")
     end
   end
 end

@@ -12,7 +12,7 @@ ohai()
 }
 
 # Keep status labels, colours and emoji in sync with
-# Utils::Output#pretty_installed in Library/Homebrew/utils/output.rb.
+# Utils::Output#pretty_installed in Library/Homebrew/utils/output/status.rb.
 pretty_installed()
 {
   local string="$1"
@@ -40,7 +40,7 @@ pretty_installed()
 }
 
 # Keep status labels, colours and emoji in sync with
-# Utils::Output#pretty_uninstalled in Library/Homebrew/utils/output.rb.
+# Utils::Output#pretty_uninstalled in Library/Homebrew/utils/output/status.rb.
 pretty_uninstalled()
 {
   local string="$1"
@@ -97,7 +97,7 @@ opoo()
   fi
 }
 
-# Keep in sync with Utils::Output#onoe in Library/Homebrew/utils/output.rb.
+# Keep in sync with Utils::Output#onoe in Library/Homebrew/utils/output/errors.rb.
 onoe()
 {
   # Check whether stderr is a tty.
@@ -115,7 +115,7 @@ onoe()
   fi
 }
 
-# Keep in sync with Utils::Output#odie in Library/Homebrew/utils/output.rb.
+# Keep in sync with Utils::Output#odie in Library/Homebrew/utils/output/errors.rb.
 odie()
 {
   onoe "$@"
@@ -152,9 +152,10 @@ which()
   type -P "$@"
 }
 
+# Sets NUMERIC rather than printing so callers don't fork a subshell.
 numeric()
 {
   local -a version_array
   IFS=".rc" read -r -a version_array <<<"${1}"
-  printf "%01d%02d%02d%03d" "${version_array[@]}" 2>/dev/null
+  printf -v NUMERIC "%01d%02d%02d%03d" "${version_array[@]}" 2>/dev/null
 }

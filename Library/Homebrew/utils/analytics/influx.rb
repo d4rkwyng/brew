@@ -17,6 +17,7 @@ module Utils
         const :bucket, Symbol
         const :dimension_key, T.any(String, Symbol)
         const :groups, T::Array[Symbol]
+        const :where, String, default: ""
       end
 
       DEFAULT_CATEGORY_DIMENSIONS = CategoryDimensions.new(
@@ -28,9 +29,17 @@ module Utils
         ),
         homebrew_env_config:          CategoryDimensions.new(
           bucket: :command_run, dimension_key: "env_config", groups: [:env_config, :env_config_state],
+          # Events predating the user-set-aware `env_config_state` tag
+          # counted brew's own exports as configuration, so drop them.
+          where:  " AND env_config_state IS NOT NULL"
         ),
         homebrew_os_arch_ci:          CategoryDimensions.new(
           bucket: :formula_install, dimension_key: "os_arch_ci", groups: [:os, :arch, :ci],
+        ),
+        homebrew_os_arch_level_ci:    CategoryDimensions.new(
+          bucket: :formula_install, dimension_key: "os_arch_level_ci", groups: [:os, :arch, :cpu_family, :ci],
+          # Events predating the `cpu_family` tag can't be attributed to one.
+          where:  " AND cpu_family IS NOT NULL"
         ),
         homebrew_prefixes:            CategoryDimensions.new(
           bucket: :formula_install, dimension_key: "prefix", groups: [:prefix, :os, :arch],
@@ -106,7 +115,7 @@ module Utils
         require "utils/popen"
 
         request = {
-          host:     URI.parse(Utils::Analytics::INFLUX_HOST).host,
+          host:     URI.parse(Utils::Analytics.influx_host).host,
           org:      Utils::Analytics::INFLUX_ORG,
           database: Utils::Analytics::INFLUX_BUCKET,
           query:,
@@ -134,6 +143,7 @@ module Utils
                all_core_formulae_json: T::Boolean).returns(T::Array[T::Hash[Symbol, T.untyped]])
       }
       def query(categories:, days_ago: 30, all_core_formulae_json: false)
+        require "hardware"
         require "utils/analytics"
         require "json"
 
@@ -152,12 +162,11 @@ module Utils
         end
 
         categories.map do |category|
+          env_config = category == :homebrew_env_config
           additional_where = all_core_formulae_json ? " AND tap_name ~ '^homebrew/'" : ""
           dimensions = CATEGORY_DIMENSIONS.fetch(category, DEFAULT_CATEGORY_DIMENSIONS)
           dimension_key = dimensions.dimension_key
-          # Events predating the user-set-aware `env_config_state` tag
-          # counted brew's own exports as configuration, so drop them.
-          additional_where += " AND env_config_state IS NOT NULL" if category == :homebrew_env_config
+          additional_where += dimensions.where if dimensions.where.present?
           additional_where += " AND on_request = 'true'" if category == :formula_install_on_request
 
           package_renames = self.package_renames(dimension_key)
@@ -178,7 +187,7 @@ module Utils
 
           each_influx_record(query) do |record|
             count = record["count"]
-            if category == :homebrew_env_config
+            if env_config
               state = record["env_config_state"]
               env_config_name = record["env_config"].to_s
               # Drop malformed events from non-standard clients and events
@@ -199,11 +208,12 @@ module Utils
               next
             end
 
-            platform = "#{record["os"]} #{record["arch"]}"
+            platform = [record["os"], record["arch"],
+                        Hardware::CPU::X86_64_LEVELS[record["cpu_family"]]].compact.join(" ")
             dimension = case category
             when :homebrew_devcmdrun_developer
               "devcmdrun=#{record["devcmdrun"]} HOMEBREW_DEVELOPER=#{record["developer"]}"
-            when :homebrew_os_arch_ci
+            when :homebrew_os_arch_ci, :homebrew_os_arch_level_ci
               ci_suffix = " (CI)" if record["ci"] == "true"
               "#{platform}#{ci_suffix}"
             when :homebrew_prefixes
@@ -250,11 +260,12 @@ module Utils
             json[:items] << { number: nil, dimension_key => dimension, count: }
           end
 
-          odie "No data returned" if json[:total_count].zero?
+          # Released clients don't send `cpu_family` yet, so allow an empty report.
+          odie "No data returned" if json[:total_count].zero? && category != :homebrew_os_arch_level_ci
 
           # Combine identical values
           count_keys = [:count]
-          count_keys += [:non_default_count, :set_default_count, :unset_count] if category == :homebrew_env_config
+          count_keys += [:non_default_count, :set_default_count, :unset_count] if env_config
           json[:items] = json[:items].group_by { |item| item[dimension_key] }.map do |_, items|
             items.fetch(0).merge(count_keys.to_h { |key| [key, items.sum { |item| item[key] }] })
           end
@@ -270,25 +281,18 @@ module Utils
               end
             end
           else
-            json[:items].sort_by! do |item|
-              if category == :homebrew_env_config
-                -item[:non_default_count].to_f / item[:count]
-              else
-                -item[:count]
-              end
+            json[:items].each do |item|
+              count = env_config ? item[:non_default_count] : item[:count]
+              total = env_config ? item[:count] : json[:total_count]
+              item[:percent] = count.to_f / total
             end
 
-            json[:items].each_with_index do |item, index|
+            sort_key = env_config ? :percent : :count
+            json[:items].sort_by! { |item| -item[sort_key] }.each_with_index do |item, index|
               item[:number] = index + 1
-
-              percent = if category == :homebrew_env_config
-                (item[:non_default_count].to_f / item[:count]) * 100
-              else
-                (item[:count].to_f / json[:total_count]) * 100
-              end
-              item[:percent] = Utils::Analytics.format_percent(percent).delete_suffix(".00")
+              item[:percent] = Utils::Analytics.format_percent(item[:percent] * 100).delete_suffix(".00")
               count_keys.each { |key| item[key] = Utils::Analytics.format_count(item[key]) }
-              next if category != :homebrew_env_config
+              next unless env_config
 
               item[:default_value] = Homebrew::EnvConfig.default_description(item[dimension_key].to_sym)
             end

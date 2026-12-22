@@ -6,11 +6,11 @@ require "bundle/subcommand/remove"
 
 RSpec.describe Homebrew::Cmd::Bundle::RemoveSubcommand do
   subject(:remove) do
+    args_object = args_for_subcommand(:remove, *args, formulae?: type == :brew, casks?: type == :cask,
+                                                      taps?: type == :tap)
+    context = bundle_subcommand_context(:remove, global: false, file:, no_type_args: type == :none)
     described_class.new(args_object, context:).run
   end
-
-  let(:global) { false }
-  let(:context) { bundle_subcommand_context(:remove, global:, file:, no_type_args: type == :none) }
 
   # These next four `let`s are for the purposes of Sorbet typechecking; the
   # actual values in `args_object` are set by test `let`s.
@@ -18,10 +18,6 @@ RSpec.describe Homebrew::Cmd::Bundle::RemoveSubcommand do
   let(:file) { "/tmp/some_random_brewfile#{Random.rand(2 ** 16)}" }
   let(:content) { "dummy content for Sorbet" }
   let(:args) { ["hello"] }
-
-  let(:args_object) do
-    args_for_subcommand(:remove, *args, formulae?: type == :brew, casks?: type == :cask, taps?: type == :tap)
-  end
 
   before { File.write(file, content) }
   after { FileUtils.rm_f file }
@@ -46,7 +42,7 @@ RSpec.describe Homebrew::Cmd::Bundle::RemoveSubcommand do
       )
     end
 
-    it "removes entries from the given Brewfile" do
+    it "removes entries from the given Brewfile", :aggregate_failures do
       expect { remove }.not_to raise_error
       expect(File.read(file)).not_to include("#{type} \"#{args.first}\"")
     end
@@ -61,7 +57,7 @@ RSpec.describe Homebrew::Cmd::Bundle::RemoveSubcommand do
         BREWFILE
       end
 
-      it "removes both the entry and its description comment" do
+      it "removes both the entry and its description comment", :aggregate_failures do
         expect { remove }.not_to raise_error
 
         expect(File.read(file)).to eq <<~BREWFILE
@@ -81,7 +77,7 @@ RSpec.describe Homebrew::Cmd::Bundle::RemoveSubcommand do
         BREWFILE
       end
 
-      it "removes the entry but not the preceding comment" do
+      it "removes the entry but not the preceding comment", :aggregate_failures do
         expect { remove }.not_to raise_error
 
         expect(File.read(file)).to eq <<~BREWFILE
@@ -105,7 +101,7 @@ RSpec.describe Homebrew::Cmd::Bundle::RemoveSubcommand do
       BREWFILE
     end
 
-    it "removes all matching entries from the given Brewfile" do
+    it "removes all matching entries from the given Brewfile", :aggregate_failures do
       expect { remove }.not_to raise_error
       expect(File.read(file)).not_to include(args.first)
     end
@@ -122,7 +118,7 @@ RSpec.describe Homebrew::Cmd::Bundle::RemoveSubcommand do
       end
       let(:args) { ["foobar"] }
 
-      it "suggests using `--formula` to match against formula aliases" do
+      it "suggests using `--formula` to match against formula aliases", :aggregate_failures do
         expect(Formulary).to receive(:factory).with("foobar").and_return(foo)
         expect { remove }.not_to raise_error
         expect(File.read(file)).to eq(content)
@@ -132,18 +128,20 @@ RSpec.describe Homebrew::Cmd::Bundle::RemoveSubcommand do
     end
   end
 
-  it "removes a cask and its description comment", :cask, :integration_test do
-    mktmpdir do |path|
-      brewfile = path/"Brewfile"
+  context "with a cask description" do
+    let(:brewfile) do
+      path = mktmpdir
+      path/"Brewfile"
+    end
+
+    it "removes the cask and its description comment", :aggregate_failures, :cask, :integration_test do
       brewfile.write <<~BREWFILE
         # BitTorrent client
         cask "local-transmission"
       BREWFILE
 
       expect { brew "bundle", "remove", "local-transmission", "--cask", "--file=#{brewfile}" }
-        .to not_to_output.to_stdout
-        .and not_to_output.to_stderr
-        .and be_a_success
+        .to not_to_output.to_stdout.and not_to_output.to_stderr.and be_a_success
       expect(brewfile.read).to eq("\n")
     end
   end

@@ -50,13 +50,12 @@ RSpec.describe Homebrew::Livecheck::Strategy::Sourceforge do
       </rss>
     XML
   end
-  let(:matches) { ["1.2.3"] }
 
   describe "::match?" do
-    it "returns true for a SourceForge URL" do
-      expect(sourceforge.match?(sourceforge_urls[:typical])).to be true
-      expect(sourceforge.match?(sourceforge_urls[:rss])).to be true
-      expect(sourceforge.match?(sourceforge_urls[:rss_with_path])).to be true
+    test_each([:typical, :rss, :rss_with_path]) do |type|
+      it "returns true for a SourceForge URL (#{type})" do
+        expect(sourceforge.match?(sourceforge_urls[type])).to be(true)
+      end
     end
 
     it "returns false for a non-SourceForge URL" do
@@ -65,7 +64,7 @@ RSpec.describe Homebrew::Livecheck::Strategy::Sourceforge do
   end
 
   describe "::generate_input_values" do
-    it "returns a hash containing url and regex for an Apache URL" do
+    it "returns a hash containing url and regex for an Apache URL", :aggregate_failures do
       expect(sourceforge.generate_input_values(sourceforge_urls[:typical])).to eq(generated[:typical])
       expect(sourceforge.generate_input_values(sourceforge_urls[:rss])).to eq(generated[:rss])
       expect(sourceforge.generate_input_values(sourceforge_urls[:rss_with_path])).to eq(generated[:rss])
@@ -79,7 +78,7 @@ RSpec.describe Homebrew::Livecheck::Strategy::Sourceforge do
   describe "::find_versions" do
     let(:match_data) do
       cached = {
-        matches: matches.to_h { |v| [v, Version.new(v)] },
+        matches: ["1.2.3"].to_h { |v| [v, Version.new(v)] },
         regex:   generated[:typical][:regex],
         url:     generated[:typical][:url],
         cached:  true,
@@ -94,7 +93,9 @@ RSpec.describe Homebrew::Livecheck::Strategy::Sourceforge do
     it "finds versions in provided content" do
       expect(sourceforge.find_versions(url: sourceforge_urls[:typical], content:))
         .to eq(match_data[:cached])
+    end
 
+    it "finds versions in provided content with a strategy block" do
       # This `strategy` block is unnecessary but it's intended to test using a
       # generated regex in a `strategy` block.
       expect(sourceforge.find_versions(url: sourceforge_urls[:typical], content:) do |page, regex|

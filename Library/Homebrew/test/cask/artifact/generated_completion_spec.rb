@@ -14,12 +14,21 @@ RSpec.describe Cask::Artifact::GeneratedCompletion, :cask do
     end
   end
 
-  let(:bash_dir) { cask.config.bash_completion }
-  let(:zsh_dir) { cask.config.zsh_completion }
-  let(:fish_dir) { cask.config.fish_completion }
-  let(:pwsh_dir) { cask.config.pwsh_completion }
-  let(:run_sandboxed_payload) do
-    proc { |args| Utils.safe_fork { exec(*args.map(&:to_s)) } }
+  def stub_completion_sandbox
+    allow(Sandbox).to receive(:available?).and_return(true)
+    allow(Sandbox).to receive(:new) do
+      instance_double(Sandbox, protect_homebrew_state: nil).tap do |sandbox|
+        allow(sandbox).to receive_messages(allow_read: nil, add_install_hook_rules: nil, allow_write_path: nil)
+        allow(sandbox).to receive(:run) do |*args, **|
+          yield args if block_given?
+          run_sandboxed_payload(args)
+        end
+      end
+    end
+  end
+
+  def run_sandboxed_payload(args)
+    Utils.safe_fork { exec(*args.map(&:to_s)) }
   end
 
   before do
@@ -36,104 +45,107 @@ RSpec.describe Cask::Artifact::GeneratedCompletion, :cask do
   end
 
   describe "#install_phase" do
-    it "generates completion scripts for all supported shells" do
-      artifact = cask.artifacts.grep(described_class).first
+    let(:sandbox) { instance_double(Sandbox, protect_homebrew_state: nil, allow_read: nil, allow_write_path: nil) }
 
-      allow(Sandbox).to receive(:available?).and_return(true)
-      allow(Sandbox).to receive(:new) do
-        instance_double(Sandbox, protect_homebrew_state: nil).tap do |sandbox|
-          allow(sandbox).to receive(:allow_read)
-          allow(sandbox).to receive(:add_install_hook_rules)
-          allow(sandbox).to receive(:allow_write_path)
-          allow(sandbox).to receive(:run) do |*args, **|
-            run_sandboxed_payload.call(args)
-          end
+    context "with all supported shells" do
+      before do
+        artifact = cask.artifacts.grep(described_class).first
+
+        allow(Sandbox).to receive_messages(available?: true, new: sandbox)
+        allow(sandbox).to receive(:add_install_hook_rules)
+        allow(sandbox).to receive(:run) { |*args, **| run_sandboxed_payload(args) }
+
+        artifact.install_phase
+      end
+
+      let(:completions) do
+        {
+          cask.config.bash_completion/"foo"      => "bash",
+          cask.config.zsh_completion/"_foo"      => "zsh",
+          cask.config.fish_completion/"foo.fish" => "fish",
+          cask.config.pwsh_completion/"_foo.ps1" => "pwsh",
+        }
+      end
+
+      it "generates completion scripts", :aggregate_failures do
+        completions.each do |path, shell|
+          expect(path).to be_a_file
+          expect(path.read).to eq("#{shell} completion\n")
+        end
+      end
+    end
+
+    context "with sandbox support" do
+      let(:artifact) { cask.artifacts.grep(described_class).first }
+
+      let(:homes) { [] }
+
+      before do
+        allow(Sandbox).to receive(:available?).and_return(true)
+        allow(sandbox).to receive(:add_install_hook_rules)
+        allow(sandbox).to receive(:run) do |*args, **|
+          homes << Pathname(args.grep(/^HOME=/).first.delete_prefix("HOME="))
+          run_sandboxed_payload(args)
         end
       end
 
-      artifact.install_phase
+      it "protects Homebrew after setting rules without network access", :aggregate_failures do
+        expect(Sandbox).to receive(:new).once.and_return(sandbox)
+        expect(sandbox).to receive(:add_install_hook_rules).with(network_access_allowed: false).ordered
+        expect(sandbox).to receive(:protect_homebrew_state).ordered
+        expect(sandbox).to receive(:run).ordered
+        artifact.install_phase
+      end
 
-      expect(bash_dir/"foo").to be_a_file
-      expect((bash_dir/"foo").read).to eq("bash completion\n")
-      expect(zsh_dir/"_foo").to be_a_file
-      expect((zsh_dir/"_foo").read).to eq("zsh completion\n")
-      expect(fish_dir/"foo.fish").to be_a_file
-      expect((fish_dir/"foo.fish").read).to eq("fish completion\n")
-      expect(pwsh_dir/"_foo.ps1").to be_a_file
-      expect((pwsh_dir/"_foo.ps1").read).to eq("pwsh completion\n")
+      it "allows reading the staged path and cleans up the temporary home", :aggregate_failures do
+        allow(Sandbox).to receive(:new).and_return(sandbox)
+        expect(sandbox).to receive(:allow_read).with(path: staged_path, type: :subpath)
+        artifact.install_phase
+        expect(homes.uniq.length).to eq(1)
+        expect(homes).to all(satisfy { |home| !home.exist? })
+      end
     end
 
-    it "sandboxes completion generation without network access" do
-      artifact = cask.artifacts.grep(described_class).first
-      sandboxes = []
-      calls = []
-      homes = []
+    context "with sandboxed completions" do
+      let(:captured_payload) do
+        artifact = cask.artifacts.grep(described_class).first
+        captured_payload = T.let({}, T::Hash[String, T.untyped])
 
-      allow(Sandbox).to receive(:available?).and_return(true)
-      allow(Sandbox).to receive(:new) do
-        instance_double(Sandbox, protect_homebrew_state: nil).tap do |sandbox|
-          allow(sandbox).to receive(:allow_read)
-          expect(sandbox).to receive(:allow_read).with(path: staged_path, type: :subpath)
-          expect(sandbox).to receive(:add_install_hook_rules).with(network_access_allowed: false) do
-            calls << :add_install_hook_rules
-          end
-          expect(sandbox).to receive(:protect_homebrew_state) { calls << :protect_homebrew_state }
-          allow(sandbox).to receive(:allow_write_path)
-          allow(sandbox).to receive(:run) do |*args, **|
-            calls << :run
-            homes << Pathname(args.grep(/^HOME=/).first.delete_prefix("HOME="))
-            run_sandboxed_payload.call(args)
-          end
-          sandboxes << sandbox
+        allow(Sandbox).to receive_messages(available?: true, new: sandbox)
+        allow(sandbox).to receive(:add_install_hook_rules)
+        allow(sandbox).to receive(:run) do |*args, **|
+          captured_payload = JSON.parse(File.binread(args.fetch(-2)))
         end
+
+        artifact.install_phase
+        captured_payload
       end
 
-      artifact.install_phase
-
-      expect(sandboxes.length).to eq(1)
-      expect(calls).to eq([:add_install_hook_rules, :protect_homebrew_state, :run])
-      expect(homes.uniq.length).to eq(1)
-      expect(homes).to all(satisfy { |home| !home.exist? })
+      it "suppresses command stderr" do
+        expect(captured_payload.fetch("completions")).to all(include("print_stderr" => false))
+      end
     end
 
-    it "suppresses completion command stderr in the sandbox" do
-      artifact = cask.artifacts.grep(described_class).first
-      captured_payload = T.let({}, T::Hash[String, T.untyped])
+    context "without sandbox support" do
+      let(:artifact) { cask.artifacts.grep(described_class).first }
 
-      allow(Sandbox).to receive(:available?).and_return(true)
-      allow(Sandbox).to receive(:new) do
-        instance_double(Sandbox, protect_homebrew_state: nil).tap do |sandbox|
-          allow(sandbox).to receive(:allow_read)
-          allow(sandbox).to receive(:add_install_hook_rules)
-          allow(sandbox).to receive(:allow_write_path)
-          allow(sandbox).to receive(:run) do |*args, **|
-            captured_payload = JSON.parse(File.binread(args.fetch(-2)))
-          end
-        end
+      let(:completion) do
+        receive(:generate_completion_output).with(any_args, print_stderr: false)
+                                            .exactly(4)
+                                            .times { |_, _, env, **| "#{env.fetch("SHELL")} completion\n" }
       end
 
-      artifact.install_phase
+      before { allow(Sandbox).to receive(:available?).and_return(false) }
 
-      expect(captured_payload.fetch("completions")).to all(include("print_stderr" => false))
-    end
-
-    it "suppresses completion command stderr without the sandbox" do
-      artifact = cask.artifacts.grep(described_class).first
-
-      allow(Sandbox).to receive(:available?).and_return(false)
-      expect(Utils::ShellCompletion).to receive(:generate_completion_output).exactly(4).times do
-        |_commands, _shell_parameter, env, print_stderr:|
-        expect(print_stderr).to be false
-        "#{env.fetch("SHELL")} completion\n"
+      it "suppresses completion command stderr", :aggregate_failures do
+        expect(Utils::ShellCompletion).to completion
+        artifact.install_phase
+        expect((cask.config.bash_completion/"foo").read).to eq("bash completion\n")
       end
-
-      artifact.install_phase
-
-      expect((bash_dir/"foo").read).to eq("bash completion\n")
     end
 
     context "when generation fails for one shell" do
-      it "warns and continues generating other shells" do
+      it "warns and continues generating other shells", :aggregate_failures do
         artifact = cask.artifacts.grep(described_class).first
         (staged_path/"bin/foo").write <<~SH
           #!/bin/sh
@@ -141,45 +153,38 @@ RSpec.describe Cask::Artifact::GeneratedCompletion, :cask do
           echo "$SHELL completion"
         SH
 
-        allow(Sandbox).to receive(:available?).and_return(true)
-        allow(Sandbox).to receive(:new) do
-          instance_double(Sandbox, protect_homebrew_state: nil).tap do |sandbox|
-            allow(sandbox).to receive(:allow_read)
-            allow(sandbox).to receive(:add_install_hook_rules)
-            allow(sandbox).to receive(:allow_write_path)
-            allow(sandbox).to receive(:run) do |*args, **|
-              run_sandboxed_payload.call(args)
-            end
-          end
-        end
+        stub_completion_sandbox
 
-        expect { artifact.install_phase }
-          .to output(/Failed to generate bash completions/).to_stderr
+        expect { artifact.install_phase }.to output(/Failed to generate bash completions/).to_stderr
 
-        expect(zsh_dir/"_foo").to be_a_file
+        expect(cask.config.zsh_completion/"_foo").to be_a_file
       end
     end
   end
 
   describe "#uninstall_phase" do
-    it "removes generated completion scripts" do
+    before do
       artifact = cask.artifacts.grep(described_class).first
 
-      bash_dir.mkpath
-      zsh_dir.mkpath
-      fish_dir.mkpath
-      pwsh_dir.mkpath
-      (bash_dir/"foo").write("bash")
-      (zsh_dir/"_foo").write("zsh")
-      (fish_dir/"foo.fish").write("fish")
-      (pwsh_dir/"_foo.ps1").write("pwsh")
+      cask.config.bash_completion.mkpath
+      cask.config.zsh_completion.mkpath
+      cask.config.fish_completion.mkpath
+      cask.config.pwsh_completion.mkpath
+      (cask.config.bash_completion/"foo").write("bash")
+      (cask.config.zsh_completion/"_foo").write("zsh")
+      (cask.config.fish_completion/"foo.fish").write("fish")
+      (cask.config.pwsh_completion/"_foo.ps1").write("pwsh")
 
       artifact.uninstall_phase(command: NeverSudoSystemCommand)
+    end
 
-      expect(bash_dir/"foo").not_to exist
-      expect(zsh_dir/"_foo").not_to exist
-      expect(fish_dir/"foo.fish").not_to exist
-      expect(pwsh_dir/"_foo.ps1").not_to exist
+    it "removes generated completion scripts" do
+      expect([
+        cask.config.bash_completion/"foo",
+        cask.config.zsh_completion/"_foo",
+        cask.config.fish_completion/"foo.fish",
+        cask.config.pwsh_completion/"_foo.ps1",
+      ]).to all(not_to_exist)
     end
   end
 
@@ -194,30 +199,22 @@ RSpec.describe Cask::Artifact::GeneratedCompletion, :cask do
       end
     end
 
-    it "generates only for the specified shell with the correct format" do
+    let(:captured_payload) do
       artifact = cask.artifacts.grep(described_class).first
       captured_payload = T.let({}, T::Hash[String, T.untyped])
 
-      allow(Sandbox).to receive(:available?).and_return(true)
-      allow(Sandbox).to receive(:new) do
-        instance_double(Sandbox, protect_homebrew_state: nil).tap do |sandbox|
-          allow(sandbox).to receive(:allow_read)
-          allow(sandbox).to receive(:add_install_hook_rules)
-          allow(sandbox).to receive(:allow_write_path)
-          allow(sandbox).to receive(:run) do |*args, **|
-            captured_payload = JSON.parse(File.binread(args.fetch(-2)))
-            run_sandboxed_payload.call(args)
-          end
-        end
-      end
+      stub_completion_sandbox { |args| captured_payload = JSON.parse(File.binread(args.fetch(-2))) }
 
       artifact.install_phase
+      captured_payload
+    end
 
+    it "generates only for the specified shell with the correct format", :aggregate_failures do
       expect(captured_payload.fetch("completions").fetch(0).fetch("shell_parameter")).to eq("--shell=zsh")
-      expect(zsh_dir/"_bar").to be_a_file
-      expect(bash_dir/"bar").not_to exist
-      expect(fish_dir/"bar.fish").not_to exist
-      expect(pwsh_dir/"_bar.ps1").not_to exist
+      expect(cask.config.zsh_completion/"_bar").to be_a_file
+      expect(cask.config.bash_completion/"bar").not_to exist
+      expect(cask.config.fish_completion/"bar.fish").not_to exist
+      expect(cask.config.pwsh_completion/"_bar.ps1").not_to exist
     end
   end
 

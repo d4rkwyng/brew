@@ -1,122 +1,25 @@
 # typed: true
 # frozen_string_literal: true
 
-require "diagnostic"
+require "attestation/verifier"
 require "utils/attestation"
 
 RSpec.describe Homebrew::Attestation do
-  let(:fake_gh) { Pathname.new("/extremely/fake/gh") }
-  let(:fake_gh_creds) { "fake-gh-api-token" }
-  let(:fake_error_status) { instance_double(Process::Status, exitstatus: 1, termsig: nil) }
-  let(:cached_download) { (mktmpdir/"bottle.tar.gz").tap { |path| path.write("bottle") } }
-  let(:fake_bottle_digest) { Digest::SHA256.hexdigest("bottle") }
-  let(:fake_subject) { { name: fake_bottle_filename.to_s, digest: { sha256: fake_bottle_digest } } }
-  let(:fake_bottle_filename) do
-    instance_double(Bottle::Filename, name: "fakebottle", version: "1.0", tag: fake_bottle_tag.to_sym.to_s,
-   to_s: "fakebottle--1.0.faketag.bottle.tar.gz")
-  end
-  let(:fake_bottle_url) { "https://example.com/#{fake_bottle_filename}" }
-  let(:fake_bottle_tag) { instance_double(Utils::Bottles::Tag, to_sym: :faketag) }
-  let(:fake_all_bottle_tag) { instance_double(Utils::Bottles::Tag, to_sym: :all) }
-  let(:fake_bottle_resource) { instance_double(Resource, checksum: Checksum.new(fake_bottle_digest)) }
-  let(:fake_bottle) do
-    instance_double(Bottle, cached_download:, filename: fake_bottle_filename, url: fake_bottle_url,
-                    tag: fake_bottle_tag, resource: fake_bottle_resource)
-  end
-  let(:fake_bundle) { { "mediaType" => "application/vnd.dev.sigstore.bundle.v0.3+json", "dsseEnvelope" => {} } }
-  let(:fake_bundle_line) { JSON.generate(fake_bundle) }
-  let(:fake_formula) { instance_double(Formula, bottle: fake_bottle, tap: instance_double(Tap, core_tap?: true)) }
-  let(:fake_all_bottle) do
-    filename = instance_double(Bottle::Filename, name: fake_bottle_filename.name, tag: "all",
-                               version: fake_bottle_filename.version, to_s: fake_bottle_filename.to_s)
-    instance_double(Bottle, cached_download:, filename:, url: fake_bottle_url,
-                    tag: fake_all_bottle_tag, resource: fake_bottle_resource)
-  end
-  let(:fake_result_json_resp) do
-    instance_double(SystemCommand::Result,
-                    stdout: JSON.dump([
-                      { verificationResult: {
-                        verifiedTimestamps: [{ timestamp: "2024-03-13T00:00:00Z" }],
-                        statement:          { subject: [fake_subject] },
-                      } },
-                    ]))
-  end
-  let(:fake_json_resp_wrong_sub) do
-    instance_double(SystemCommand::Result,
-                    stdout: JSON.dump([
-                      { verificationResult: {
-                        verifiedTimestamps: [{ timestamp: "2024-03-13T00:00:00Z" }],
-                        statement:          { subject: [{ name: "wrong-subject.tar.gz" }] },
-                      } },
-                    ]))
+  # A bottle that the real `publish-commit-bottles.yml` bundle attests.
+  subject(:fake_bottle) { build_bottle }
+
+  def published_bundle = (TEST_FIXTURE_DIR/"attestation/publish-commit-bottles.json").read
+  def fake_bottle_digest = "6647e78fa0031ae48458496a4c46dee645fa8f8dda44d35f3a095627590e77b1"
+
+  def build_bottle(name: "gmp", version: "6.3.0", tag: "arm64_linux",
+                   filename: "#{name}--#{version}.#{tag}.bottle.1.tar.gz", owner: nil)
+    instance_double(Bottle, name:, attestation_bundle: published_bundle,
+                    url:      "https://ghcr.io/v2/homebrew/core/#{name}/blobs/sha256:#{fake_bottle_digest}",
+                    resource: instance_double(Resource, checksum: Checksum.new(fake_bottle_digest), owner:),
+                    filename: instance_double(Bottle::Filename, name:, version:, tag:, to_s: filename))
   end
 
-  before { described_class.prefetched_bundles.clear }
-
-  # A bottle that the real `publish-commit-bottles.yml` bundle attests, listed for homebrew-core.
-  shared_context "with a listed homebrew-core bundle" do
-    let(:fake_bottle_digest) { "6647e78fa0031ae48458496a4c46dee645fa8f8dda44d35f3a095627590e77b1" }
-    let(:fake_bottle_filename) do
-      instance_double(Bottle::Filename, name: "gmp", version: "6.3.0", tag: "arm64_linux",
-                                       to_s: "gmp--6.3.0.arm64_linux.bottle.1.tar.gz")
-    end
-    let(:listed_bundle) { (TEST_FIXTURE_DIR/"attestation/publish-commit-bottles.json").read }
-
-    before do
-      allow(Downloadable.verification_cache).to receive(:sha256).and_return(fake_bottle_digest)
-      described_class.prefetched_bundles[fake_bottle_digest] = { "Homebrew" => [listed_bundle] }
-    end
-  end
-
-  describe "::gh_executable" do
-    it "calls ensure_executable" do
-      expect(Utils::Executable).to receive(:ensure!)
-        .with("gh", reason: "verifying attestations", latest: true)
-        .and_return(fake_gh)
-
-      described_class.gh_executable
-    end
-  end
-
-  # NOTE: `Homebrew::CLI::NamedArgs` will often return frozen arrays of formulae
-  #       so that's why we test with frozen arrays here.
-  describe "::sort_formulae_for_install", :integration_test do
-    let(:gh) { Formula["gh"] }
-    let(:other) { Formula["other"] }
-
-    before do
-      setup_test_formula("gh")
-      setup_test_formula("other")
-    end
-
-    context "when `gh` is in the formula list" do
-      it "moves `gh` formulae to the front of the list" do
-        expect(described_class).not_to receive(:gh_executable)
-
-        [
-          [[gh], [gh]],
-          [[gh, other], [gh, other]],
-          [[other, gh], [gh, other]],
-        ].each do |input, output|
-          expect(described_class.sort_formulae_for_install(input.freeze)).to eq(output)
-        end
-      end
-    end
-
-    context "when the formula list is empty" do
-      it "checks for the `gh` executable" do
-        expect(described_class).to receive(:gh_executable).once
-        expect(described_class.sort_formulae_for_install([].freeze)).to eq([])
-      end
-    end
-
-    context "when `gh` is not in the formula list" do
-      it "checks for the `gh` executable" do
-        expect(described_class).to receive(:gh_executable).once
-        expect(described_class.sort_formulae_for_install([other].freeze)).to eq([other])
-      end
-    end
-  end
+  before { Homebrew::Attestation::Verifier.verified_bundles.clear }
 
   describe "::required?" do
     it "requires an attestation only of bottles for systems Homebrew still builds bottles for" do
@@ -132,802 +35,108 @@ RSpec.describe Homebrew::Attestation do
     end
   end
 
-  describe "::bulk_list_bundles" do
-    # A real bundle that attests five bottles, two of them these.
-    let(:bundle) { JSON.parse((TEST_FIXTURE_DIR/"attestation/create-replacement-pr.json").read) }
-    let(:listed_digest) { "518bd8bd3149f3fba00dd376aebf71d6700965aa90528ff11e676f43744df475" }
-    let(:unlisted_digest) { "48cf25d967c9f9847f2e6795c144af7c20768f8802a6034cc0445ad78e2a4baf" }
-
-    before do
-      allow(GitHub::API).to receive(:open_rest)
-        .and_return("attestations_subject_digests" => { "sha256:#{listed_digest}" => [{ "bundle" => bundle }] })
+  describe "::verify_bottle_bundles" do
+    it "returns the bundle that attests the bottle with its verification result" do
+      expect(described_class.verify_bottle_bundles(["{}", published_bundle], fake_bottle_digest,
+                                                   fake_bottle.filename, signing_repo = "Homebrew/homebrew-core"))
+        .to eq([published_bundle, described_class.verify_bundle(published_bundle, fake_bottle_digest, signing_repo)])
     end
 
-    it "lists an attestation of several bottles for each requested, though GitHub lists it for one alone" do
-      expect(described_class.bulk_list_bundles("Homebrew", [listed_digest, unlisted_digest]))
-        .to eq(listed_digest => [JSON.generate(bundle)], unlisted_digest => [JSON.generate(bundle)])
-    end
-
-    it "lists nothing for a bottle that was not requested" do
-      expect(described_class.bulk_list_bundles("Homebrew", [listed_digest]).keys).to eq([listed_digest])
-    end
-
-    it "lists nothing if GitHub finds an attestation of none of the bottles" do
-      allow(GitHub::API).to receive(:open_rest).and_raise(GitHub::API::HTTPNotFoundError, "Not Found")
-
-      expect(described_class.bulk_list_bundles("trailofbits", [listed_digest])).to eq({})
-    end
-
-    it "lists each half of the bottles again if GitHub may have cut the listing short" do
-      # Each half lists a bundle that the listing of both, cut short, does not.
-      halves = [listed_digest, unlisted_digest].to_h { |digest| [digest, bundle.merge("listedFor" => digest)] }
-      allow(GitHub::API).to receive(:open_rest) do |_, data:, **|
-        requested = data.fetch(:subject_digests)
-        attestations = if requested.one?
-          [{ "bundle" => halves.fetch(requested.fetch(0).delete_prefix("sha256:")) }]
-        else
-          [{ "bundle" => bundle }] * 26
-        end
-        { "attestations_subject_digests" => { requested.fetch(0) => attestations } }
-      end
-
-      expect(described_class.bulk_list_bundles("Homebrew", [listed_digest, unlisted_digest]).fetch(listed_digest))
-        .to eq([bundle, *halves.values].map { |listed| JSON.generate(listed) })
-    end
-
-    it "asks for no more bottles at once than GitHub lists every attestation of" do
-      expect(GitHub::API).to receive(:open_rest).twice
-
-      described_class.bulk_list_bundles("Homebrew", Array.new(33) { |i| Digest::SHA256.hexdigest(i.to_s) })
-    end
-  end
-
-  describe "::prefetch" do
-    let(:bulk_list_url) { "https://api.github.com/orgs/Homebrew/attestations/bulk-list?per_page=100" }
-    let(:backfill_bulk_list_url) { "https://api.github.com/orgs/trailofbits/attestations/bulk-list?per_page=100" }
-    let(:listed_attestation) { { "bundle" => fake_bundle, "repository_id" => 1 } }
-    let(:url_only_attestation) { { "bundle_url" => "https://example.com/bundle", "repository_id" => 1 } }
-    let(:listed_digests) { { "sha256:#{fake_bottle_digest}" => [listed_attestation] } }
-    let(:other_bottle_digest) { Digest::SHA256.hexdigest("other bottle") }
-    let(:other_formula) do
-      bottle = instance_double(Bottle,
-                               resource: instance_double(Resource, checksum: Checksum.new(other_bottle_digest)))
-      instance_double(Formula, bottle:, tap: instance_double(Tap, core_tap?: true))
-    end
-
-    before do
-      ENV["HOMEBREW_VERIFY_ATTESTATIONS"] = "1"
-      ENV.delete("HOMEBREW_NO_VERIFY_ATTESTATIONS")
-      allow(GitHub::API).to receive(:credentials).and_return(fake_gh_creds)
-    end
-
-    it "lists the bottle digests from homebrew-core in one request" do
-      expect(GitHub::API).to receive(:open_rest)
-        .with(bulk_list_url, data: { subject_digests: ["sha256:#{fake_bottle_digest}"] }, request_method: :POST)
-        .and_return("attestations_subject_digests" => listed_digests)
-
-      described_class.prefetch([fake_formula])
-    end
-
-    it "records the listed bundles by digest and organisation" do
-      allow(GitHub::API).to receive(:open_rest).and_return("attestations_subject_digests" => listed_digests)
-
-      described_class.prefetch([fake_formula])
-
-      expect(described_class.prefetched_bundles).to eq(fake_bottle_digest => { "Homebrew" => [fake_bundle_line] })
-    end
-
-    it "lists digests homebrew-core does not hold from the backfill organisation" do
-      allow(GitHub::API).to receive(:open_rest)
-        .with(bulk_list_url, any_args)
-        .and_return("attestations_subject_digests" => {})
-      allow(GitHub::API).to receive(:open_rest)
-        .with(backfill_bulk_list_url, any_args)
-        .and_return("attestations_subject_digests" => listed_digests)
-
-      described_class.prefetch([fake_formula])
-
-      expect(described_class.prefetched_bundles)
-        .to eq(fake_bottle_digest => { "Homebrew" => [], "trailofbits" => [fake_bundle_line] })
-    end
-
-    it "records digests that neither organisation holds" do
-      allow(GitHub::API).to receive(:open_rest).and_return("attestations_subject_digests" => {})
-
-      described_class.prefetch([fake_formula])
-
-      expect(described_class.prefetched_bundles)
-        .to eq(fake_bottle_digest => { "Homebrew" => [], "trailofbits" => [] })
-    end
-
-    it "treats a listing without digests as empty" do
-      allow(GitHub::API).to receive(:open_rest).and_return("attestations_subject_digests" => nil)
-
-      expect { described_class.prefetch([fake_formula]) }.not_to raise_error
-    end
-
-    it "treats a null listing as empty" do
-      allow(GitHub::API).to receive(:open_rest).and_return(nil)
-
-      expect { described_class.prefetch([fake_formula]) }.not_to raise_error
-    end
-
-    it "skips digests that were already listed" do
-      described_class.prefetched_bundles[fake_bottle_digest] = { "Homebrew" => [fake_bundle_line] }
-      expect(GitHub::API).not_to receive(:open_rest)
-
-      described_class.prefetch([fake_formula])
-    end
-
-    it "ignores formulae from other taps" do
-      formula = instance_double(Formula, bottle: fake_bottle, tap: instance_double(Tap, core_tap?: false))
-      expect(GitHub::API).not_to receive(:open_rest)
-
-      described_class.prefetch([formula])
-    end
-
-    it "does nothing unless attestations are verified" do
-      ENV["HOMEBREW_NO_VERIFY_ATTESTATIONS"] = "1"
-      expect(GitHub::API).not_to receive(:open_rest)
-
-      described_class.prefetch([fake_formula])
-    end
-
-    it "does nothing without GitHub credentials" do
-      allow(GitHub::API).to receive(:credentials).and_return(nil)
-      expect(GitHub::API).not_to receive(:open_rest)
-
-      described_class.prefetch([fake_formula])
-    end
-
-    it "leaves a digest held only as bundle_url attestations to the online lookup" do
-      requested_urls = []
-      allow(GitHub::API).to receive(:open_rest) do |url, **_options|
-        requested_urls << url
-        {
-          "attestations_subject_digests" => {
-            "sha256:#{fake_bottle_digest}"  => [listed_attestation],
-            "sha256:#{other_bottle_digest}" => [url_only_attestation],
-          },
-        }
-      end
-
-      described_class.prefetch([fake_formula, other_formula])
-
-      expect([requested_urls, described_class.prefetched_bundles])
-        .to eq([[bulk_list_url], { fake_bottle_digest => { "Homebrew" => [fake_bundle_line] } }])
-    end
-
-    it "treats a digest listed without attestations as not held" do
-      allow(GitHub::API).to receive(:open_rest)
-        .and_return("attestations_subject_digests" => { "sha256:#{fake_bottle_digest}" => [] })
-
-      described_class.prefetch([fake_formula])
-
-      expect(described_class.prefetched_bundles)
-        .to eq(fake_bottle_digest => { "Homebrew" => [], "trailofbits" => [] })
-    end
-
-    it "does not raise when the listing fails" do
-      allow(GitHub::API).to receive(:open_rest).and_raise(GitHub::API::HTTPNotFoundError, "Not Found")
-
-      expect { described_class.prefetch([fake_formula]) }.not_to raise_error
-    end
-  end
-
-  describe "::check_attestation" do
-    let(:fake_result_invalid_json) { instance_double(SystemCommand::Result, stdout: "\"invalid JSON") }
-
-    let(:fake_auth_status) { instance_double(Process::Status, exitstatus: 4, termsig: nil) }
-
-    before do
-      allow(described_class).to receive(:gh_executable)
-        .and_return(fake_gh)
-    end
-
-    it "raises without any gh credentials" do
-      expect(GitHub::API).to receive(:credentials)
-        .and_return(nil)
-
+    it "rejects a bundle under another repository's policy" do
       expect do
-        described_class.check_attestation fake_bottle,
-                                          Homebrew::Attestation::HOMEBREW_CORE_REPO
-      end.to raise_error(Homebrew::Attestation::GhAuthNeeded)
-    end
-
-    it "raises when gh subprocess fails" do
-      expect(GitHub::API).to receive(:credentials)
-        .and_return(fake_gh_creds)
-
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .and_raise(ErrorDuringExecution.new(["foo"], status: fake_error_status))
-
-      expect do
-        described_class.check_attestation fake_bottle,
-                                          Homebrew::Attestation::HOMEBREW_CORE_REPO
-      end.to raise_error(Homebrew::Attestation::InvalidAttestationError)
-    end
-
-    test_each(["HTTP 403: Forbidden", "HTTP 429: Too Many Requests", "HTTP 500: API rate limit exceeded"]) do |stderr|
-      it "does not classify #{stderr} as an API rate limit" do
-        allow(GitHub::API).to receive(:credentials).and_return(fake_gh_creds)
-        allow(described_class).to receive(:system_command!)
-          .and_raise(ErrorDuringExecution.new([fake_gh.to_s], status: fake_error_status, output: [[:stderr, stderr]]))
-
-        expect do
-          described_class.check_attestation fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO
-        end.to raise_error(Homebrew::Attestation::InvalidAttestationError)
-      end
-    end
-
-    it "classifies a secondary rate limit as an API rate limit" do
-      stderr = "HTTP 403: You have exceeded a secondary rate limit."
-      allow(GitHub::API).to receive(:credentials).and_return(fake_gh_creds)
-      allow(described_class).to receive(:system_command!)
-        .and_raise(ErrorDuringExecution.new([fake_gh.to_s], status: fake_error_status, output: [[:stderr, stderr]]))
-
-      expect do
-        described_class.check_attestation fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO
-      end.to raise_error(Homebrew::Attestation::RateLimitExceededError)
-    end
-
-    it "raises auth error when gh subprocess fails with auth exit code" do
-      expect(GitHub::API).to receive(:credentials)
-        .and_return(fake_gh_creds)
-
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .and_raise(ErrorDuringExecution.new(["foo"], status: fake_auth_status))
-
-      expect do
-        described_class.check_attestation fake_bottle,
-                                          Homebrew::Attestation::HOMEBREW_CORE_REPO
-      end.to raise_error(Homebrew::Attestation::GhAuthInvalid)
-    end
-
-    it "raises when gh returns invalid JSON" do
-      expect(GitHub::API).to receive(:credentials)
-        .and_return(fake_gh_creds)
-
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .and_return(fake_result_invalid_json)
-
-      expect do
-        described_class.check_attestation fake_bottle,
-                                          Homebrew::Attestation::HOMEBREW_CORE_REPO
-      end.to raise_error(Homebrew::Attestation::InvalidAttestationError)
-    end
-
-    it "raises when gh returns other subjects" do
-      expect(GitHub::API).to receive(:credentials)
-        .and_return(fake_gh_creds)
-
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .and_return(fake_json_resp_wrong_sub)
-
-      expect do
-        described_class.check_attestation fake_bottle,
-                                          Homebrew::Attestation::HOMEBREW_CORE_REPO
-      end.to raise_error(Homebrew::Attestation::InvalidAttestationError)
-    end
-
-    it "checks subject prefix when the bottle is an :all bottle" do
-      expect(GitHub::API).to receive(:credentials)
-        .and_return(fake_gh_creds)
-
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .and_return(fake_result_json_resp)
-
-      described_class.check_attestation fake_all_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO
-    end
-
-    context "when the subject name and digest match different artifacts" do
-      let(:fake_subject) do
-        { name: fake_bottle_filename.to_s, digest: { sha256: Digest::SHA256.hexdigest("other bottle") } }
-      end
-
-      before do
-        response = JSON.parse(fake_result_json_resp.stdout)
-        response.first.fetch("verificationResult").fetch("statement").fetch("subject") <<
-          { name: "other-bottle.tar.gz", digest: { sha256: fake_bottle_digest } }
-        allow(GitHub::API).to receive(:credentials).and_return(fake_gh_creds)
-        allow(described_class).to receive(:system_command!)
-          .and_return(instance_double(SystemCommand::Result, stdout: JSON.generate(response)))
-      end
-
-      it "rejects the attestation" do
-        expect do
-          described_class.check_attestation(fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO)
-        end.to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
-      end
-
-      it "rejects the attestation for an :all bottle" do
-        expect do
-          described_class.check_attestation(fake_all_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO)
-        end.to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
-      end
-    end
-
-    context "when an :all bottle's version is a prefix of another version" do
-      before do
-        allow(GitHub::API).to receive(:credentials).and_return(fake_gh_creds)
-        allow(described_class).to receive(:system_command!) { fake_result_json_resp }
-      end
-
-      it "rejects an attestation for a different version" do
-        fake_subject[:name] = "fakebottle--1.0.1.faketag.bottle.tar.gz"
-
-        expect do
-          described_class.check_attestation(fake_all_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO)
-        end.to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
-      end
-    end
-
-    context "with listed attestations" do
-      before do
-        allow(GitHub::API).to receive(:credentials).and_return(fake_gh_creds)
-      end
-
-      it "rejects listed bundles that do not verify" do
-        described_class.prefetched_bundles[fake_bottle_digest] = { "Homebrew" => [fake_bundle_line] }
-
-        expect do
-          described_class.check_attestation fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO
-        end.to raise_error(Homebrew::Attestation::InvalidAttestationError, /unsupported bundle form/)
-      end
-
-      it "raises a missing attestation error when another organisation holds the attestations" do
-        described_class.prefetched_bundles[fake_bottle_digest] =
-          { "Homebrew" => [], "trailofbits" => [fake_bundle_line] }
-        allow(described_class).to receive(:system_command!).and_return(fake_result_json_resp)
-
-        expect do
-          described_class.check_attestation fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO
-        end.to raise_error(Homebrew::Attestation::MissingAttestationError)
-      end
-
-      it "looks the attestation up online when no listed organisation holds it" do
-        described_class.prefetched_bundles[fake_bottle_digest] = { "Homebrew" => [], "trailofbits" => [] }
-        expect(described_class).to receive(:system_command!)
-          .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                                Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-                env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-                print_stderr: false, chdir: HOMEBREW_TEMP)
-          .and_return(fake_result_json_resp)
-
-        described_class.check_attestation fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO
-      end
-
-      it "looks the attestation up online for an organisation that was not listed" do
-        described_class.prefetched_bundles[fake_bottle_digest] = { "Homebrew" => [fake_bundle_line] }
-        expect(described_class).to receive(:system_command!)
-          .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo", "thirdparty/homebrew-tap",
-                                "--format", "json"],
-                env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-                print_stderr: false, chdir: HOMEBREW_TEMP)
-          .and_return(fake_result_json_resp)
-
-        described_class.check_attestation fake_bottle, "thirdparty/homebrew-tap"
-      end
-    end
-
-    context "with a verified bundle in the attestation list" do
-      before do
-        allow(GitHub::API).to receive(:credentials).and_return(fake_gh_creds)
-        allow(described_class).to receive(:system_command!).and_raise("verification ran `gh`")
-      end
-
-      include_context "with a listed homebrew-core bundle"
-
-      it "verifies the bottle against its listed bundle without `gh`" do
-        expect(described_class.check_attestation(fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO)
-                              .dig("verificationResult", "verifiedTimestamps"))
-          .to eq([{ "timestamp" => "2026-09-02T14:33:41Z" }])
-      end
-
-      it "accepts the valid bundle among several listed" do
-        described_class.prefetched_bundles[fake_bottle_digest] = { "Homebrew" => [fake_bundle_line, listed_bundle] }
-
-        expect { described_class.check_attestation fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO }
-          .not_to raise_error
-      end
-
-      test_each_hash({
-        "another platform"         => "gmp--6.3.0.arm64_tahoe.bottle.1.tar.gz",
-        "an older version"         => "gmp--6.2.1.arm64_linux.bottle.1.tar.gz",
-        "another rebuild"          => "gmp--6.3.0.arm64_linux.bottle.tar.gz",
-        "another formula's bottle" => "hello--2.12.3.arm64_linux.bottle.1.tar.gz",
-      }) do |bottle, filename|
-        it "rejects a listed bundle whose digest is signed for #{bottle}" do
-          allow(fake_bottle_filename).to receive(:to_s).and_return(filename)
-
-          expect { described_class.check_attestation fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO }
-            .to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
-        end
-      end
-
-      it "rejects a bottle that does not match its formula checksum" do
-        allow(fake_bottle_resource).to receive(:checksum).and_return(Checksum.new("0" * 64))
-
-        expect { described_class.check_attestation fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO }
-          .to raise_error(Homebrew::Attestation::InvalidAttestationError, /formula checksum/)
-      end
-
-      it "returns the bundle that attests the bottle with its verification result" do
-        expect(described_class.verify_bottle_bundles([fake_bundle_line, listed_bundle], fake_bottle_digest,
-                                                     fake_bottle_filename, signing_repo = "Homebrew/homebrew-core"))
-          .to eq([listed_bundle, described_class.verify_bundle(listed_bundle, fake_bottle_digest, signing_repo)])
-      end
-
-      it "rejects a listed bundle under another repository's policy" do
-        described_class.prefetched_bundles[fake_bottle_digest] = { "trailofbits" => [listed_bundle] }
-
-        expect { described_class.check_attestation fake_bottle, Homebrew::Attestation::BACKFILL_REPO }
-          .to raise_error(Homebrew::Attestation::InvalidAttestationError, /source repository does not match/)
-      end
-
-      it "accepts an :all bottle for any tag of the same name and version" do
-        allow(fake_bottle_filename).to receive(:to_s).and_return("gmp--6.3.0.all.bottle.1.tar.gz")
-
-        expect { described_class.check_attestation fake_all_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO }
-          .not_to raise_error
-      end
-
-      it "rejects an :all bottle for another version" do
-        allow(fake_bottle_filename).to receive(:version).and_return("6.3.1")
-
-        expect { described_class.check_attestation fake_all_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO }
-          .to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
-      end
+        described_class.verify_bottle_bundles([published_bundle], fake_bottle_digest, fake_bottle.filename,
+                                              Homebrew::Attestation::BACKFILL_REPO)
+      end.to raise_error(Homebrew::Attestation::InvalidAttestationError, /source repository does not match/)
     end
   end
 
   describe "::check_formula_attestation" do
-    let(:bottle_resource) { instance_double(Resource, owner: formula_owner) }
-    let(:attested_bottle) { instance_double(Bottle, resource: bottle_resource) }
-    let(:formula_owner) do
-      formula("fformula-name", tap: Tap.fetch("thirdparty", "tap")) do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/fformula-name-1.0.tar.gz"
-      end
-    end
-
-    it "uses the tap repository for supported third-party taps" do
-      expect(described_class).to receive(:check_attestation)
-        .with(attested_bottle, "thirdparty/homebrew-tap")
-        .and_return({})
-
-      described_class.check_formula_attestation(attested_bottle)
-    end
-
-    it "routes homebrew/core bottles through the core verifier" do
-      core_formula = formula("core-attested") do
+    let(:fake_bottle) do
+      build_bottle(owner: formula("core-attested") do
         T.bind(self, T.class_of(Formula))
         url "https://brew.sh/core-attested-1.0.tar.gz"
-      end
-      core_bottle = instance_double(Bottle, resource: instance_double(Resource, owner: core_formula))
-
-      expect(described_class).to receive(:check_core_attestation)
-        .with(core_bottle)
-        .and_return({})
-
-      described_class.check_formula_attestation(core_bottle)
-    end
-
-    it "raises for third-party taps with custom remotes" do
-      custom_tap = instance_double(
-        Tap,
-        core_tap?:      false,
-        official?:      false,
-        custom_remote?: true,
-        name:           "thirdparty/tap",
-      )
-      allow(formula_owner).to receive(:tap).and_return(custom_tap)
-
-      expect do
-        described_class.check_formula_attestation(attested_bottle)
-      end.to raise_error(Homebrew::Attestation::UnsupportedTapError, /non-default remote/)
-    end
-  end
-
-  describe "::check_core_attestation" do
-    let(:fake_result_json_resp_too_new) do
-      instance_double(SystemCommand::Result,
-                      stdout: JSON.dump([
-                        { verificationResult: {
-                          verifiedTimestamps: [{ timestamp: "2024-03-15T00:00:00Z" }],
-                          statement:          { subject: [fake_subject] },
-                        } },
-                      ]))
-    end
-
-    let(:fake_result_json_resp_backfill) do
-      digest = Digest::SHA256.hexdigest(fake_bottle_url)
-      instance_double(SystemCommand::Result,
-                      stdout: JSON.dump([
-                        { verificationResult: {
-                          verifiedTimestamps: [{ timestamp: "2024-03-13T00:00:00Z" }],
-                          statement:          {
-                            subject: [fake_subject.merge(name: "#{digest}--#{fake_bottle_filename}")],
-                          },
-                        } },
-                      ]))
-    end
-
-    let(:fake_result_json_resp_multi_subject) do
-      instance_double(SystemCommand::Result,
-                      stdout: JSON.dump([
-                        { verificationResult: {
-                          verifiedTimestamps: [{ timestamp: "2024-03-13T00:00:00Z" }],
-                          statement:          { subject: [{ name: "nonsense" }, fake_subject] },
-                        } },
-                      ]))
+      end)
     end
 
     before do
-      allow(described_class).to receive(:gh_executable)
-        .and_return(fake_gh)
-
-      allow(GitHub::API).to receive(:credentials)
-        .and_return(fake_gh_creds)
+      # Verification needs neither a token nor a request.
+      allow(GitHub::API).to receive(:credentials).and_raise("verification read GitHub credentials")
     end
 
-    test_each([403, 429]) do |status|
-      context "when gh returns HTTP #{status}: API rate limit exceeded" do
-        let(:rate_limit_error) do
-          ErrorDuringExecution.new(
-            [fake_gh.to_s], status: fake_error_status,
-                            output: [[:stderr, "HTTP #{status}: API rate limit exceeded"]]
-          )
-        end
+    it "verifies a homebrew/core bottle against the bundle published with it" do
+      expect(described_class.check_formula_attestation(fake_bottle).dig("verificationResult", "verifiedTimestamps"))
+        .to eq([{ "timestamp" => "2026-09-02T14:33:41Z" }])
+    end
 
-        before do
-          allow(described_class).to receive(:system_command!).and_raise(rate_limit_error)
-        end
+    test_each_hash({
+      "another platform"         => "gmp--6.3.0.arm64_tahoe.bottle.1.tar.gz",
+      "an older version"         => "gmp--6.2.1.arm64_linux.bottle.1.tar.gz",
+      "another rebuild"          => "gmp--6.3.0.arm64_linux.bottle.tar.gz",
+      "another formula's bottle" => "hello--2.12.3.arm64_linux.bottle.1.tar.gz",
+    }) do |bottle, filename|
+      it "rejects a published bundle whose digest is signed for #{bottle}" do
+        allow(fake_bottle.filename).to receive(:to_s).and_return(filename)
 
-        it "raises a distinct rate-limit error" do
-          expect do
-            described_class.check_core_attestation fake_bottle
-          end.to raise_error(Homebrew::Attestation::RateLimitExceededError)
-        end
-
-        it "does not retry the lookup" do
-          expect(described_class).to receive(:system_command!).once.and_raise(rate_limit_error)
-
-          begin
-            described_class.check_core_attestation fake_bottle
-          rescue RuntimeError
-            nil
-          end
-        end
-
-        it "fails installation with a rate-limit message" do
-          allow(fake_bottle).to receive(:name).and_return("fakebottle")
-          allow(described_class).to receive(:check_formula_attestation) do
-            described_class.check_core_attestation fake_bottle
-          end
-
-          expect do
-            Utils::Attestation.check_attestation(fake_bottle, quiet: true)
-          end.to raise_error(CannotInstallFormulaError, <<~EOS)
-            The bottle for fakebottle could not be verified.
-
-            Attestation verification could not complete because the GitHub API rate
-            limit was exceeded. Please try again later.
-
-            To skip attestation verification, set `HOMEBREW_NO_VERIFY_ATTESTATIONS=1`.
-          EOS
-        end
-
-        it "does not retry a rate-limited backfill lookup" do
-          allow(described_class).to receive(:check_attestation)
-            .with(fake_bottle, Homebrew::Attestation::HOMEBREW_CORE_REPO)
-            .and_raise(Homebrew::Attestation::MissingAttestationError)
-          allow(described_class).to receive(:check_attestation).with(fake_bottle,
-                                                                     Homebrew::Attestation::BACKFILL_REPO,
-                                                                     any_args).and_call_original
-
-          expect(described_class).to receive(:system_command!).once.and_raise(rate_limit_error)
-
-          begin
-            described_class.check_core_attestation fake_bottle
-          rescue RuntimeError
-            nil
-          end
-        end
+        expect { described_class.check_formula_attestation fake_bottle }
+          .to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
       end
     end
 
-    it "calls gh with args for homebrew-core" do
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .and_return(fake_result_json_resp)
+    it "rejects a published bundle that does not attest the formula's checksum" do
+      allow(fake_bottle.resource).to receive(:checksum).and_return(Checksum.new("0" * 64))
 
-      described_class.check_core_attestation fake_bottle
+      expect { described_class.check_formula_attestation fake_bottle }
+        .to raise_error(Homebrew::Attestation::InvalidAttestationError, /None of in-toto subjects/)
     end
 
-    it "calls gh with args for homebrew-core and handles a multi-subject attestation" do
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .and_return(fake_result_json_resp_multi_subject)
+    it "accepts an :all bottle for any tag of the same name and version" do
+      allow(fake_bottle.filename).to receive_messages(tag: "all", to_s: "gmp--6.3.0.all.bottle.1.tar.gz")
 
-      described_class.check_core_attestation fake_bottle
+      expect { described_class.check_formula_attestation fake_bottle }.not_to raise_error
     end
 
-    it "calls gh with args for backfill when homebrew-core attestation is missing" do
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .once
-        .and_raise(Homebrew::Attestation::MissingAttestationError)
+    it "rejects an :all bottle for another version" do
+      allow(fake_bottle.filename).to receive_messages(tag: "all", version: "6.3.1")
 
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::BACKFILL_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .and_return(fake_result_json_resp_backfill)
-
-      described_class.check_core_attestation fake_bottle
+      expect { described_class.check_formula_attestation fake_bottle }
+        .to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
     end
 
-    context "with a backfilled :all bottle" do
-      let(:fake_bottle_tag) { fake_all_bottle_tag }
-      let(:fake_bottle_filename) do
-        instance_double(Bottle::Filename, name: "fakebottle", version: "1.0", tag: "all",
-                                         to_s: "fakebottle--1.0.all.bottle.tar.gz")
-      end
+    it "reports a bottle published without a bundle as missing its attestation" do
+      allow(fake_bottle).to receive(:attestation_bundle).and_return(nil)
 
+      expect { described_class.check_formula_attestation fake_bottle }
+        .to raise_error(Homebrew::Attestation::MissingAttestationError, /none published/)
+    end
+
+    context "with bottles from other taps" do
       before do
-        allow(described_class).to receive(:system_command!) do |_gh, args:, **_options|
-          unless args.include?(Homebrew::Attestation::BACKFILL_REPO)
-            raise Homebrew::Attestation::MissingAttestationError
-          end
-
-          fake_result_json_resp_backfill
-        end
+        allow(fake_bottle.resource).to receive(:owner)
+          .and_return(formula("fformula-name", tap: Tap.fetch("thirdparty", "tap")) do
+            T.bind(self, T.class_of(Formula))
+            url "https://brew.sh/fformula-name-1.0.tar.gz"
+          end)
       end
 
-      it "verifies the URL-prefixed subject" do
-        expect(described_class.check_core_attestation(fake_bottle))
-          .to eq(JSON.parse(fake_result_json_resp_backfill.stdout).first)
-      end
-
-      it "rejects an attestation for a different URL" do
-        allow(fake_bottle).to receive(:url).and_return("https://example.org/#{fake_bottle_filename}")
-
-        expect do
-          described_class.check_core_attestation(fake_bottle)
-        end.to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
-      end
-
-      it "rejects an attestation for a different digest" do
-        fake_subject[:digest][:sha256] = Digest::SHA256.hexdigest("other bottle")
-
-        expect do
-          described_class.check_core_attestation(fake_bottle)
-        end.to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
-      end
-
-      it "rejects the attestation without a URL hash prefix" do
-        allow(fake_result_json_resp_backfill).to receive(:stdout).and_return(fake_result_json_resp.stdout)
-
-        expect do
-          described_class.check_core_attestation(fake_bottle)
-        end.to raise_error(Homebrew::Attestation::InvalidAttestationError, /no attestation matches subject/)
-      end
-    end
-
-    it "raises when the backfilled attestation is too new" do
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::HOMEBREW_CORE_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .exactly(Homebrew::Attestation::ATTESTATION_MAX_RETRIES + 1)
-        .and_raise(Homebrew::Attestation::MissingAttestationError)
-
-      expect(described_class).to receive(:system_command!)
-        .with(fake_gh, args: ["attestation", "verify", cached_download, "--repo",
-                              Homebrew::Attestation::BACKFILL_REPO, "--format", "json"],
-              env: { "GH_TOKEN" => fake_gh_creds, "GH_HOST" => "github.com" }, secrets: [fake_gh_creds],
-              print_stderr: false, chdir: HOMEBREW_TEMP)
-        .exactly(Homebrew::Attestation::ATTESTATION_MAX_RETRIES + 1)
-        .and_return(fake_result_json_resp_too_new)
-
-      expect do
-        described_class.check_core_attestation fake_bottle
-      end.to raise_error(Homebrew::Attestation::InvalidAttestationError)
-    end
-
-    context "with a listed backfill bundle" do
-      let(:fake_bottle_digest) { "0ebfa147cd1a513a86323167ab696a94b490dcd215d6685188bc376bf1313953" }
-      let(:fake_bottle_url) { "https://ghcr.io/v2/homebrew/core/figlet/blobs/sha256:#{fake_bottle_digest}" }
-      let(:fake_bottle_filename) do
-        instance_double(Bottle::Filename, name: "figlet", version: "2.2.5", tag: "arm64_ventura",
-                                         to_s: "figlet--2.2.5.arm64_ventura.bottle.tar.gz")
-      end
-
-      before do
-        allow(Downloadable.verification_cache).to receive(:sha256).and_return(fake_bottle_digest)
-        described_class.prefetched_bundles[fake_bottle_digest] =
-          { "Homebrew" => [], "trailofbits" => [(TEST_FIXTURE_DIR/"attestation/backfill.json").read] }
-      end
-
-      it "verifies the bottle without `gh`" do
-        expect(described_class).not_to receive(:system_command!)
-
-        described_class.check_core_attestation fake_bottle
-      end
-
-      it "rejects a bundle for a different URL" do
-        allow(fake_bottle).to receive(:url).and_return("https://example.org/#{fake_bottle_filename}")
-        allow(described_class).to receive(:system_command!).and_raise(Homebrew::Attestation::MissingAttestationError)
-
-        # The retry looks both repositories up online, where the stub holds no attestation.
-        expect { described_class.check_core_attestation fake_bottle }
-          .to raise_error(Homebrew::Attestation::MissingAttestationError)
-      end
-    end
-
-    it "retries online after a listed bundle fails to verify" do
-      described_class.prefetched_bundles[fake_bottle_digest] = { "Homebrew" => [fake_bundle_line] }
-      expect(described_class).to receive(:system_command!).once.and_return(fake_result_json_resp)
-
-      described_class.check_core_attestation fake_bottle
-    end
-
-    context "with a listed bundle for another platform" do
-      include_context "with a listed homebrew-core bundle"
-
-      it "retries online" do
-        allow(fake_bottle_filename).to receive(:to_s).and_return("gmp--6.3.0.arm64_tahoe.bottle.1.tar.gz")
-        expect(described_class).to receive(:system_command!).once.and_return(fake_result_json_resp)
-
-        described_class.check_core_attestation fake_bottle
+      it "does not verify them" do
+        expect { described_class.check_formula_attestation fake_bottle }
+          .to raise_error(Homebrew::Attestation::UnsupportedTapError, %r{not from Homebrew/core})
       end
     end
   end
 
   describe "::verify_core_bottle_bundles" do
     let(:core_bundle) { (TEST_FIXTURE_DIR/"attestation/publish-commit-bottles.json").read }
-    let(:backfill_bundle) { (TEST_FIXTURE_DIR/"attestation/backfill.json").read }
-    let(:fake_bottle_digest) { "0ebfa147cd1a513a86323167ab696a94b490dcd215d6685188bc376bf1313953" }
-    let(:fake_bottle_url) { "https://ghcr.io/v2/homebrew/core/figlet/blobs/sha256:#{fake_bottle_digest}" }
-    let(:fake_bottle_filename) do
-      instance_double(Bottle::Filename, name: "figlet", version: "2.2.5", tag: "arm64_ventura",
-                                       to_s: "figlet--2.2.5.arm64_ventura.bottle.tar.gz")
+    let(:fake_bottle) do
+      build_bottle(name: "figlet", version: "2.2.5", tag: "arm64_ventura",
+                   filename: "figlet--2.2.5.arm64_ventura.bottle.tar.gz")
     end
 
+    def fake_bottle_digest = "0ebfa147cd1a513a86323167ab696a94b490dcd215d6685188bc376bf1313953"
+
     it "returns the backfilled bundle for the bottle's URL, which homebrew-core's policy rejects" do
-      expect(described_class.verify_core_bottle_bundles([core_bundle, backfill_bundle], fake_bottle))
+      backfill_bundle = (TEST_FIXTURE_DIR/"attestation/backfill.json").read
+      expect(described_class.verify_core_bottle_bundles([core_bundle, backfill_bundle], fake_bottle).first)
         .to eq(backfill_bundle)
     end
 
@@ -938,19 +147,43 @@ RSpec.describe Homebrew::Attestation do
   end
 
   describe "::verify_bundle" do
-    let(:digest) { "6647e78fa0031ae48458496a4c46dee645fa8f8dda44d35f3a095627590e77b1" }
-    let(:bundle) { JSON.parse((TEST_FIXTURE_DIR/"attestation/publish-commit-bottles.json").read) }
-    let(:policy) { Homebrew::Attestation::Verifier::POLICIES.fetch(0) }
-    let(:issuer) { verifier.verify_certificate(leaf, time).fetch(1) }
+    def digest = "6647e78fa0031ae48458496a4c46dee645fa8f8dda44d35f3a095627590e77b1"
+    subject(:bundle) { JSON.parse((TEST_FIXTURE_DIR/"attestation/publish-commit-bottles.json").read) }
+
     let(:leaf) do
       OpenSSL::X509::Certificate.new(
         bundle.fetch("verificationMaterial").fetch("certificate").fetch("rawBytes").unpack1("m0"),
       )
     end
+
     let(:entry) { verifier.parse_bundle(JSON.generate(bundle)).log_entry }
-    let(:verifier) { Homebrew::Attestation::Verifier }
+
+    let(:issuer) { verifier.verify_certificate(leaf, time).fetch(1) }
+
+    let(:certificate_der) do
+      # Changing the issuer also invalidates the certificate, SCT and log binding.
+      allow(verifier).to receive_messages(verify_certificate: [leaf, issuer], verify_sct: nil, verify_body: nil)
+      replace_issuer("1.3.6.1.4.1.57264.1.1", "https://example.com")
+      leaf.tbs_bytes
+      leaf.to_der
+    end
+
+    let(:issuer_mismatch) do
+      raise_error(Homebrew::Attestation::InvalidAttestationError,
+                  "attestation verification failed: OIDC issuer does not match")
+    end
+
+    def verifier = Homebrew::Attestation::Verifier
 
     def signing_repo = Homebrew::Attestation::HOMEBREW_CORE_REPO
+
+    before do
+      # Verification must never make a request.
+      [[TCPSocket, :new], [TCPSocket, :open], [Socket, :tcp]].each do |socket_class, method|
+        allow(socket_class).to receive(method).and_raise("verification attempted a network connection")
+      end
+      require "attestation/verifier"
+    end
 
     # The bottle digests attested by the named fixture: a real bundle from that signer.
     def verified_digests(fixture, digest, signing_repo)
@@ -972,12 +205,24 @@ RSpec.describe Homebrew::Attestation do
       [bytes].pack("m0")
     end
 
-    before do
-      # Verification must never make a request.
-      [[TCPSocket, :new], [TCPSocket, :open], [Socket, :tcp]].each do |socket_class, method|
-        allow(socket_class).to receive(method).and_raise("verification attempted a network connection")
-      end
-      require "attestation/verifier"
+    it "verifies a bundle once, however many bottles it attests" do
+      expect(verifier).to receive(:verify_dsse).once.and_call_original
+
+      2.times { described_class.verify_bundle(JSON.generate(bundle), digest, signing_repo) }
+    end
+
+    it "rejects a bundle it has verified for a bottle the bundle does not attest" do
+      described_class.verify_bundle(JSON.generate(bundle), digest, signing_repo)
+
+      expect { described_class.verify_bundle(JSON.generate(bundle), "0" * 64, signing_repo) }
+        .to raise_error(Homebrew::Attestation::InvalidAttestationError, /None of in-toto subjects/)
+    end
+
+    it "rejects a bundle it has verified under another repository's trust policy" do
+      described_class.verify_bundle(JSON.generate(bundle), digest, signing_repo)
+
+      expect { described_class.verify_bundle(JSON.generate(bundle), digest, Homebrew::Attestation::BACKFILL_REPO) }
+        .to raise_error(Homebrew::Attestation::InvalidAttestationError)
     end
 
     it "verifies a publish-commit-bottles bundle" do
@@ -1139,19 +384,21 @@ RSpec.describe Homebrew::Attestation do
       end
     end
 
-    it "reports unexpected exceptions by class without their message" do
-      require "attestation/verifier"
-      allow(Homebrew::Attestation::Verifier).to receive(:verify).and_raise(ArgumentError, "signature bytes")
-      error = begin
+    context "without their message" do
+      subject(:error) do
         described_class.verify_bundle(JSON.generate(bundle), digest, signing_repo)
       rescue Homebrew::Attestation::InvalidAttestationError => e
         e
       end
 
-      expect(error).to have_attributes(
-        message: "attestation verification failed: ArgumentError",
-        cause:   nil,
-      )
+      before do
+        require "attestation/verifier"
+        allow(Homebrew::Attestation::Verifier).to receive(:verify).and_raise(ArgumentError, "signature bytes")
+      end
+
+      it "reports unexpected exceptions by class" do
+        expect(error).to have_attributes(message: "attestation verification failed: ArgumentError", cause: nil)
+      end
     end
 
     def proof = entry.inclusion_proof
@@ -1220,79 +467,76 @@ RSpec.describe Homebrew::Attestation do
       end
     end
 
+    def policy = Homebrew::Attestation::Verifier::POLICIES.fetch(0)
+
+    def expect_invalid_bundle
+      expect { described_class.verify_bundle(JSON.generate(bundle), digest, signing_repo) }
+        .to raise_error(Homebrew::Attestation::InvalidAttestationError)
+    end
+
+    def expect_invalid_certificate
+      leaf.tbs_bytes
+      bundle.fetch("verificationMaterial").fetch("certificate")["rawBytes"] = [leaf.to_der].pack("m0")
+      expect_invalid_bundle
+    end
+
+    def isolate_sct
+      # Changing the SCT also invalidates the certificate and its log binding.
+      allow(verifier).to receive(:verify_certificate).and_return([leaf, issuer])
+      allow(verifier).to receive(:verify_body)
+    end
+
+    def root_with_invalid_boundary(kind, boundary)
+      root = JSON.parse((HOMEBREW_LIBRARY_PATH/"attestation/trusted_root.json").read, symbolize_names: true)
+      offset = { start: 1, end: -1 }.fetch(boundary)
+      root.fetch(kind).each do |authority|
+        authority.fetch(:publicKey, authority).fetch(:validFor)[boundary] = (time + offset).iso8601
+      end
+      verifier.parse_trusted_root(JSON.generate(root))
+    end
+
     context "with individual verification checks" do
-      test_each(%w[promise checkpoint ca missing_sct altered_sct altered_dsse log_payload log_signature
-                   log_certificate statement_type]) do |tamper|
-        it "rejects a bundle with #{tamper.tr("_", " ")}" do
-          case tamper
-          when "promise"
-            promise = log_entry(bundle).fetch("inclusionPromise")
-            promise["signedEntryTimestamp"] = corrupt_signature(promise.fetch("signedEntryTimestamp"))
-          when "checkpoint"
-            other = JSON.parse((TEST_FIXTURE_DIR/"attestation/dispatch-rebottle.json").read)
-            log_entry(bundle).fetch("inclusionProof")["checkpoint"] =
-              log_entry(other).fetch("inclusionProof").fetch("checkpoint")
-          when "ca", "missing_sct", "altered_sct"
-            if %w[missing_sct altered_sct].include?(tamper)
-              # Changing the SCT also invalidates the certificate and its log binding.
-              allow(verifier).to receive(:verify_certificate).and_return([leaf, issuer])
-              allow(verifier).to receive(:verify_body)
-            end
-            case tamper
-            when "ca" then leaf.sign(OpenSSL::PKey::EC.generate("prime256v1"), "SHA256")
-            when "missing_sct"
-              leaf.extensions = leaf.extensions.reject { |ext| ext.oid == "ct_precert_scts" }
-            when "altered_sct"
-              leaf.extensions = leaf.extensions.map do |ext|
-                next ext if ext.oid != "ct_precert_scts"
-
-                bytes = ext.value_der.dup
-                bytes.setbyte(-1, bytes.bytes.fetch(-1) ^ 1)
-                OpenSSL::X509::Extension.new(ext.oid, bytes)
-              end
-            end
-            leaf.tbs_bytes
-            bundle.fetch("verificationMaterial").fetch("certificate")["rawBytes"] =
-              [leaf.to_der].pack("m0")
-          when "altered_dsse"
-            envelope_signature(bundle)["sig"] = corrupt_signature(envelope_signature(bundle).fetch("sig"))
-            allow(verifier).to receive(:verify_body) # The log also binds the signature.
-          when "log_payload", "log_signature", "log_certificate"
-            # Isolate the binding check from the log signatures covering the body.
-            allow(verifier).to receive_messages(verify_promise: nil, verify_inclusion: nil)
-            logged = JSON.parse(body)
-            case tamper
-            when "log_payload" then logged.fetch("spec").fetch("payloadHash")["value"] = "0" * 64
-            when "log_signature" then logged.fetch("spec").fetch("signatures").fetch(0)["signature"] =
-                                        ["other"].pack("m0")
-            when "log_certificate" then logged.fetch("spec").fetch("signatures").fetch(0)["verifier"] =
-                                          ["other"].pack("m0")
-            end
-            log_entry(bundle)["canonicalizedBody"] = [JSON.generate(logged)].pack("m0")
-          when "statement_type"
-            statement = JSON.parse(payload).merge("_type" => "https://in-toto.io/Statement/v0.1")
-            bundle.fetch("dsseEnvelope")["payload"] = [JSON.generate(statement)].pack("m0")
-          end
-
-          expect { described_class.verify_bundle(JSON.generate(bundle), digest, signing_repo) }
-            .to raise_error(Homebrew::Attestation::InvalidAttestationError)
-        end
+      it "rejects a bundle with an invalid promise" do
+        promise = log_entry(bundle).fetch("inclusionPromise")
+        promise["signedEntryTimestamp"] = corrupt_signature(promise.fetch("signedEntryTimestamp"))
+        expect_invalid_bundle
       end
 
-      it "rejects a bundle with another OIDC issuer" do
-        # Changing the issuer also invalidates the certificate, SCT and log binding.
-        allow(verifier).to receive_messages(verify_certificate: [leaf, issuer], verify_sct: nil, verify_body: nil)
-        replace_issuer("1.3.6.1.4.1.57264.1.1", "https://example.com")
-        leaf.tbs_bytes
-        certificate_der = leaf.to_der
+      it "rejects a bundle with another checkpoint" do
+        other = JSON.parse((TEST_FIXTURE_DIR/"attestation/dispatch-rebottle.json").read)
+        log_entry(bundle).fetch("inclusionProof")["checkpoint"] =
+          log_entry(other).fetch("inclusionProof").fetch("checkpoint")
+        expect_invalid_bundle
+      end
+
+      it "rejects a bundle signed by another CA" do
+        leaf.sign(OpenSSL::PKey::EC.generate("prime256v1"), "SHA256")
+        expect_invalid_certificate
+      end
+
+      it "rejects a bundle with a missing SCT" do
+        isolate_sct
+        leaf.extensions = leaf.extensions.reject { |ext| ext.oid == "ct_precert_scts" }
+        expect_invalid_certificate
+      end
+
+      it "rejects a bundle with an altered DSSE signature" do
+        envelope_signature(bundle)["sig"] = corrupt_signature(envelope_signature(bundle).fetch("sig"))
+        allow(verifier).to receive(:verify_body) # The log also binds the signature.
+        expect_invalid_bundle
+      end
+
+      it "rejects a bundle with an obsolete statement type" do
+        statement = JSON.parse(payload).merge("_type" => "https://in-toto.io/Statement/v0.1")
+        bundle.fetch("dsseEnvelope")["payload"] = [JSON.generate(statement)].pack("m0")
+        expect_invalid_bundle
+      end
+
+      it "rejects a bundle with another OIDC issuer", :aggregate_failures do
         expect(OpenSSL::X509::Certificate.new(certificate_der).extensions)
           .to include(have_attributes(oid: "1.3.6.1.4.1.57264.1.1", value_der: "https://example.com"))
-        bundle.fetch("verificationMaterial").fetch("certificate")["rawBytes"] =
-          [certificate_der].pack("m0")
-
-        expect { described_class.verify_bundle(JSON.generate(bundle), digest, signing_repo) }
-          .to raise_error(Homebrew::Attestation::InvalidAttestationError,
-                          "attestation verification failed: OIDC issuer does not match")
+        bundle.fetch("verificationMaterial").fetch("certificate")["rawBytes"] = [certificate_der].pack("m0")
+        expect { described_class.verify_bundle(JSON.generate(bundle), digest, signing_repo) }.to issuer_mismatch
       end
 
       it "rejects a proof size not signed by the checkpoint" do
@@ -1336,16 +580,6 @@ RSpec.describe Homebrew::Attestation do
           .to raise_error(Homebrew::Attestation::InvalidAttestationError, /checkpoint/)
       end
 
-      it "rejects a bad checkpoint signature" do
-        checkpoint = proof.checkpoint.sub(/(\S+)\n\z/) do
-          signature = corrupt_signature(Regexp.last_match(1))
-          "#{signature}\n"
-        end
-
-        expect { verifier.verify_checkpoint(proof.with(checkpoint:), key_id, key) }
-          .to raise_error(Homebrew::Attestation::InvalidAttestationError, /checkpoint/)
-      end
-
       it "rejects a certificate signed by another CA" do
         leaf.sign(OpenSSL::PKey::EC.generate("prime256v1"), "SHA256")
 
@@ -1386,20 +620,6 @@ RSpec.describe Homebrew::Attestation do
 
         expect { verifier.verify_sct(leaf, trusted_issuer, time) }
           .to raise_error(Homebrew::Attestation::InvalidAttestationError, /missing SCT/)
-      end
-
-      it "rejects an altered SCT signature" do
-        trusted_issuer = issuer
-        leaf.extensions = leaf.extensions.map do |ext|
-          next ext if ext.oid != "ct_precert_scts"
-
-          bytes = ext.value_der.dup
-          bytes.setbyte(-1, bytes.bytes.fetch(-1) ^ 1)
-          OpenSSL::X509::Extension.new(ext.oid, bytes)
-        end
-
-        expect { verifier.verify_sct(leaf, trusted_issuer, time) }
-          .to raise_error(Homebrew::Attestation::InvalidAttestationError, /SCT signature/)
       end
 
       test_each(%w[1.3.6.1.4.1.57264.1.1 1.3.6.1.4.1.57264.1.8]) do |issuer_extension|
@@ -1485,24 +705,6 @@ RSpec.describe Homebrew::Attestation do
           .to raise_error(Homebrew::Attestation::InvalidAttestationError, /SANs/)
       end
 
-      test_each_hash({
-        "backfill"                      => ["0ebfa147cd1a513a86323167ab696a94b490dcd215d6685188bc376bf1313953",
-                                            "refs/heads/main", Time.utc(2024, 3, 9)],
-        "publish-commit-bottles-master" => ["345e99255a69e9cb188a5a8e6bd8e6f50c334830c8a72877fc6b504c95e5cbd1",
-                                            "refs/heads/master", Time.utc(2024, 12, 1)],
-      }) do |fixture, (digest, ref, cutoff)|
-        it "rejects a #{fixture} bundle signed after the #{ref} cutoff" do
-          policies = Homebrew::Attestation::Verifier::POLICIES.map do |trusted|
-            trusted.with(refs: trusted.refs.merge(ref => cutoff))
-          end
-          stub_const("Homebrew::Attestation::Verifier::POLICIES", policies)
-
-          backfill = fixture == "backfill"
-          expect { verified_digests(fixture, digest, policies.fetch(backfill ? 1 : 0).repository) }
-            .to raise_error(Homebrew::Attestation::InvalidAttestationError, /signed after the #{ref} cutoff/)
-        end
-      end
-
       it "rejects a DSSE signature over another payload" do
         expect { verifier.verify_dsse(leaf, "#{payload} ", signature) }
           .to raise_error(Homebrew::Attestation::InvalidAttestationError, /DSSE signature/)
@@ -1527,33 +729,21 @@ RSpec.describe Homebrew::Attestation do
           .to raise_error(Homebrew::Attestation::InvalidAttestationError, /in-toto v1/)
       end
 
-      test_each([:tlogs, :ctlogs, :certificateAuthorities].product([:start, :end])) do |(kind, boundary)|
-        it "requires #{kind} #{boundary} to cover the integrated time" do
-          root = JSON.parse((HOMEBREW_LIBRARY_PATH/"attestation/trusted_root.json").read, symbolize_names: true)
-          root.fetch(kind).each do |authority|
-            period = if kind == :certificateAuthorities
-              authority.fetch(:validFor)
-            else
-              authority.fetch(:publicKey).fetch(:validFor)
-            end
-            start_boundary = boundary == :start
-            period[boundary] = (time + (start_boundary ? 1 : -1)).iso8601
-          end
-          trusted_root = verifier.parse_trusted_root(JSON.generate(root))
-          allow(verifier).to receive(:trusted_root).and_return(trusted_root)
+      test_each([:start, :end]) do |boundary|
+        it "requires the certificate authority #{boundary} to cover the integrated time" do
+          root = root_with_invalid_boundary(:certificateAuthorities, boundary)
+          allow(verifier).to receive(:trusted_root).and_return(root)
+          expect { verifier.verify_certificate(leaf, time) }.to raise_error(Homebrew::Attestation::InvalidAttestationError)
+        end
+      end
 
-          expect do
-            if kind == :certificateAuthorities
-              verifier.verify_certificate(leaf, time)
-            else
-              log_keys = if kind == :tlogs
-                trusted_root.transparency_logs
-              else
-                trusted_root.certificate_transparency_logs
-              end
-              verifier.trusted_key(log_keys, log_keys.fetch(-1).log_id, time)
-            end
-          end.to raise_error(Homebrew::Attestation::InvalidAttestationError)
+      test_each([:tlogs, :ctlogs].product([:start, :end])) do |(kind, boundary)|
+        it "requires #{kind} #{boundary} to cover the integrated time" do
+          root = root_with_invalid_boundary(kind, boundary)
+          allow(verifier).to receive(:trusted_root).and_return(root)
+          keys = { tlogs: root.transparency_logs, ctlogs: root.certificate_transparency_logs }.fetch(kind)
+          expect { verifier.trusted_key(keys, keys.fetch(-1).log_id, time) }
+            .to raise_error(Homebrew::Attestation::InvalidAttestationError)
         end
       end
 
@@ -1573,23 +763,118 @@ RSpec.describe Homebrew::Attestation do
       end
     end
 
-    test_each(%w[shape parsing verification]) do |failure|
-      it "names the opt-out once when #{failure} fails an installation" do
-        allow(fake_bottle).to receive(:name).and_return("fakebottle")
-        allow(described_class).to receive(:check_formula_attestation) do
-          input = case failure
-          when "shape" then "{}"
-          when "parsing" then "{"
-          else JSON.generate(bundle)
+    test_each(%w[log_payload log_signature log_certificate]) do |tamper|
+      context "with a mismatched #{tamper.tr("_", " ")}" do
+        before do
+          # Isolate the binding check from the log signatures covering the body.
+          allow(verifier).to receive_messages(verify_promise: nil, verify_inclusion: nil)
+          logged = JSON.parse(body)
+          case tamper
+          when "log_payload" then logged.fetch("spec").fetch("payloadHash")["value"] = "0" * 64
+          when "log_signature" then logged.fetch("spec").fetch("signatures").fetch(0)["signature"] =
+                                      ["other"].pack("m0")
+          when "log_certificate" then logged.fetch("spec").fetch("signatures").fetch(0)["verifier"] =
+                                        ["other"].pack("m0")
           end
-          described_class.verify_bundle(input, "0" * 64, signing_repo)
+          log_entry(bundle)["canonicalizedBody"] = [JSON.generate(logged)].pack("m0")
         end
 
-        expect { Utils::Attestation.check_attestation(fake_bottle, quiet: true) }
-          .to raise_error(CannotInstallFormulaError) { |error|
-            expect(error.message.scan("HOMEBREW_NO_VERIFY_ATTESTATIONS=1"))
-              .to eq(["HOMEBREW_NO_VERIFY_ATTESTATIONS=1"])
-          }
+        it "rejects the bundle" do
+          expect_invalid_bundle
+        end
+      end
+    end
+
+    test_each_hash({
+      "backfill"                      => ["0ebfa147cd1a513a86323167ab696a94b490dcd215d6685188bc376bf1313953",
+                                          "refs/heads/main", Time.utc(2024, 3, 9)],
+      "publish-commit-bottles-master" => ["345e99255a69e9cb188a5a8e6bd8e6f50c334830c8a72877fc6b504c95e5cbd1",
+                                          "refs/heads/master", Time.utc(2024, 12, 1)],
+    }) do |fixture, (digest, ref, cutoff)|
+      context "with a #{fixture} bundle signed after the #{ref} cutoff" do
+        subject(:policies) do
+          Homebrew::Attestation::Verifier::POLICIES.map do |trusted|
+            trusted.with(refs: trusted.refs.merge(ref => cutoff))
+          end
+        end
+
+        it "rejects the bundle" do
+          stub_const("Homebrew::Attestation::Verifier::POLICIES", policies)
+
+          backfill = fixture == "backfill"
+          expect { verified_digests(fixture, digest, policies.fetch(backfill ? 1 : 0).repository) }
+            .to raise_error(Homebrew::Attestation::InvalidAttestationError, /signed after the #{ref} cutoff/)
+        end
+      end
+    end
+
+    context "with individual verification checks and an altered SCT" do
+      before do
+        isolate_sct
+        leaf.extensions = leaf.extensions.map do |ext|
+          next ext if ext.oid != "ct_precert_scts"
+
+          bytes = ext.value_der.dup
+          bytes.setbyte(-1, bytes.bytes.fetch(-1) ^ 1)
+          OpenSSL::X509::Extension.new(ext.oid, bytes)
+        end
+      end
+
+      it "rejects a bundle" do
+        expect_invalid_certificate
+      end
+    end
+
+    context "with individual verification checks and a bad checkpoint signature" do
+      subject(:checkpoint) do
+        proof.checkpoint.sub(/(\S+)\n\z/) do
+          signature = corrupt_signature(Regexp.last_match(1))
+          "#{signature}\n"
+        end
+      end
+
+      it "rejects the checkpoint" do
+        expect { verifier.verify_checkpoint(proof.with(checkpoint:), key_id, key) }
+          .to raise_error(Homebrew::Attestation::InvalidAttestationError, /checkpoint/)
+      end
+    end
+
+    context "with individual verification checks and an altered SCT signature" do
+      before do
+        issuer
+        leaf.extensions = leaf.extensions.map do |ext|
+          next ext if ext.oid != "ct_precert_scts"
+
+          bytes = ext.value_der.dup
+          bytes.setbyte(-1, bytes.bytes.fetch(-1) ^ 1)
+          OpenSSL::X509::Extension.new(ext.oid, bytes)
+        end
+      end
+
+      it "rejects the signature" do
+        expect { verifier.verify_sct(leaf, issuer, time) }
+          .to raise_error(Homebrew::Attestation::InvalidAttestationError, /SCT signature/)
+      end
+    end
+
+    test_each(%w[shape parsing verification]) do |failure|
+      context "when #{failure} fails an installation" do
+        subject(:opt_out) { "HOMEBREW_NO_VERIFY_ATTESTATIONS=1" }
+
+        before do
+          allow(fake_bottle).to receive(:name).and_return("fakebottle")
+          allow(described_class).to receive(:check_formula_attestation) do
+            input = { "shape" => "{}", "parsing" => "{" }.fetch(failure) { JSON.generate(bundle) }
+            described_class.verify_bundle(input, "0" * 64, signing_repo)
+          end
+        end
+
+        it "names the opt-out once" do
+          aggregate_failures do
+            expect { Utils::Attestation.check_attestation(fake_bottle, quiet: true) }
+              .to raise_error(CannotInstallFormulaError) { |e| expect(e.message.scan(opt_out)).to eq([opt_out]) }
+          end
+        end
       end
     end
   end

@@ -11,34 +11,37 @@ RSpec.describe Homebrew::API::Cask::CaskStructGenerator do
         formula: ["foo"],
       }
     end
-    let(:depends_on_linux) { { linux: LinuxRequirement.new } }
     let(:depends_on_macos_equals) { { macos: { :== => ["15"] } } }
     let(:depends_on_macos_greater) { { macos: MacOSRequirement.new([:sequoia], comparator: ">=") } }
     let(:depends_on_macos_bare) { { macos: MacOSRequirement.new([]) } }
     let(:depends_on_maximum_macos) { { maximum_macos: MacOSRequirement.new([:sequoia], comparator: "<=") } }
 
-    specify :aggregate_failures do
-      expect(
-        described_class.process_depends_on(depends_on_non_macos),
-      ).to eq({ arch: :intel, formula: ["foo"] })
-      expect(
-        described_class.process_depends_on(depends_on_linux),
-      ).to eq({ linux: :any })
-      expect(
-        described_class.process_depends_on(depends_on_macos_equals),
-      ).to eq({ macos: [:sequoia] })
-      expect(
-        described_class.process_depends_on(depends_on_macos_greater),
-      ).to eq({ macos: :sequoia })
-      expect(
-        described_class.process_depends_on(depends_on_macos_bare),
-      ).to eq({ macos: :any })
-      expect(
-        described_class.process_depends_on({ macos: {} }),
-      ).to eq({ macos: :any })
-      expect(
-        described_class.process_depends_on(depends_on_maximum_macos),
-      ).to eq({ maximum_macos: :sequoia })
+    it "keeps architecture and formula requirements" do
+      expect(described_class.process_depends_on(depends_on_non_macos)).to eq({ arch: :intel, formula: ["foo"] })
+    end
+
+    it "accepts a bare Linux requirement" do
+      expect(described_class.process_depends_on({ linux: LinuxRequirement.new })).to eq({ linux: :any })
+    end
+
+    it "preserves exact macOS versions" do
+      expect(described_class.process_depends_on(depends_on_macos_equals)).to eq({ macos: [:sequoia] })
+    end
+
+    it "keeps the minimum macOS version" do
+      expect(described_class.process_depends_on(depends_on_macos_greater)).to eq({ macos: :sequoia })
+    end
+
+    it "accepts a bare macOS requirement" do
+      expect(described_class.process_depends_on(depends_on_macos_bare)).to eq({ macos: :any })
+    end
+
+    it "accepts an empty macOS requirement" do
+      expect(described_class.process_depends_on({ macos: {} })).to eq({ macos: :any })
+    end
+
+    it "keeps the maximum macOS version" do
+      expect(described_class.process_depends_on(depends_on_maximum_macos)).to eq({ maximum_macos: :sequoia })
     end
   end
 

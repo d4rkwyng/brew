@@ -15,7 +15,7 @@ RSpec.describe Homebrew::Livecheck::Strategy::GithubLatest do
       brew_tag_archive:  "https://github.com/Homebrew/brew/archive/1.2.3.tar.gz",
     }
   end
-  let(:non_github_url) { "https://brew.sh/test" }
+
   let(:generated) do
     data = {
       def_rest:  {
@@ -35,6 +35,7 @@ RSpec.describe Homebrew::Livecheck::Strategy::GithubLatest do
     data[:brew_graphql] = data[:brew_rest].merge({ url: graphql_url })
     data
   end
+
   # For the sake of brevity, this is a limited subset of the information found
   # in release objects in a response from the GitHub API.
   let(:content) do
@@ -44,16 +45,17 @@ RSpec.describe Homebrew::Livecheck::Strategy::GithubLatest do
       }
     JSON
   end
-  let(:matches) { ["1.2.3"] }
 
+  def non_github_url = "https://brew.sh/test"
   describe "::match?" do
     it "returns true for a GitHub release artifact URL" do
       expect(github_latest.match?(github_urls[:release_asset])).to be true
     end
 
-    it "returns true for a GitHub tag archive URL" do
-      expect(github_latest.match?(github_urls[:short_tag_archive])).to be true
-      expect(github_latest.match?(github_urls[:long_tag_archive])).to be true
+    test_each([:short_tag_archive, :long_tag_archive]) do |type|
+      it "returns true for a GitHub tag archive URL (#{type})" do
+        expect(github_latest.match?(github_urls[type])).to be(true)
+      end
     end
 
     it "returns true for a GitHub repository upload URL" do
@@ -71,8 +73,10 @@ RSpec.describe Homebrew::Livecheck::Strategy::GithubLatest do
     end
 
     it "returns a hash containing a url and regex for a GitHub tag archive URL" do
-      expect(github_latest.generate_input_values(github_urls[:short_tag_archive])).to eq(generated[:def_rest])
-      expect(github_latest.generate_input_values(github_urls[:long_tag_archive])).to eq(generated[:def_rest])
+      expect([
+        github_latest.generate_input_values(github_urls[:short_tag_archive]),
+        github_latest.generate_input_values(github_urls[:long_tag_archive]),
+      ]).to all(eq(generated[:def_rest]))
     end
 
     it "returns a hash containing a url and regex for a GitHub repository upload URL" do
@@ -100,9 +104,9 @@ RSpec.describe Homebrew::Livecheck::Strategy::GithubLatest do
   end
 
   describe "::find_versions" do
-    let(:match_data) do
+    subject(:match_data) do
       base = {
-        matches: matches.to_h { |v| [v, Version.new(v)] },
+        matches: ["1.2.3"].to_h { |v| [v, Version.new(v)] },
         regex:   Homebrew::Livecheck::Strategy::GithubReleases::DEFAULT_REGEX,
         url:     generated[:brew_rest][:url],
       }
@@ -117,8 +121,6 @@ RSpec.describe Homebrew::Livecheck::Strategy::GithubLatest do
         cached_default:  base.merge({ matches: {}, cached: true }),
       }
     end
-
-    let(:brew_regex) { /^v?(\d+(?:\.\d+)+)$/i }
 
     it "finds versions in content fetched from the REST API" do
       allow(GitHub::API).to receive_messages(credentials: nil, open_rest: content)
@@ -171,10 +173,16 @@ RSpec.describe Homebrew::Livecheck::Strategy::GithubLatest do
 
       expect(github_latest.find_versions(url: github_urls[:brew_tag_archive], content:))
         .to eq(match_data[:cached])
+    end
 
-      # This `strategy` block is unnecessary but it's intended to test using a
-      # regex in a `strategy` block.
-      expect(
+    context "with a strategy block" do
+      let(:brew_regex) { /^v?(\d+(?:\.\d+)+)$/i }
+
+      let(:matched_versions) do
+        allow(GitHub::API).to receive(:credentials).and_return(nil)
+
+        # This `strategy` block is unnecessary but it's intended to test using a
+        # regex in a `strategy` block.
         github_latest.find_versions(
           url:     github_urls[:brew_tag_archive],
           regex:   brew_regex,
@@ -184,8 +192,12 @@ RSpec.describe Homebrew::Livecheck::Strategy::GithubLatest do
           next if match.blank?
 
           match[1]
-        end,
-      ).to eq(match_data[:cached].merge({ regex: brew_regex }))
+        end
+      end
+
+      it "finds versions in provided content" do
+        expect(matched_versions).to eq(match_data[:cached].merge({ regex: brew_regex }))
+      end
     end
 
     it "raises an error when `HOMEBREW_NO_GITHUB_API` is set and an API request would be made" do

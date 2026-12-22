@@ -35,14 +35,7 @@ RSpec.describe Utils::Autoremove do
       end
     end
 
-    let(:formulae) do
-      [
-        formula_with_deps,
-        first_formula_dep,
-        second_formula_dep,
-        formula_is_build_dep,
-      ]
-    end
+    def formulae = [formula_with_deps, first_formula_dep, second_formula_dep, formula_is_build_dep]
 
     let(:tab_from_keg) { instance_double(Tab) }
 
@@ -111,7 +104,7 @@ RSpec.describe Utils::Autoremove do
     end
 
     context "when tab has runtime_dependencies data" do
-      it "uses tab dep names without calling installed_runtime_formula_dependencies" do
+      it "uses tab dep names without calling installed_runtime_formula_dependencies", :aggregate_failures do
         allow(tab_from_keg).to receive_messages(
           runtime_dependencies: [{ "full_name" => "one" }, { "full_name" => "two" }], poured_from_bottle: true,
         )
@@ -147,10 +140,7 @@ RSpec.describe Utils::Autoremove do
     context "when a build dependency loads as a different object" do
       it "matches it by name" do
         allow(tab_from_keg).to receive(:poured_from_bottle).and_return(false)
-        different_object = formula "three" do
-          T.bind(self, T.class_of(Formula))
-          url "three-1.1"
-        end
+        different_object = formula("three", url: "three-1.1")
         allow(Formulary).to receive(:factory).with("three", { warn: false }).and_return(different_object)
 
         expect(described_class.formulae_with_no_formula_dependents(formulae))
@@ -159,15 +149,16 @@ RSpec.describe Utils::Autoremove do
     end
 
     context "when a build dependency is in multiple taps" do
-      it "matches it by the names it resolves to" do
+      before do
         allow(tab_from_keg).to receive(:poured_from_bottle).and_return(false)
         allow(formula_with_deps).to receive(:deps).and_return([Dependency.new("old-three", [:build])])
         loader = Formulary::FormulaLoader.new("three", Pathname("three.rb"))
         allow(Formulary).to receive(:factory).with("old-three", { warn: false })
                                              .and_raise(TapFormulaAmbiguityError.new("old-three", [loader]))
+      end
 
-        expect(described_class.formulae_with_no_formula_dependents(formulae))
-          .to eq([formula_with_deps])
+      it "matches it by the names it resolves to" do
+        expect(described_class.formulae_with_no_formula_dependents(formulae)).to eq([formula_with_deps])
       end
     end
   end
@@ -240,23 +231,9 @@ RSpec.describe Utils::Autoremove do
       RUBY
     end
 
-    let(:first_cask_no_deps) do
-      Cask::CaskLoader.from_content(+<<-RUBY)
-        cask "green" do
-        end
-      RUBY
+    let(:casks_no_deps) do
+      %w[green purple].map { |token| Cask::CaskLoader.from_content(%Q(cask "#{token}" do\nend)) }
     end
-
-    let(:second_cask_no_deps) do
-      Cask::CaskLoader.from_content(+<<-RUBY)
-        cask "purple" do
-        end
-      RUBY
-    end
-
-    let(:casks_no_deps) { [first_cask_no_deps, second_cask_no_deps] }
-    let(:casks_one_dep) { [first_cask_no_deps, second_cask_no_deps, cask_one_dep] }
-    let(:casks_multiple_deps) { [first_cask_no_deps, second_cask_no_deps, cask_multiple_deps] }
   end
 
   describe "::cask_dependent_formula_names" do
@@ -268,12 +245,12 @@ RSpec.describe Utils::Autoremove do
     end
 
     specify "one dependent" do
-      expect(described_class.cask_dependent_formula_names(casks_one_dep, formulae))
+      expect(described_class.cask_dependent_formula_names([*casks_no_deps, cask_one_dep], formulae))
         .to contain_exactly("two")
     end
 
     specify "multiple dependents" do
-      expect(described_class.cask_dependent_formula_names(casks_multiple_deps, formulae))
+      expect(described_class.cask_dependent_formula_names([*casks_no_deps, cask_multiple_deps], formulae))
         .to contain_exactly("zero", "one", "two")
     end
   end

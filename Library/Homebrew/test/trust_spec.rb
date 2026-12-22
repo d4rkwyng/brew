@@ -7,6 +7,8 @@ require "tap"
 require "trust"
 
 RSpec.describe Homebrew::Trust, :trust_store do
+  after { FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty" }
+
   it "lets HOMEBREW_NO_REQUIRE_TAP_TRUST override HOMEBREW_REQUIRE_TAP_TRUST" do
     allow(Homebrew::EnvConfig).to receive(:odeprecated)
     with_env(HOMEBREW_REQUIRE_TAP_TRUST: "1", HOMEBREW_NO_REQUIRE_TAP_TRUST: "1") do
@@ -14,7 +16,7 @@ RSpec.describe Homebrew::Trust, :trust_store do
     end
   end
 
-  it "trusts third-party taps" do
+  it "trusts third-party taps", :aggregate_failures do
     tap = Tap.fetch("thirdparty", "foo")
 
     expect(described_class.trusted_tap?(tap)).to be(false)
@@ -22,38 +24,40 @@ RSpec.describe Homebrew::Trust, :trust_store do
     described_class.trust!(:tap, "thirdparty/foo")
 
     expect(described_class.trusted_tap?(tap)).to be(true)
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
   end
 
-  it "does not trust a custom-remote tap by its name but does by its remote URL" do
-    tap = Tap.fetch("thirdparty", "custom")
-    tap.path.mkpath
-    system "git", "-C", tap.path.to_s, "init"
-    system "git", "-C", tap.path.to_s, "remote", "add", "origin", "https://gitlab.com/other/repo"
+  describe ".trusted_tap?" do
+    sig { returns(Tap) }
+    let(:test_tap) { Tap.fetch("thirdparty", "custom") }
 
-    described_class.trust!(:tap, "thirdparty/custom")
-    expect(described_class.trusted_tap?(tap)).to be(false)
+    before do
+      test_tap.path.mkpath
+      system "git", "-C", test_tap.path.to_s, "init"
+      system "git", "-C", test_tap.path.to_s, "remote", "add", "origin", "https://gitlab.com/other/repo"
 
-    described_class.trust!(:tap, "https://gitlab.com/other/repo")
-    expect(described_class.trusted_tap?(tap)).to be(true)
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+      described_class.trust!(:tap, "thirdparty/custom")
+    end
+
+    it "does not trust a custom-remote tap by its name but does by its remote URL", :aggregate_failures do
+      expect(described_class.trusted_tap?(test_tap)).to be(false)
+
+      described_class.trust!(:tap, "https://gitlab.com/other/repo")
+      expect(described_class.trusted_tap?(test_tap)).to be(true)
+    end
   end
 
-  it "trusts a custom-remote tap passed as a Tap object" do
-    tap = Tap.fetch("thirdparty", "custom")
-    tap.path.mkpath
-    system "git", "-C", tap.path.to_s, "init"
-    system "git", "-C", tap.path.to_s, "remote", "add", "origin", "https://gitlab.com/other/repo"
+  context "with a custom-remote tap passed as a Tap object" do
+    sig { returns(Tap) }
+    let(:test_tap) { Tap.fetch("thirdparty", "custom") }
 
-    described_class.trust!(:tap, tap)
-    expect(described_class.trusted_tap?(tap)).to be(true)
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+    it "trusts the tap" do
+      test_tap.path.mkpath
+      system "git", "-C", test_tap.path.to_s, "init"
+      system "git", "-C", test_tap.path.to_s, "remote", "add", "origin", "https://gitlab.com/other/repo"
+
+      described_class.trust!(:tap, test_tap)
+      expect(described_class.trusted_tap?(test_tap)).to be(true)
+    end
   end
 
   it "rejects a Tap object for a non-tap trust type" do
@@ -82,31 +86,26 @@ RSpec.describe Homebrew::Trust, :trust_store do
     described_class.trust!(:tap, "https://gitlab.com/other/repo")
     type, trust_name = described_class.target("https://gitlab.com/other/repo", type: :tap, include_existing: true)
     removed = described_class.untrust!(type, trust_name)
-    expect(removed).to be(true)
-    expect(described_class.trusted_entries(:tap)).not_to include("https://gitlab.com/other/repo")
-  ensure
-    described_class.clear!(:tap)
+    expect([removed, described_class.trusted_entries(:tap)])
+      .to match([be(true), exclude("https://gitlab.com/other/repo")])
   end
 
-  it "invalidates old tap trust entries after a redirect" do
-    described_class.trust!(:tap, "thirdparty/foo")
-    described_class.trust!(:tap, "https://gitlab.com/old/repo")
-    described_class.trust!(:formula, "thirdparty/foo/bar")
-    described_class.trust!(:cask, "thirdparty/foo/baz")
-    described_class.trust!(:command, "thirdparty/foo/hello")
+  context "with trusted items from a redirected tap" do
+    before do
+      described_class.trust!(:tap, "thirdparty/foo")
+      described_class.trust!(:tap, "https://gitlab.com/old/repo")
+      described_class.trust!(:formula, "thirdparty/foo/bar")
+      described_class.trust!(:cask, "thirdparty/foo/baz")
+      described_class.trust!(:command, "thirdparty/foo/hello")
+    end
 
-    expect(described_class.invalidate_tap_references!("thirdparty/foo",
-                                                      remote: "https://gitlab.com/old/repo")).to be(true)
+    after { [:tap, :formula, :cask, :command].each { |type| described_class.clear!(type) } }
 
-    expect(described_class.trusted_entries(:tap)).to be_empty
-    expect(described_class.trusted_entries(:formula)).to be_empty
-    expect(described_class.trusted_entries(:cask)).to be_empty
-    expect(described_class.trusted_entries(:command)).to be_empty
-  ensure
-    described_class.clear!(:tap)
-    described_class.clear!(:formula)
-    described_class.clear!(:cask)
-    described_class.clear!(:command)
+    it "invalidates the old trust entries", :aggregate_failures do
+      expect(described_class.invalidate_tap_references!("thirdparty/foo",
+                                                        remote: "https://gitlab.com/old/repo")).to be(true)
+      expect([:tap, :formula, :cask, :command].map { |type| described_class.trusted_entries(type) }).to all(be_empty)
+    end
   end
 
   it "infers tap type for a remote URL argument" do
@@ -119,35 +118,37 @@ RSpec.describe Homebrew::Trust, :trust_store do
     expect(result).to eq([:tap, "git@gitlab.com:other/repo"])
   end
 
-  it "rejects a bare @-string rather than trusting it as a tap" do
+  it "rejects a bare @-string rather than trusting it as a tap", :aggregate_failures do
     expect { described_class.target("foo@bar") }
       .to raise_error(UsageError, /fully-qualified/)
     expect(described_class.trusted_entries(:tap)).to be_empty
   end
 
-  it "rejects a bare @-string even with an explicit tap type" do
+  it "rejects a bare @-string even with an explicit tap type", :aggregate_failures do
     expect { described_class.target("not@valid", type: :tap) }
       .to raise_error(UsageError, /Invalid tap name/)
     expect(described_class.trusted_entries(:tap)).to be_empty
   end
 
-  it "trusts custom-remote tap items by remote but still resolves existing entries to untrust" do
-    tap = Tap.fetch("thirdparty", "custom")
-    tap.path.mkpath
-    system "git", "-C", tap.path.to_s, "init"
-    system "git", "-C", tap.path.to_s, "remote", "add", "origin", "https://gitlab.com/other/repo"
+  describe ".target" do
+    before do
+      tap = Tap.fetch("thirdparty", "custom")
+      tap.path.mkpath
+      system "git", "-C", tap.path.to_s, "init"
+      system "git", "-C", tap.path.to_s, "remote", "add", "origin", "https://gitlab.com/other/repo"
 
-    described_class.trust!(*described_class.target("thirdparty/custom/bar", type: :formula))
+      described_class.trust!(*described_class.target("thirdparty/custom/bar", type: :formula))
+    end
 
-    expect(described_class.trusted?(:formula, "thirdparty/custom/bar")).to be(true)
-    expect(described_class.trusted_entries(:formula)).to contain_exactly("https://gitlab.com/other/repo/bar")
+    it "trusts custom-remote tap items by remote but still resolves existing entries to untrust",
+       :aggregate_failures do
+      expect(described_class.trusted?(:formula, "thirdparty/custom/bar")).to be(true)
+      expect(described_class.trusted_entries(:formula)).to contain_exactly("https://gitlab.com/other/repo/bar")
 
-    described_class.trust!(:formula, "thirdparty/custom/legacy")
-    expect(described_class.target("thirdparty/custom/legacy", type: :formula, include_existing: true))
-      .to eq([:formula, "thirdparty/custom/legacy"])
-  ensure
-    described_class.clear!(:formula)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+      described_class.trust!(:formula, "thirdparty/custom/legacy")
+      expect(described_class.target("thirdparty/custom/legacy", type: :formula, include_existing: true))
+        .to eq([:formula, "thirdparty/custom/legacy"])
+    end
   end
 
   it "keys an item by a declared custom remote before the tap is installed" do
@@ -180,15 +181,12 @@ RSpec.describe Homebrew::Trust, :trust_store do
 
     expect(described_class.trusted?(:formula, "trustedformulae/foo/bar")).to be(true)
   ensure
-    described_class.clear!(:tap)
     FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"trustedformulae"
   end
 
   it "ignores a trust file with a non-object JSON root" do
     trust_file = T.let(nil, T.nilable(Pathname))
-    trust_file = described_class.trust_file
-    trust_file.dirname.mkpath
-    trust_file.write("[]")
+    trust_file = write_test_file(described_class.trust_file, "[]")
 
     expect(described_class.trusted?(:tap, "thirdparty/foo")).to be(false)
   ensure
@@ -200,23 +198,25 @@ RSpec.describe Homebrew::Trust, :trust_store do
     sudo_home = Pathname(TEST_TMPDIR)/"sudo-home"
     allow(Dir).to receive(:home).with(ENV.fetch("USER")).and_return(root_home.to_s)
 
-    with_env(HOMEBREW_USER_CONFIG_HOME: root_home/".homebrew") do
-      expect(described_class.trust_file(home: sudo_home)).to eq(sudo_home/".homebrew/trust.json")
-    end
+    ENV["HOMEBREW_USER_CONFIG_HOME"] = (root_home/".homebrew").to_s
+    expect(described_class.trust_file(home: sudo_home)).to eq(sudo_home/".homebrew/trust.json")
   end
 
-  it "keeps the configured trust file path when it is not home-based" do
-    root_home = Pathname(TEST_TMPDIR)/"root-home"
-    sudo_home = Pathname(TEST_TMPDIR)/"sudo-home"
-    config_home = Pathname(TEST_TMPDIR)/"xdg-config/homebrew"
-    allow(Dir).to receive(:home).with(ENV.fetch("USER")).and_return(root_home.to_s)
+  context "when it is not home-based" do
+    sig { returns(Pathname) }
+    let!(:root_home) { Pathname(TEST_TMPDIR)/"root-home" }
 
-    with_env(HOMEBREW_USER_CONFIG_HOME: config_home) do
+    it "keeps the configured trust file path" do
+      sudo_home = Pathname(TEST_TMPDIR)/"sudo-home"
+      config_home = Pathname(TEST_TMPDIR)/"xdg-config/homebrew"
+      allow(Dir).to receive(:home).with(ENV.fetch("USER")).and_return(root_home.to_s)
+
+      ENV["HOMEBREW_USER_CONFIG_HOME"] = config_home.to_s
       expect(described_class.trust_file(home: sudo_home)).to eq(config_home/"trust.json")
     end
   end
 
-  it "falls back to the current home when USER cannot be looked up" do
+  it "falls back to the current home when USER cannot be looked up", :aggregate_failures do
     home = Pathname(TEST_TMPDIR)/"home"
 
     with_env(USER: "nonexistent_user_zzz", HOME: home, HOMEBREW_USER_CONFIG_HOME: home/".homebrew") do
@@ -225,28 +225,32 @@ RSpec.describe Homebrew::Trust, :trust_store do
     end
   end
 
-  it "trusts a GitHub SSH-remote tap by its name" do
-    tap = Tap.fetch("thirdparty", "foo")
-    tap.path.mkpath
-    system "git", "-C", tap.path.to_s, "init"
-    system "git", "-C", tap.path.to_s, "remote", "add", "origin", "git@github.com:thirdparty/homebrew-foo"
-    # Guard the setup so the test genuinely exercises SSH-vs-HTTPS equivalence: a
-    # remote-less tap would also be trusted by name, passing for the wrong reason.
-    expect(tap.remote).to eq("git@github.com:thirdparty/homebrew-foo")
+  context "with a tap with a GitHub SSH remote" do
+    sig { returns(Tap) }
+    let(:test_tap) { Tap.fetch("thirdparty", "foo") }
 
-    described_class.trust!(:tap, "thirdparty/foo")
+    before do
+      test_tap.path.mkpath
+      system "git", "-C", test_tap.path.to_s, "init"
+      system "git", "-C", test_tap.path.to_s, "remote", "add", "origin", "git@github.com:thirdparty/homebrew-foo"
+    end
 
-    expect(described_class.trusted_tap?(tap)).to be(true)
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+    it "trusts the tap by name", :aggregate_failures do
+      # Guard the setup so the test genuinely exercises SSH-vs-HTTPS equivalence: a
+      # remote-less tap would also be trusted by name, passing for the wrong reason.
+      expect(test_tap.remote).to eq("git@github.com:thirdparty/homebrew-foo")
+
+      described_class.trust!(:tap, "thirdparty/foo")
+
+      expect(described_class.trusted_tap?(test_tap)).to be(true)
+    end
   end
 
   it "untrusts third-party taps" do
     described_class.trust!(:tap, "thirdparty/foo")
 
-    expect(described_class.untrust!(:tap, "thirdparty/foo")).to be(true)
-    expect(described_class.trusted?(:tap, "thirdparty/foo")).to be(false)
+    expect([described_class.untrust!(:tap, "thirdparty/foo"), described_class.trusted?(:tap, "thirdparty/foo")])
+      .to match([be(true), be(false)])
   ensure
     described_class.clear!(:tap)
   end
@@ -259,53 +263,63 @@ RSpec.describe Homebrew::Trust, :trust_store do
     end.each(&:join)
 
     expect(described_class.trusted_entries(:formula)).to match_array(names)
-  ensure
-    described_class.clear!(:formula)
   end
 
-  it "trusts fully-qualified formulae and casks" do
-    tap = Tap.fetch("qualified", "foo")
-    allow(Homebrew).to receive(:running_command).and_return("install")
-    stub_const("ARGV", ["qualified/foo/bar", "qualified/foo/BAZ"])
-    tap.formula_dir.mkpath
-    tap.cask_dir.mkpath
-    (tap.formula_dir/"bar.rb").write("class Bar < Formula; end\n")
-    (tap.cask_dir/"baz.rb").write("cask 'baz'\n")
-    FileUtils.touch tap.cask_dir/"bar.rb"
+  context "when installing fully qualified items from a tap" do
+    sig { returns(Tap) }
+    let(:tap) { Tap.fetch("qualified", "foo") }
 
-    without_partial_double_verification do
-      expect($stderr).to receive(:ohai).with("Trusted formula qualified/foo/bar").ordered
-      expect($stderr).to receive(:ohai).with("Trusted cask qualified/foo/baz").ordered
+    before do
+      allow(Homebrew).to receive(:running_command).and_return("install")
+      stub_const("ARGV", ["qualified/foo/bar", "qualified/foo/BAZ"])
+      write_test_file(tap.formula_dir/"bar.rb", "class Bar < Formula; end\n")
+      write_test_file(tap.cask_dir/"baz.rb", "cask 'baz'\n")
+      FileUtils.touch tap.cask_dir/"bar.rb"
+      without_partial_double_verification { allow($stderr).to receive(:ohai) }
+    end
 
+    after do
+      described_class.clear!(:formula)
+      described_class.clear!(:cask)
+      FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"qualified"
+    end
+
+    it "announces each trusted item in order", :aggregate_failures do
+      without_partial_double_verification do
+        expect($stderr).to receive(:ohai).with("Trusted formula qualified/foo/bar").ordered
+        expect($stderr).to receive(:ohai).with("Trusted cask qualified/foo/baz").ordered
+
+        described_class.trust_fully_qualified_items!(ARGV)
+      end
+    end
+
+    it "trusts only the requested formula and cask", :aggregate_failures do
       described_class.trust_fully_qualified_items!(ARGV)
+      expect(described_class.trusted?(:formula, "qualified/foo/bar")).to be(true)
+      expect(described_class.trusted?(:cask, "qualified/foo/baz")).to be(true)
+      expect { described_class.require_trusted_cask!("bar", tap.cask_dir/"bar.rb") }
+        .to raise_error(Homebrew::UntrustedTapError)
     end
-
-    expect(described_class.trusted?(:formula, "qualified/foo/bar")).to be(true)
-    expect(described_class.trusted?(:cask, "qualified/foo/baz")).to be(true)
-    expect { described_class.require_trusted_cask!("bar", tap.cask_dir/"bar.rb") }
-      .to raise_error(Homebrew::UntrustedTapError)
-  ensure
-    described_class.clear!(:formula)
-    described_class.clear!(:cask)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"qualified"
   end
 
-  it "does not trust missing fully-qualified formulae or casks" do
-    tap = Tap.fetch("thirdparty", "foo")
-    allow(Homebrew).to receive(:running_command).and_return("install")
+  describe ".trusted_formula_file?" do
+    sig { returns(Tap) }
+    let!(:test_tap) { Tap.fetch("thirdparty", "foo") }
 
-    described_class.trust_fully_qualified_items!(["thirdparty/foo/bar"], type: :formula)
-    described_class.trust_fully_qualified_items!(["thirdparty/foo/baz"], type: :cask)
+    before do
+      allow(Homebrew).to receive(:running_command).and_return("install")
 
-    expect(described_class.trusted?(:formula, "thirdparty/foo/bar")).to be(false)
-    expect(described_class.trusted?(:cask, "thirdparty/foo/baz")).to be(false)
-    described_class.with_formula_options("thirdparty/foo/bar") do
-      expect(described_class.trusted_formula_file?(tap.formula_dir/"bar.rb")).to be(false)
+      described_class.trust_fully_qualified_items!(["thirdparty/foo/bar"], type: :formula)
+      described_class.trust_fully_qualified_items!(["thirdparty/foo/baz"], type: :cask)
     end
-  ensure
-    described_class.clear!(:formula)
-    described_class.clear!(:cask)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+
+    it "does not trust missing fully-qualified formulae or casks", :aggregate_failures do
+      expect(described_class.trusted?(:formula, "thirdparty/foo/bar")).to be(false)
+      expect(described_class.trusted?(:cask, "thirdparty/foo/baz")).to be(false)
+      described_class.with_formula_options("thirdparty/foo/bar") do
+        expect(described_class.trusted_formula_file?(test_tap.formula_dir/"bar.rb")).to be(false)
+      end
+    end
   end
 
   shared_examples "a fully qualified formula alias or rename" do |name|
@@ -340,10 +354,6 @@ RSpec.describe Homebrew::Trust, :trust_store do
       tap.alias_dir.mkpath
       (tap.alias_dir/"23bar").make_relative_symlink(formula_path)
       (tap.path/"formula_renames.json").write(JSON.generate({ "oldbar" => "bar" }))
-    end
-
-    after do
-      FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
     end
 
     it "refuses to load an untrusted formula through an alias or rename" do
@@ -463,15 +473,19 @@ RSpec.describe Homebrew::Trust, :trust_store do
         .to raise_error(Homebrew::UntrustedTapError)
     end
 
-    it "does not allow a formula symlinked into another tap" do
-      target_path = Tap.fetch("thirdparty", "other").formula_dir/"bar.rb"
-      target_path.dirname.mkpath
-      FileUtils.mv formula_path, target_path
-      formula_path.make_relative_symlink(target_path)
-      ARGV.replace([full_name])
+    context "with a formula symlinked into another tap" do
+      before do
+        target_path = Tap.fetch("thirdparty", "other").formula_dir/"bar.rb"
+        target_path.dirname.mkpath
+        FileUtils.mv formula_path, target_path
+        formula_path.make_relative_symlink(target_path)
+        ARGV.replace([full_name])
+      end
 
-      expect { Formulary.factory(full_name, warn: false) }
-        .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/other/bar})
+      it "rejects the formula" do
+        expect { Formulary.factory(full_name, warn: false) }
+          .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/other/bar})
+      end
     end
 
     it "does not trust a missing formula" do
@@ -482,17 +496,21 @@ RSpec.describe Homebrew::Trust, :trust_store do
       expect(described_class.trusted_entries(:formula)).to be_empty
     end
 
-    it "requires new canonical trust when the explicitly named target changes" do
-      described_class.trust!(*described_class.target("#{tap.name}/bar", type: :formula))
-      (tap.formula_dir/"other.rb").write("raise 'must not evaluate the new target'\n")
-      (tap.alias_dir/"23bar").unlink
-      (tap.alias_dir/"23bar").make_relative_symlink(tap.formula_dir/"other.rb")
-      (tap.path/"formula_renames.json").write(JSON.generate({ "oldbar" => "other" }))
-      tap.clear_cache
-      ARGV.replace([full_name])
+    context "when the explicitly named target changes" do
+      before do
+        described_class.trust!(*described_class.target("#{tap.name}/bar", type: :formula))
+        (tap.formula_dir/"other.rb").write("raise 'must not evaluate the new target'\n")
+        (tap.alias_dir/"23bar").unlink
+        (tap.alias_dir/"23bar").make_relative_symlink(tap.formula_dir/"other.rb")
+        (tap.path/"formula_renames.json").write(JSON.generate({ "oldbar" => "other" }))
+        tap.clear_cache
+        ARGV.replace([full_name])
+      end
 
-      expect { Formulary.factory(full_name, warn: false) }
-        .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/foo/other})
+      it "requires new canonical trust" do
+        expect { Formulary.factory(full_name, warn: false) }
+          .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/foo/other})
+      end
     end
 
     it "does not use another remote's metadata for a declared remote" do
@@ -513,29 +531,35 @@ RSpec.describe Homebrew::Trust, :trust_store do
   it_behaves_like "a fully qualified formula alias or rename", "23bar"
   it_behaves_like "a fully qualified formula alias or rename", "oldbar"
 
-  it "does not follow cross-tap migrations" do
-    tap = Tap.fetch("thirdparty", "foo")
-    tap.path.mkpath
-    (tap.path/"tap_migrations.json").write(JSON.generate({ "migrated" => "thirdparty/other/bar" }))
-    target_path = Tap.fetch("thirdparty", "other").formula_dir/"bar.rb"
-    target_path.dirname.mkpath
-    target_path.write("raise 'must not evaluate migrated formula'\n")
-    old_argv = ARGV.dup
-    ARGV.replace(["#{tap.name}/migrated"])
-    described_class.trust_fully_qualified_items!(ARGV)
+  context "with cross-tap migrations" do
+    sig { returns(T::Array[String]) }
+    let(:old_argv) { ARGV.dup }
 
-    expect { Formulary.factory(ARGV.fetch(0), warn: false) }
-      .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/other/bar})
-  ensure
-    ARGV.replace(old_argv) if old_argv
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+    before do
+      tap = Tap.fetch("thirdparty", "foo")
+      tap.path.mkpath
+      (tap.path/"tap_migrations.json").write(JSON.generate({ "migrated" => "thirdparty/other/bar" }))
+      target_path = Tap.fetch("thirdparty", "other").formula_dir/"bar.rb"
+      target_path.dirname.mkpath
+      target_path.write("raise 'must not evaluate migrated formula'\n")
+      old_argv
+      ARGV.replace(["#{tap.name}/migrated"])
+    end
+
+    after { ARGV.replace(old_argv) if old_argv }
+
+    it "does not follow them" do
+      described_class.trust_fully_qualified_items!(ARGV)
+
+      expect { Formulary.factory(ARGV.fetch(0), warn: false) }
+        .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/other/bar})
+    end
   end
 
   it "does not report taps with trusted entries as wholly untrusted" do
-    allow(described_class).to receive(:untrusted_taps)
-      .and_return([
-        instance_double(Tap, name: "thirdparty/foo", reference: "thirdparty/foo", uses_custom_remote?: false),
-      ])
+    allow(described_class).to receive(:untrusted_taps).and_return([
+      instance_double(Tap, name: "thirdparty/foo", reference: "thirdparty/foo", uses_custom_remote?: false),
+    ])
     described_class.trust!(:formula, "thirdparty/foo/bar")
 
     expect(described_class.wholly_untrusted_taps).to be_empty
@@ -552,265 +576,320 @@ RSpec.describe Homebrew::Trust, :trust_store do
     described_class.clear!(:tap)
   end
 
-  it "creates the trust store directory with user-only permissions" do
-    trust_file = described_class.trust_file
-    FileUtils.rm_rf trust_file.dirname
-    old_umask = T.let(nil, T.nilable(Integer))
-    old_umask = File.umask(0002)
+  sig { returns(Pathname) }
+  def trust_file = described_class.trust_file
 
-    described_class.trust!(:tap, "thirdparty/foo")
+  context "with a permissive umask" do
+    sig { returns(Integer) }
+    let!(:old_umask) do
+      FileUtils.rm_rf trust_file.dirname
+      File.umask(0002)
+    end
 
-    expect(trust_file.dirname.stat.mode & 0777).to eq(0700)
-  ensure
-    File.umask(old_umask) if old_umask
-    described_class.clear!(:tap)
+    after do
+      File.umask(old_umask)
+      described_class.clear!(:tap)
+    end
+
+    it "creates the trust store directory with user-only permissions" do
+      described_class.trust!(:tap, "thirdparty/foo")
+      expect(trust_file.dirname.stat.mode & 0777).to eq(0700)
+    end
   end
 
-  it "rejects a trust store in a group-writable directory" do
-    trust_file = T.let(nil, T.nilable(Pathname))
-    trust_file = described_class.trust_file
-    trust_file.dirname.chmod(0770)
+  context "with a group-writable directory" do
+    before { trust_file.dirname.chmod(0770) }
 
-    expect { described_class.trust!(:tap, "thirdparty/foo") }
-      .to raise_error(Homebrew::InsecureTrustStoreError, /Refusing to write insecure trust store/)
-  ensure
-    if trust_file
+    after do
       trust_file.dirname.chmod(0700) if trust_file.dirname.exist?
       FileUtils.rm_f trust_file
     end
+
+    it "rejects the trust store" do
+      expect { described_class.trust!(:tap, "thirdparty/foo") }
+        .to raise_error(Homebrew::InsecureTrustStoreError, /Refusing to write insecure trust store/)
+    end
   end
 
-  it "rejects a group-writable trust store" do
-    trust_file = T.let(nil, T.nilable(Pathname))
-    trust_file = described_class.trust_file
-    trust_file.write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
-    trust_file.chmod(0660)
+  context "with a group-writable trust store" do
+    before do
+      trust_file.write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
+      trust_file.chmod(0660)
+    end
 
-    expect { described_class.trust!(:tap, "thirdparty/bar") }
-      .to raise_error(Homebrew::InsecureTrustStoreError, /Refusing to write insecure trust store/)
-  ensure
-    trust_file.chmod(0600) if trust_file&.exist?
-    FileUtils.rm_f trust_file if trust_file
+    after do
+      trust_file.chmod(0600) if trust_file.exist?
+      FileUtils.rm_f trust_file
+    end
+
+    it "rejects writes" do
+      expect { described_class.trust!(:tap, "thirdparty/bar") }
+        .to raise_error(Homebrew::InsecureTrustStoreError, /Refusing to write insecure trust store/)
+    end
   end
 
-  it "writes a symlinked trust store through to its target" do
-    trust_file = described_class.trust_file
-    target_dir = T.let(nil, T.nilable(Pathname))
-    target_dir = Pathname(TEST_TMPDIR)/"trust-target"
-    target_dir.mkpath
-    target_file = target_dir/"trust.json"
-    target_file.write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
-    FileUtils.ln_s target_file, trust_file
+  context "with a symlinked trust store" do
+    sig { returns(Pathname) }
+    let(:target_dir) { Pathname(TEST_TMPDIR)/"trust-target" }
 
-    described_class.trust!(:tap, "thirdparty/bar")
+    before { target_dir.mkpath }
+    after { FileUtils.rm_rf target_dir }
 
-    expect(trust_file).to be_a_symlink
-    expect(JSON.parse(target_file.read).fetch("trustedtaps")).to eq(["thirdparty/bar", "thirdparty/foo"])
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf target_dir if target_dir
+    context "with a regular target" do
+      sig { returns(Pathname) }
+      let(:target_file) { target_dir/"trust.json" }
+
+      before do
+        target_file.write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
+        FileUtils.ln_s target_file, trust_file
+      end
+
+      it "writes through to the target" do
+        described_class.trust!(:tap, "thirdparty/bar")
+
+        expect([trust_file, JSON.parse(target_file.read).fetch("trustedtaps")])
+          .to match([be_a_symlink, eq(["thirdparty/bar", "thirdparty/foo"])])
+      end
+    end
+
+    context "with a group-writable target directory" do
+      after { target_dir.chmod(0700) if target_dir.exist? }
+
+      before do
+        target_dir.chmod(0770)
+        FileUtils.ln_s target_dir/"trust.json", trust_file
+      end
+
+      it "rejects the group-writable directory" do
+        expect { described_class.trust!(:tap, "thirdparty/foo") }
+          .to raise_error(Homebrew::InsecureTrustStoreError, /Refusing to write insecure trust store/)
+      end
+    end
+
+    context "with a second symlink" do
+      before do
+        FileUtils.ln_s target_dir/"real-trust.json", target_dir/"trust.json"
+        FileUtils.ln_s target_dir/"trust.json", trust_file
+      end
+
+      it "rejects the second symlink" do
+        expect { described_class.trust!(:tap, "thirdparty/foo") }
+          .to raise_error(Homebrew::InsecureTrustStoreError, /Refusing to write insecure trust store/)
+      end
+    end
   end
 
-  it "rejects a symlinked trust store in a group-writable directory" do
-    trust_file = described_class.trust_file
-    target_dir = T.let(nil, T.nilable(Pathname))
-    target_dir = Pathname(TEST_TMPDIR)/"trust-target"
-    target_dir.mkpath
-    target_dir.chmod(0770)
-    FileUtils.ln_s target_dir/"trust.json", trust_file
+  context "with a third-party tap" do
+    sig { returns(Pathname) }
+    let(:formula_path) do
+      described_class.clear!(:tap)
+      tap = Tap.fetch("thirdparty", "foo")
+      tap.formula_dir/"default-trust.rb"
+    end
 
-    expect { described_class.trust!(:tap, "thirdparty/foo") }
-      .to raise_error(Homebrew::InsecureTrustStoreError, /Refusing to write insecure trust store/)
-  ensure
-    target_dir.chmod(0700) if target_dir&.exist?
-    FileUtils.rm_rf target_dir if target_dir
+    after { described_class.clear!(:tap) }
+
+    it "requires trust by default", :aggregate_failures do
+      formula_path.dirname.mkpath
+
+      expect { described_class.require_trusted_formula!("default-trust", formula_path) }
+        .to raise_error(Homebrew::UntrustedTapError)
+
+      expect(described_class.trusted?(:tap, "thirdparty/foo")).to be(false)
+    end
   end
 
-  it "rejects a symlinked trust store pointing to another symlink" do
-    trust_file = described_class.trust_file
-    target_dir = T.let(nil, T.nilable(Pathname))
-    target_dir = Pathname(TEST_TMPDIR)/"trust-target"
-    target_dir.mkpath
-    FileUtils.ln_s target_dir/"real-trust.json", target_dir/"trust.json"
-    FileUtils.ln_s target_dir/"trust.json", trust_file
+  context "for a symlink outside the tap directory that resolves into an untrusted tap" do
+    sig { returns(Pathname) }
+    let(:linked_path) { Pathname(TEST_TMPDIR)/"linked-formula.rb" }
 
-    expect { described_class.trust!(:tap, "thirdparty/foo") }
-      .to raise_error(Homebrew::InsecureTrustStoreError, /Refusing to write insecure trust store/)
-  ensure
-    FileUtils.rm_rf target_dir if target_dir
+    before do
+      tap = Tap.fetch("thirdparty", "linked-source")
+      formula_path = write_test_file(tap.formula_dir/"linked-formula.rb", "class LinkedFormula < Formula; end\n")
+
+      FileUtils.ln_s formula_path, linked_path
+    end
+
+    after { FileUtils.rm_f linked_path if linked_path }
+
+    it "requires trust" do
+      expect { described_class.require_trusted_formula!("linked-formula", linked_path) }
+        .to raise_error(Homebrew::UntrustedTapError)
+    end
   end
 
-  it "requires third-party taps by default" do
-    described_class.clear!(:tap)
+  context "when a symlink crosses between taps" do
+    sig { returns(Pathname) }
+    subject(:linked_path) { trusted_tap.formula_dir/"linked-formula.rb" }
+
+    sig { returns(Tap) }
+    let!(:trusted_tap) { Tap.fetch("thirdparty", "trusted-links") }
+
+    before do
+      untrusted_tap = Tap.fetch("thirdparty", "untrusted-targets")
+      target_path = untrusted_tap.formula_dir/"linked-formula.rb"
+      target_path.dirname.mkpath
+      target_path.write("class LinkedFormula < Formula; end\n")
+
+      linked_path.dirname.mkpath
+      FileUtils.ln_s target_path, linked_path
+    end
+
+    it "uses the canonical tap identity" do
+      described_class.trust!(:tap, trusted_tap)
+
+      expect { described_class.require_trusted_formula!("linked-formula", linked_path) }
+        .to raise_error(Homebrew::UntrustedTapError)
+    end
+  end
+
+  context "for a symlinked whole-tap root" do
+    sig { returns(Tap) }
+    let!(:test_tap) { Tap.fetch("thirdparty", "linked-root") }
+
+    before do
+      real_tap_path = mktmpdir/"linked-root"
+      (real_tap_path/"Formula").mkpath
+      test_tap.path.parent.mkpath
+      FileUtils.ln_s real_tap_path, test_tap.path
+    end
+
+    it "preserves the nominal tap identity" do
+      formula_path = test_tap.formula_dir/"linked-formula.rb"
+      formula_path.write("class LinkedFormula < Formula; end\n")
+      described_class.trust!(:tap, test_tap)
+
+      expect { described_class.require_trusted_formula!("linked-formula", formula_path) }.not_to raise_error
+    end
+  end
+
+  context "for a symlink loop" do
+    sig { returns(Tap) }
+    let(:test_tap) { Tap.fetch("thirdparty", "looping-link") }
+
+    it "falls back to the nominal tap identity" do
+      formula_path = test_tap.formula_dir/"looping-formula.rb"
+      formula_path.dirname.mkpath
+      FileUtils.ln_s formula_path.basename, formula_path
+
+      expect { described_class.require_trusted_formula!("looping-formula", formula_path) }
+        .to raise_error(Homebrew::UntrustedTapError)
+    end
+  end
+
+  context "with sudoed services" do
+    sig { returns(Pathname) }
+    subject(:root_home) { mktmpdir }
+
+    sig { returns(Pathname) }
+    let(:sudo_home) { mktmpdir }
+
+    sig { returns(Pathname) }
+    def formula_path = Tap.fetch("thirdparty", "foo").formula_dir/"default-trust.rb"
+
+    before do
+      (sudo_home/".homebrew").mkpath
+      (sudo_home/".homebrew/trust.json").write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
+      formula_path.dirname.mkpath
+
+      allow(Homebrew).to receive(:running_as_root?).and_return(true)
+      allow(Dir).to receive(:home).with(ENV.fetch("USER")).and_return(root_home.to_s)
+      allow(Etc).to receive(:getpwnam).with("brewuser").and_return(double(dir: sudo_home.to_s))
+    end
+
+    it "reads the invoking user's trust store for sudoed services" do
+      with_env(HOME: root_home, HOMEBREW_SUDO_USER: "brewuser", HOMEBREW_USER_CONFIG_HOME: root_home/".homebrew") do
+        expect { described_class.require_trusted_formula!("default-trust", formula_path) }.not_to raise_error
+      end
+    end
+  end
+
+  context "with sudo and a user-specific XDG config directory" do
+    sig { returns(Pathname) }
+    def xdg_config_home = Pathname(TEST_TMPDIR)/"sudo-xdg-config"
+
+    sig { returns(Pathname) }
+    let(:formula_path) do
+      tap = Tap.fetch("thirdparty", "foo")
+      tap.formula_dir/"default-trust.rb"
+    end
+
+    before do
+      (xdg_config_home/"homebrew").mkpath
+      (xdg_config_home/"homebrew/trust.json").write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
+      formula_path.dirname.mkpath
+
+      allow(Homebrew).to receive(:running_as_root?).and_return(true)
+      allow(Etc).to receive(:getpwnam).with("brewuser").and_return(double(dir: "/nonexistent"))
+    end
+
+    after { FileUtils.rm_rf xdg_config_home if xdg_config_home }
+
+    it "reads the invoking user’s trust store" do
+      with_env(HOMEBREW_SUDO_USER:        "brewuser",
+               HOMEBREW_USER_CONFIG_HOME: xdg_config_home/"homebrew",
+               XDG_CONFIG_HOME:           xdg_config_home) do
+        expect { described_class.require_trusted_formula!("default-trust", formula_path) }.not_to raise_error
+      end
+    end
+  end
+
+  context "with a Homebrew XDG directory under sudo" do
+    sig { returns(Pathname) }
+    def xdg_config_home = Pathname(TEST_TMPDIR)/"sudo-homebrew-xdg-config"
+
+    sig { returns(Pathname) }
+    let(:formula_path) { Tap.fetch("thirdparty", "foo").formula_dir/"default-trust.rb" }
+
+    before do
+      (xdg_config_home/"homebrew").mkpath
+      (xdg_config_home/"homebrew/trust.json").write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
+      formula_path.dirname.mkpath
+
+      allow(Homebrew).to receive(:running_as_root?).and_return(true)
+      allow(Etc).to receive(:getpwnam).with("brewuser").and_return(double(dir: "/nonexistent"))
+      ENV["HOMEBREW_SUDO_USER"] = "brewuser"
+      ENV["HOMEBREW_USER_CONFIG_HOME"] = (xdg_config_home/"homebrew").to_s
+      ENV.delete("XDG_CONFIG_HOME")
+      ENV["HOMEBREW_XDG_CONFIG_HOME"] = xdg_config_home.to_s
+    end
+
+    after { FileUtils.rm_rf xdg_config_home if xdg_config_home }
+
+    it "reads the invoking user's Homebrew XDG trust store under sudo" do
+      expect { described_class.require_trusted_formula!("default-trust", formula_path) }.not_to raise_error
+    end
+  end
+
+  context "with an unknown sudo user" do
+    before do
+      allow(Homebrew).to receive(:running_as_root?).and_return(true)
+      allow(Etc).to receive(:getpwnam).with("brewuser").and_raise(ArgumentError)
+      ENV["HOMEBREW_SUDO_USER"] = "brewuser"
+    end
+
+    sig { returns(Regexp) }
+    let(:warning) do
+      Regexp.new(
+        "Could not determine home directory for `\\$HOMEBREW_SUDO_USER` " \
+        "\\(brewuser\\); falling back to " \
+        "#{Regexp.escape(described_class.trust_file.to_s)}\\.",
+      )
+    end
+
+    it "warns about the fallback trust store", :aggregate_failures do
+      expect { expect(described_class.trusted?(:tap, "thirdparty/foo")).to be(false) }.to output(warning).to_stderr
+    end
+  end
+
+  it "does not trust or store default trust when checking files", :aggregate_failures do
     tap = Tap.fetch("thirdparty", "foo")
     formula_path = tap.formula_dir/"default-trust.rb"
     formula_path.dirname.mkpath
 
-    expect { described_class.require_trusted_formula!("default-trust", formula_path) }
-      .to raise_error(Homebrew::UntrustedTapError)
+    expect { expect(described_class.trusted_formula_file?(formula_path)).to be(false) }.not_to output.to_stderr
 
     expect(described_class.trusted?(:tap, "thirdparty/foo")).to be(false)
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-  end
-
-  it "requires trust for a symlink outside the tap directory that resolves into an untrusted tap" do
-    tap = Tap.fetch("thirdparty", "linked-source")
-    formula_path = tap.formula_dir/"linked-formula.rb"
-    formula_path.dirname.mkpath
-    formula_path.write("class LinkedFormula < Formula; end\n")
-    linked_path = Pathname(TEST_TMPDIR)/"linked-formula.rb"
-    FileUtils.ln_s formula_path, linked_path
-
-    expect { described_class.require_trusted_formula!("linked-formula", linked_path) }
-      .to raise_error(Homebrew::UntrustedTapError)
-  ensure
-    FileUtils.rm_f linked_path if linked_path
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-  end
-
-  it "uses the canonical tap identity when a symlink crosses between taps" do
-    trusted_tap = Tap.fetch("thirdparty", "trusted-links")
-    untrusted_tap = Tap.fetch("thirdparty", "untrusted-targets")
-    target_path = untrusted_tap.formula_dir/"linked-formula.rb"
-    target_path.dirname.mkpath
-    target_path.write("class LinkedFormula < Formula; end\n")
-    linked_path = trusted_tap.formula_dir/"linked-formula.rb"
-    linked_path.dirname.mkpath
-    FileUtils.ln_s target_path, linked_path
-    described_class.trust!(:tap, trusted_tap)
-
-    expect { described_class.require_trusted_formula!("linked-formula", linked_path) }
-      .to raise_error(Homebrew::UntrustedTapError)
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-  end
-
-  it "preserves the nominal tap identity for a symlinked whole-tap root" do
-    tap = Tap.fetch("thirdparty", "linked-root")
-    real_tap_path = mktmpdir/"linked-root"
-    (real_tap_path/"Formula").mkpath
-    tap.path.parent.mkpath
-    FileUtils.ln_s real_tap_path, tap.path
-    formula_path = tap.formula_dir/"linked-formula.rb"
-    formula_path.write("class LinkedFormula < Formula; end\n")
-    described_class.trust!(:tap, tap)
-
-    expect { described_class.require_trusted_formula!("linked-formula", formula_path) }.not_to raise_error
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-  end
-
-  it "falls back to the nominal tap identity for a symlink loop" do
-    tap = Tap.fetch("thirdparty", "looping-link")
-    formula_path = tap.formula_dir/"looping-formula.rb"
-    formula_path.dirname.mkpath
-    FileUtils.ln_s formula_path.basename, formula_path
-
-    expect { described_class.require_trusted_formula!("looping-formula", formula_path) }
-      .to raise_error(Homebrew::UntrustedTapError)
-  ensure
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-  end
-
-  it "reads the invoking user's trust store for sudoed services" do
-    root_home = Pathname(TEST_TMPDIR)/"root-home"
-    sudo_home = Pathname(TEST_TMPDIR)/"sudo-home"
-    (sudo_home/".homebrew").mkpath
-    (sudo_home/".homebrew/trust.json").write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
-    tap = Tap.fetch("thirdparty", "foo")
-    formula_path = tap.formula_dir/"default-trust.rb"
-    formula_path.dirname.mkpath
-
-    allow(Homebrew).to receive(:running_as_root?).and_return(true)
-    allow(Dir).to receive(:home).with(ENV.fetch("USER")).and_return(root_home.to_s)
-    allow(Etc).to receive(:getpwnam).with("brewuser").and_return(double(dir: sudo_home.to_s))
-
-    with_env(HOME: root_home, HOMEBREW_SUDO_USER: "brewuser", HOMEBREW_USER_CONFIG_HOME: root_home/".homebrew") do
-      expect { described_class.require_trusted_formula!("default-trust", formula_path) }.not_to raise_error
-    end
-  ensure
-    FileUtils.rm_rf root_home if root_home
-    FileUtils.rm_rf sudo_home if sudo_home
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-  end
-
-  it "reads the invoking user's XDG trust store under sudo" do
-    xdg_config_home = Pathname(TEST_TMPDIR)/"sudo-xdg-config"
-    (xdg_config_home/"homebrew").mkpath
-    (xdg_config_home/"homebrew/trust.json").write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
-    tap = Tap.fetch("thirdparty", "foo")
-    formula_path = tap.formula_dir/"default-trust.rb"
-    formula_path.dirname.mkpath
-
-    allow(Homebrew).to receive(:running_as_root?).and_return(true)
-    allow(Etc).to receive(:getpwnam).with("brewuser").and_return(double(dir: "/nonexistent"))
-
-    with_env(HOMEBREW_SUDO_USER:        "brewuser",
-             HOMEBREW_USER_CONFIG_HOME: xdg_config_home/"homebrew",
-             XDG_CONFIG_HOME:           xdg_config_home) do
-      expect { described_class.require_trusted_formula!("default-trust", formula_path) }.not_to raise_error
-    end
-  ensure
-    FileUtils.rm_rf xdg_config_home if xdg_config_home
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-  end
-
-  it "reads the invoking user's Homebrew XDG trust store under sudo" do
-    xdg_config_home = Pathname(TEST_TMPDIR)/"sudo-homebrew-xdg-config"
-    (xdg_config_home/"homebrew").mkpath
-    (xdg_config_home/"homebrew/trust.json").write(JSON.generate({ trustedtaps: ["thirdparty/foo"] }))
-    tap = Tap.fetch("thirdparty", "foo")
-    formula_path = tap.formula_dir/"default-trust.rb"
-    formula_path.dirname.mkpath
-
-    allow(Homebrew).to receive(:running_as_root?).and_return(true)
-    allow(Etc).to receive(:getpwnam).with("brewuser").and_return(double(dir: "/nonexistent"))
-
-    with_env(HOMEBREW_SUDO_USER:        "brewuser",
-             HOMEBREW_USER_CONFIG_HOME: xdg_config_home/"homebrew",
-             XDG_CONFIG_HOME:           nil,
-             HOMEBREW_XDG_CONFIG_HOME:  xdg_config_home) do
-      expect { described_class.require_trusted_formula!("default-trust", formula_path) }.not_to raise_error
-    end
-  ensure
-    FileUtils.rm_rf xdg_config_home if xdg_config_home
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-  end
-
-  it "warns when the sudo user cannot be looked up" do
-    allow(Homebrew).to receive(:running_as_root?).and_return(true)
-    allow(Etc).to receive(:getpwnam).with("brewuser").and_raise(ArgumentError)
-
-    with_env(HOMEBREW_SUDO_USER: "brewuser") do
-      expect { expect(described_class.trusted?(:tap, "thirdparty/foo")).to be(false) }
-        .to output(
-          Regexp.new(
-            "Could not determine home directory for `\\$HOMEBREW_SUDO_USER` " \
-            "\\(brewuser\\); falling back to " \
-            "#{Regexp.escape(described_class.trust_file.to_s)}\\.",
-          ),
-        ).to_stderr
-    end
-  ensure
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-  end
-
-  it "does not trust or store default trust when checking files" do
-    tap = Tap.fetch("thirdparty", "foo")
-    formula_path = tap.formula_dir/"default-trust.rb"
-    formula_path.dirname.mkpath
-
-    expect { expect(described_class.trusted_formula_file?(formula_path)).to be(false) }
-      .not_to output.to_stderr
-
-    expect(described_class.trusted?(:tap, "thirdparty/foo")).to be(false)
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
   end
 
   it "does not trust untrusted files when trust checks are enabled" do
@@ -819,9 +898,6 @@ RSpec.describe Homebrew::Trust, :trust_store do
     formula_path.dirname.mkpath
 
     expect(described_class.trusted_formula_file?(formula_path)).to be(false)
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
   end
 
   context "when an untrusted formula path contains a newline" do
@@ -837,10 +913,6 @@ RSpec.describe Homebrew::Trust, :trust_store do
       RUBY
     end
 
-    after do
-      FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-    end
-
     it "does not trust the formula file" do
       expect(described_class.trusted_formula_file?(formula_path)).to be(false)
     end
@@ -853,25 +925,25 @@ RSpec.describe Homebrew::Trust, :trust_store do
   shared_examples "explicit formula installation" do |command|
     T.bind(self, T.class_of(RSpec::Core::ExampleGroup))
 
-    it "loads options for an explicitly named formula during #{command}" do
-      tap = Tap.fetch("thirdparty", "foo")
-      formula_path = tap.formula_dir/"default-trust.rb"
-      formula_path.dirname.mkpath
-      formula_path.write <<~RUBY
+    sig { returns(Tap) }
+    let(:test_tap) { Tap.fetch("thirdparty", "foo") }
+
+    before do
+      write_test_file(test_tap.formula_dir/"default-trust.rb", <<~RUBY)
         class DefaultTrust < Formula
           url "https://brew.sh/default-trust-1.0.tar.gz"
           option "with-extra", "Include extra files"
         end
       RUBY
       allow(Homebrew).to receive(:running_command).and_return(command)
+    end
 
+    it "loads options for an explicitly named formula during #{command}" do
       parser = Homebrew::CLI::Parser.from_cmd_path(HOMEBREW_LIBRARY_PATH/"cmd/#{command}.rb")
       raise "Missing parser for #{command}" unless parser
 
-      expect(parser.parse(["--yes", "#{tap.name}/default-trust", "--with-extra"]).flags_only)
+      expect(parser.parse(["--yes", "#{test_tap.name}/default-trust", "--with-extra"]).flags_only)
         .to include("--with-extra")
-    ensure
-      FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
     end
   end
 
@@ -879,21 +951,27 @@ RSpec.describe Homebrew::Trust, :trust_store do
   it_behaves_like "explicit formula installation", "reinstall"
   it_behaves_like "explicit formula installation", "upgrade"
 
-  it "requires separate formula trust when a qualified cask is selected" do
-    tap = Tap.fetch("homebrew", "tools")
-    name = "#{tap.name}/bar"
-    allow(Homebrew).to receive(:running_command).and_return("install")
-    stub_const("ARGV", ["--cask", name])
-    allow(tap).to receive_messages(
-      remote:             "https://example.com/tools.git",
-      cask_files_by_name: { "bar" => tap.cask_dir/"bar.rb" },
-    )
-    without_partial_double_verification { allow($stderr).to receive(:ohai) }
-    described_class.trust_fully_qualified_items!([name], type: :cask)
+  context "when a qualified cask is selected" do
+    sig { returns(Tap) }
+    let(:test_tap) { Tap.fetch("homebrew", "tools") }
 
-    expect(described_class.trusted_entries(:cask)).to contain_exactly("https://example.com/tools.git/bar")
-    expect { described_class.require_trusted_formula!("bar", tap.formula_dir/"bar.rb") }
-      .to raise_error(Homebrew::UntrustedTapError)
+    before do
+      name = "#{test_tap.name}/bar"
+      allow(Homebrew).to receive(:running_command).and_return("install")
+      stub_const("ARGV", ["--cask", name])
+      allow(test_tap).to receive_messages(
+        remote:             "https://example.com/tools.git",
+        cask_files_by_name: { "bar" => test_tap.cask_dir/"bar.rb" },
+      )
+      without_partial_double_verification { allow($stderr).to receive(:ohai) }
+      described_class.trust_fully_qualified_items!([name], type: :cask)
+    end
+
+    it "requires separate formula trust", :aggregate_failures do
+      expect(described_class.trusted_entries(:cask)).to contain_exactly("https://example.com/tools.git/bar")
+      expect { described_class.require_trusted_formula!("bar", test_tap.formula_dir/"bar.rb") }
+        .to raise_error(Homebrew::UntrustedTapError)
+    end
   end
 
   shared_examples "untrusted tap arguments" do |arguments|
@@ -929,10 +1007,6 @@ RSpec.describe Homebrew::Trust, :trust_store do
       RUBY
     end
 
-    after do
-      FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
-    end
-
     it "does not trust the formula file" do
       expect(described_class.trusted_formula_file?(formula_path)).to be(false)
     end
@@ -956,89 +1030,102 @@ RSpec.describe Homebrew::Trust, :trust_store do
   it_behaves_like "untrusted tap arguments", ["--tap=thirdparty/foo"]
   it_behaves_like "untrusted tap arguments", ["--tap", "thirdparty/foo"]
 
-  it "does not allow files from a tap named as a bare argument when trust checks are enabled" do
-    old_argv = ARGV.dup
-    tap = Tap.fetch("thirdparty", "foo")
-    formula_path = tap.formula_dir/"default-trust.rb"
-    formula_path.dirname.mkpath
+  context "when trust checks are enabled" do
+    sig { returns(T::Array[String]) }
+    let!(:old_argv) { ARGV.dup }
 
-    ARGV.replace(["info", "thirdparty/foo"])
-    expect(described_class.trusted_formula_file?(formula_path)).to be(false)
-  ensure
-    ARGV.replace(old_argv) if old_argv
-    described_class.clear!(:tap)
-    described_class.clear!(:formula)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+    after { ARGV.replace(old_argv) if old_argv }
+
+    it "does not allow files from a tap named as a bare argument" do
+      tap = Tap.fetch("thirdparty", "foo")
+      formula_path = tap.formula_dir/"default-trust.rb"
+      formula_path.dirname.mkpath
+
+      ARGV.replace(["info", "thirdparty/foo"])
+      expect(described_class.trusted_formula_file?(formula_path)).to be(false)
+    end
   end
 
-  it "does not allow explicitly named command files when trust checks are enabled" do
-    allow(Homebrew).to receive(:running_command).and_return("install")
-    old_argv = ARGV.dup
-    tap = Tap.fetch("thirdparty", "foo")
-    command_path = tap.path/"cmd/brew-default-trust.rb"
-    command_path.dirname.mkpath
+  context "with trust checks enabled" do
+    sig { returns(T::Array[String]) }
+    let(:old_argv) { ARGV.dup }
 
-    ARGV.replace(["thirdparty/foo/default-trust"])
-    expect(described_class.trusted_command_files([command_path])).to eq([])
-  ensure
-    ARGV.replace(old_argv) if old_argv
-    described_class.clear!(:command)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+    before do
+      allow(Homebrew).to receive(:running_command).and_return("install")
+      old_argv
+    end
+
+    after do
+      ARGV.replace(old_argv) if old_argv
+      described_class.clear!(:command)
+    end
+
+    it "does not allow explicitly named command files" do
+      tap = Tap.fetch("thirdparty", "foo")
+      command_path = tap.path/"cmd/brew-default-trust.rb"
+      command_path.dirname.mkpath
+
+      ARGV.replace(["thirdparty/foo/default-trust"])
+      expect(described_class.trusted_command_files([command_path])).to eq([])
+    end
   end
 
-  it "does not trust untrusted command files when trust checks are enabled" do
+  it "does not trust untrusted command files when trust checks are enabled", :aggregate_failures do
     tap = Tap.fetch("thirdparty", "foo")
     command_path = tap.path/"cmd/brew-default-trust.rb"
     command_path.dirname.mkpath
 
     expect { expect(described_class.trusted_command_files([command_path])).to eq([]) }
       .to output(%r{Skipping thirdparty/foo because it is not trusted}).to_stderr
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
   end
 
-  it "does not warn about untrusted taps when completing" do
-    ENV["HOMEBREW_COMPLETION"] = "1"
-    tap = Tap.fetch("thirdparty", "foo")
-    formula_path = tap.formula_dir/"untrusted.rb"
-    formula_path.dirname.mkpath
-    FileUtils.touch formula_path
+  context "when completing" do
+    before { ENV["HOMEBREW_COMPLETION"] = "1" }
 
-    expect { expect(described_class.trusted_formula_files([formula_path])).to eq([]) }
-      .not_to output.to_stderr
-  ensure
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+    it "does not warn about untrusted taps", :aggregate_failures do
+      tap = Tap.fetch("thirdparty", "foo")
+      formula_path = tap.formula_dir/"untrusted.rb"
+      formula_path.dirname.mkpath
+      FileUtils.touch formula_path
+
+      expect { expect(described_class.trusted_formula_files([formula_path])).to eq([]) }.not_to output.to_stderr
+    end
   end
 
-  it "does not warn about a partially trusted tap when other files are untrusted" do
-    tap = Tap.fetch("thirdparty", "foo")
-    trusted_path = tap.formula_dir/"trusted.rb"
-    untrusted_path = tap.formula_dir/"untrusted.rb"
-    trusted_path.dirname.mkpath
-    FileUtils.touch [trusted_path, untrusted_path]
-    described_class.trust!(:formula, "thirdparty/foo/trusted")
+  context "with a partially trusted tap" do
+    sig { returns(Pathname) }
+    let(:formula_dir) { Tap.fetch("thirdparty", "foo").formula_dir }
 
-    expect { expect(described_class.trusted_formula_files([trusted_path, untrusted_path])).to eq([trusted_path]) }
-      .not_to output.to_stderr
-  ensure
-    described_class.clear!(:tap)
-    described_class.clear!(:formula)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+    sig { returns(Pathname) }
+    def trusted_path = formula_dir/"trusted.rb"
+
+    sig { returns(Pathname) }
+    def untrusted_path = formula_dir/"untrusted.rb"
+
+    before do
+      trusted_path.dirname.mkpath
+      FileUtils.touch [trusted_path, untrusted_path]
+      described_class.trust!(:formula, "thirdparty/foo/trusted")
+    end
+
+    it "does not warn for the remaining untrusted files", :aggregate_failures do
+      expect { expect(described_class.trusted_formula_files([trusted_path, untrusted_path])).to eq([trusted_path]) }
+        .not_to output.to_stderr
+    end
   end
 
-  it "does not store default trust when trust checks are disabled" do
-    tap = Tap.fetch("thirdparty", "foo")
-    formula_path = tap.formula_dir/"default-trust.rb"
-    formula_path.dirname.mkpath
-    allow(Homebrew::EnvConfig).to receive(:no_require_tap_trust?).and_return(true)
+  context "when trust checks are disabled" do
+    sig { returns(Tap) }
+    let(:test_tap) { Tap.fetch("thirdparty", "foo") }
 
-    expect { described_class.require_trusted_formula!("default-trust", formula_path) }
-      .not_to output.to_stderr
+    it "does not store default trust", :aggregate_failures do
+      formula_path = test_tap.formula_dir/"default-trust.rb"
+      formula_path.dirname.mkpath
+      allow(Homebrew::EnvConfig).to receive(:no_require_tap_trust?).and_return(true)
 
-    expect(described_class.trusted?(:tap, "thirdparty/foo")).to be(false)
-  ensure
-    described_class.clear!(:tap)
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+      expect { described_class.require_trusted_formula!("default-trust", formula_path) }.not_to output.to_stderr
+
+      expect(described_class.trusted?(:tap, "thirdparty/foo")).to be(false)
+    end
   end
 end

@@ -54,16 +54,13 @@ RSpec.describe Cask::Artifact::Artifact, :cask do
   it "moves the artifact to the proper directory" do
     install_phase.call
 
-    expect(target_path).to be_a_directory
-    expect(source_path).to be_a_symlink
+    expect([target_path, source_path]).to match([be_a_directory, be_a_symlink])
   end
 
-  it "avoids clobbering an existing artifact" do
+  it "avoids clobbering an existing artifact", :aggregate_failures do
     target_path.mkpath
 
-    expect do
-      install_phase.call
-    end.to raise_error(Cask::CaskError)
+    expect { install_phase.call }.to raise_error(Cask::CaskError)
 
     expect(source_path).to be_a_directory
     expect(target_path).to be_a_directory

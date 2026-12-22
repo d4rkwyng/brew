@@ -4,14 +4,11 @@
 require "download_strategy"
 
 RSpec.describe CurlGitHubPackagesDownloadStrategy do
-  subject(:strategy) { described_class.new(url, name, version, **specs) }
+  subject(:strategy) { described_class.new(url, "foo", "1.2.3", **specs) }
 
-  let(:name) { "foo" }
   let(:url) { "https://#{GitHubPackages::URL_DOMAIN}/v2/homebrew/core/spec_test/manifests/1.2.3" }
-  let(:version) { "1.2.3" }
   let(:specs) { { headers: ["Accept: application/vnd.oci.image.index.v1+json"] } }
   let(:authorization) { nil }
-  let(:checksum) { "d7b9f4e8bf83608b71fe958a99f19f2e5e68bb2582965d32e41759c24f1aef97" }
   let(:head_response) do
     <<~HTTP
       HTTP/2 200\r
@@ -58,27 +55,29 @@ RSpec.describe CurlGitHubPackagesDownloadStrategy do
       FileUtils.touch strategy.temporary_path
     end
 
-    it "calls curl with anonymous authentication headers" do
+    it "calls curl with anonymous authentication headers", :aggregate_failures do
       expect(strategy).to receive(:system_command) do |_command, options|
-        expect(options[:input]).to eq("Authorization: Bearer QQ==\n")
-        expect(options[:args]).not_to include("--max-redirs")
+        expect(options).to include({ input: "Authorization: Bearer QQ==\n", args: exclude("--max-redirs") })
         instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil)
       end.at_least(:once)
-
       strategy.fetch
     end
 
     context "with GitHub Packages authentication defined" do
       let(:authorization) { "Bearer dead-beef-cafe" }
 
-      it "calls curl with the provided header value" do
-        expect(strategy).to receive(:system_command)
+      let(:command_call) do
+        receive(:system_command)
           .with(
             /curl/,
             hash_including(input: "Authorization: #{authorization}\n"),
           )
           .at_least(:once)
           .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
+      end
+
+      it "calls curl with the provided header value" do
+        expect(strategy).to command_call
 
         strategy.fetch
       end
@@ -86,10 +85,13 @@ RSpec.describe CurlGitHubPackagesDownloadStrategy do
   end
 
   describe "#cached_location" do
-    let(:url) { "https://#{GitHubPackages::URL_DOMAIN}/v2/homebrew/core/foo/blobs/sha256:#{checksum}" }
+    let(:url) do
+      checksum = "d7b9f4e8bf83608b71fe958a99f19f2e5e68bb2582965d32e41759c24f1aef97"
+      "https://#{GitHubPackages::URL_DOMAIN}/v2/homebrew/core/foo/blobs/sha256:#{checksum}"
+    end
     let(:specs) { { bottle: true } }
 
-    it "uses the resolved basename without discovering existing cache files" do
+    it "uses the resolved basename without discovering existing cache files", :aggregate_failures do
       strategy.resolved_basename = "foo--1.2.3.arm64_ventura.bottle.tar.gz"
 
       expect(Pathname).not_to receive(:glob)
@@ -98,12 +100,41 @@ RSpec.describe CurlGitHubPackagesDownloadStrategy do
         .to eq(HOMEBREW_CACHE/"downloads/#{Digest::SHA256.hexdigest(url)}--foo--1.2.3.arm64_ventura.bottle.tar.gz")
     end
 
-    context "with an existing resolved cache location" do
+    shared_context "with an existing resolved cache location" do
       let(:url) { "https://#{GitHubPackages::URL_DOMAIN}/v2/homebrew/core/foo/manifests/1.2.3" }
+
       let(:specs) { {} }
 
-      it "uses it without discovering cache files" do
-        strategy.resolved_basename = "foo-1.2.3.bottle_manifest.json"
+      let(:strategies) do
+        (1..100).map do |index|
+          url = "https://#{GitHubPackages::URL_DOMAIN}/v2/homebrew/core/foo#{index}/manifests/1.2.3"
+          strategy = described_class.new(url, "foo#{index}", "1.2.3", **specs)
+          strategy.resolved_basename = "foo#{index}-1.2.3.bottle_manifest.json"
+          cached_location = HOMEBREW_CACHE/"downloads/#{Digest::SHA256.hexdigest(url)}--foo#{index}-1.2.3.bottle_manifest.json"
+          cached_location.dirname.mkpath
+          cached_location.write("cached")
+          strategy
+        end
+      end
+    end
+
+    context "with an existing resolved cache location" do
+      include_context "with an existing resolved cache location"
+
+      it "does not discover cache files for 100 cached manifests" do
+        strategies
+        expect(Pathname).not_to receive(:glob)
+
+        strategies.each(&:cached_location)
+      end
+    end
+
+    context "with an existing resolved cache location without discovering cache files" do
+      include_context "with an existing resolved cache location"
+
+      before { strategy.resolved_basename = "foo-1.2.3.bottle_manifest.json" }
+
+      it "uses it", :aggregate_failures do
         cached_location = HOMEBREW_CACHE/"downloads/#{Digest::SHA256.hexdigest(url)}--foo-1.2.3.bottle_manifest.json"
         cached_location.dirname.mkpath
         cached_location.write("cached")
@@ -111,22 +142,6 @@ RSpec.describe CurlGitHubPackagesDownloadStrategy do
         expect(Pathname).not_to receive(:glob)
 
         expect(strategy.cached_location).to eq(cached_location)
-      end
-
-      it "does not discover cache files for 100 cached manifests" do
-        strategies = (1..100).map do |index|
-          url = "https://#{GitHubPackages::URL_DOMAIN}/v2/homebrew/core/foo#{index}/manifests/1.2.3"
-          strategy = described_class.new(url, "foo#{index}", version, **specs)
-          strategy.resolved_basename = "foo#{index}-1.2.3.bottle_manifest.json"
-          cached_location = HOMEBREW_CACHE/"downloads/#{Digest::SHA256.hexdigest(url)}--foo#{index}-1.2.3.bottle_manifest.json"
-          cached_location.dirname.mkpath
-          cached_location.write("cached")
-          strategy
-        end
-
-        expect(Pathname).not_to receive(:glob)
-
-        strategies.each(&:cached_location)
       end
     end
 
@@ -148,7 +163,7 @@ RSpec.describe CurlGitHubPackagesDownloadStrategy do
       let(:cache) { HOMEBREW_CACHE/"custom-cache" }
       let(:specs) { { bottle: true, cache: } }
 
-      it "keeps cached downloads under HOMEBREW_CACHE downloads" do
+      it "keeps cached downloads under HOMEBREW_CACHE downloads", :aggregate_failures do
         strategy.resolved_basename = "foo--1.2.3.arm64_ventura.bottle.tar.gz"
 
         expect(strategy.cached_location)

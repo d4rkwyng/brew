@@ -26,23 +26,28 @@ RSpec.describe Utils do
   end
 
   describe ".parallel_map" do
-    it "runs all blocks concurrently" do
-      # A barrier no block passes until every block has started: this
-      # deadlocks (and times out) if the blocks run serially.
-      mutex = Mutex.new
-      condvar = ConditionVariable.new
-      started = 0
-      results = Timeout.timeout(5) do
-        described_class.parallel_map([1, 2, 3]) do |i|
-          mutex.synchronize do
-            started += 1
-            condvar.broadcast
-            condvar.wait(mutex) while started < 3
+    context "with multiple blocks" do
+      let(:results) do
+        # A barrier no block passes until every block has started: this
+        # deadlocks (and times out) if the blocks run serially.
+        mutex = Mutex.new
+        condvar = ConditionVariable.new
+        started = 0
+        Timeout.timeout(5) do
+          described_class.parallel_map([1, 2, 3]) do |i|
+            mutex.synchronize do
+              started += 1
+              condvar.broadcast
+              condvar.wait(mutex) while started < 3
+            end
+            i * 10
           end
-          i * 10
         end
       end
-      expect(results).to eq [10, 20, 30]
+
+      it "runs all blocks concurrently" do
+        expect(results).to eq [10, 20, 30]
+      end
     end
 
     it "returns results in input order, not completion order" do
@@ -58,16 +63,17 @@ RSpec.describe Utils do
   end
 
   describe ".deconstantize" do
-    it "removes the rightmost segment from the constant expression in the string" do
-      expect(described_class.deconstantize("Net::HTTP")).to eq("Net")
-      expect(described_class.deconstantize("::Net::HTTP")).to eq("::Net")
-      expect(described_class.deconstantize("String")).to eq("")
-      expect(described_class.deconstantize("::String")).to eq("")
-    end
-
-    it "returns an empty string if the namespace is empty" do
-      expect(described_class.deconstantize("")).to eq("")
-      expect(described_class.deconstantize("::")).to eq("")
+    test_each([
+      ["Net::HTTP", "Net"],
+      ["::Net::HTTP", "::Net"],
+      ["String", ""],
+      ["::String", ""],
+      ["", ""],
+      ["::", ""],
+    ]) do |input, expected|
+      it "removes the rightmost constant from #{input.inspect}" do
+        expect(described_class.deconstantize(input)).to eq(expected)
+      end
     end
   end
 
@@ -80,9 +86,13 @@ RSpec.describe Utils do
       expect(described_class.demodulize("FooBar")).to eq("FooBar")
     end
 
-    it "returns an empty string if the namespace is empty" do
-      expect(described_class.demodulize("")).to eq("")
-      expect(described_class.demodulize("::")).to eq("")
+    test_each([
+      ["", ""],
+      ["::", ""],
+    ]) do |input, expected|
+      it "returns an empty string if the namespace is empty for #{input.inspect}" do
+        expect(described_class.demodulize(input)).to eq(expected)
+      end
     end
 
     it "raise an ArgumentError when passed nil" do
@@ -132,48 +142,42 @@ RSpec.describe Utils do
     end
   end
 
-  specify ".parse_author!" do
-    parse_error_msg = /Unable to parse name and email/
+  describe ".parse_author!" do
+    let!(:parse_error_msg) { /Unable to parse name and email/ }
 
-    expect(described_class.parse_author!("John Doe <john.doe@example.com>"))
-      .to eq({ name: "John Doe", email: "john.doe@example.com" })
-    expect { described_class.parse_author!("") }
-      .to raise_error(parse_error_msg)
-    expect { described_class.parse_author!("John Doe") }
-      .to raise_error(parse_error_msg)
-    expect { described_class.parse_author!("<john.doe@example.com>") }
-      .to raise_error(parse_error_msg)
+    specify ".parse_author!", :aggregate_failures do
+      expect(described_class.parse_author!("John Doe <john.doe@example.com>"))
+        .to eq({ name: "John Doe", email: "john.doe@example.com" })
+      expect { described_class.parse_author!("") }.to raise_error(parse_error_msg)
+      expect { described_class.parse_author!("John Doe") }.to raise_error(parse_error_msg)
+      expect { described_class.parse_author!("<john.doe@example.com>") }.to raise_error(parse_error_msg)
+    end
   end
 
   describe ".pluralize" do
     it "combines the stem with the default suffix based on the count" do
-      expect(described_class.pluralize("foo", 0)).to eq("foos")
-      expect(described_class.pluralize("foo", 1)).to eq("foo")
-      expect(described_class.pluralize("foo", 2)).to eq("foos")
+      expect([0, 1, 2].map { |count| described_class.pluralize("foo", count) })
+        .to eq(["foos", "foo", "foos"])
     end
 
     it "combines the stem with the singular suffix based on the count" do
-      expect(described_class.pluralize("foo", 0, singular: "o")).to eq("foos")
-      expect(described_class.pluralize("foo", 1, singular: "o")).to eq("fooo")
-      expect(described_class.pluralize("foo", 2, singular: "o")).to eq("foos")
+      expect([0, 1, 2].map { |count| described_class.pluralize("foo", count, singular: "o") })
+        .to eq(["foos", "fooo", "foos"])
     end
 
     it "combines the stem with the plural suffix based on the count" do
-      expect(described_class.pluralize("foo", 0, plural: "es")).to eq("fooes")
-      expect(described_class.pluralize("foo", 1, plural: "es")).to eq("foo")
-      expect(described_class.pluralize("foo", 2, plural: "es")).to eq("fooes")
+      expect([0, 1, 2].map { |count| described_class.pluralize("foo", count, plural: "es") })
+        .to eq(["fooes", "foo", "fooes"])
     end
 
     it "combines the stem with the singular and plural suffix based on the count" do
-      expect(described_class.pluralize("foo", 0, singular: "o", plural: "es")).to eq("fooes")
-      expect(described_class.pluralize("foo", 1, singular: "o", plural: "es")).to eq("fooo")
-      expect(described_class.pluralize("foo", 2, singular: "o", plural: "es")).to eq("fooes")
+      expect([0, 1, 2].map { |count| described_class.pluralize("foo", count, singular: "o", plural: "es") })
+        .to eq(["fooes", "fooo", "fooes"])
     end
 
     it "includes the count when requested" do
-      expect(described_class.pluralize("foo", 0, include_count: true)).to eq("0 foos")
-      expect(described_class.pluralize("foo", 1, include_count: true)).to eq("1 foo")
-      expect(described_class.pluralize("foo", 2, include_count: true)).to eq("2 foos")
+      expect([0, 1, 2].map { |count| described_class.pluralize("foo", count, include_count: true) })
+        .to eq(["0 foos", "1 foo", "2 foos"])
     end
   end
 
@@ -225,21 +229,23 @@ RSpec.describe Utils do
 
     it "converts strings to underscore case" do
       words.each do |camel, under|
-        expect(described_class.underscore(camel)).to eq(under)
-        expect(described_class.underscore(under)).to eq(under)
+        expect([described_class.underscore(camel), described_class.underscore(under)]).to all(eq(under))
       end
     end
   end
 
   describe ".safe_filename?" do
-    specify(:aggregate_failures) do
-      expect(described_class.safe_filename?("formula-1.2.3.tar.gz")).to be(true)
-      expect(described_class.safe_filename?("")).to be(true)
-
-      expect(described_class.safe_filename?("etc/passwd")).to be(false)
-      expect(described_class.safe_filename?("with\nnewline")).to be(false)
-      expect(described_class.safe_filename?("with\0null")).to be(false)
-      expect(described_class.safe_filename?("with\ttab")).to be(false)
+    test_each_hash({
+      "formula-1.2.3.tar.gz" => true,
+      ""                     => true,
+      "etc/passwd"           => false,
+      "with\nnewline"        => false,
+      "with\0null"           => false,
+      "with\ttab"            => false,
+    }) do |filename, safe|
+      it "checks the safety of #{filename.inspect}" do
+        expect(described_class.safe_filename?(filename)).to be(safe)
+      end
     end
 
     # A basename is only unsafe here if it can escape its directory or smuggle a

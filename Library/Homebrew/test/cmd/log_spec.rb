@@ -7,36 +7,39 @@ require "cmd/shared_examples/args_parse"
 RSpec.describe Homebrew::Cmd::Log do
   it_behaves_like "parseable arguments"
 
-  it "shows the Git log for a given Formula and Cask", :cask, :integration_test do
-    setup_test_formula "testball"
-
-    core_tap = CoreTap.instance
-    core_tap.path.cd do
+  sig { params(tap: Tap, name: String).void }
+  def commit_tap(tap, name)
+    tap.path.cd do
       system "git", "init"
       system "git", "add", "--all"
-      system "git", "commit", "-m", "This is a test commit for Testball"
+      system "git", "commit", "-m", "This is a test commit for #{name}"
+    end
+  end
+
+  context "with a shallow formula tap" do
+    sig { returns(Tap) }
+    let(:shallow_tap) { Tap.fetch("homebrew", "shallow") }
+
+    before do
+      setup_test_formula "testball"
+      core_tap = CoreTap.instance
+      commit_tap(core_tap, "Testball")
+      system "git", "clone", "--depth=1", "file://#{core_tap.path}", shallow_tap.path.to_s
+      commit_tap(CoreCaskTap.instance, "local-caffeine")
     end
 
-    core_tap_url = "file://#{core_tap.path}"
-    shallow_tap = Tap.fetch("homebrew", "shallow")
-
-    system "git", "clone", "--depth=1", core_tap_url, shallow_tap.path.to_s
-
-    expect { brew "log", "#{shallow_tap}/testball" }
-      .to output(/This is a test commit for Testball/).to_stdout
-      .and output(%r{Warning: homebrew/shallow is a shallow clone}).to_stderr
-      .and be_a_success
-
-    expect(shallow_tap.path/".git/shallow").to exist, "A shallow clone should have been created."
-
-    CoreCaskTap.instance.path.cd do
-      system "git", "init"
-      system "git", "add", "--all"
-      system "git", "commit", "-m", "This is a test commit for local-caffeine"
+    sig { params(args: String, message: String, warning: T.nilable(Regexp)).void }
+    def expect_log(*args, message:, warning: nil)
+      stderr = warning ? output(warning) : not_to_output
+      expect { brew "log", *args }
+        .to output(/This is a test commit for #{message}/).to_stdout.and stderr.to_stderr.and be_a_success
     end
-    expect { brew "log", "--cask", "local-caffeine" }
-      .to output(/This is a test commit for local-caffeine/).to_stdout
-      .and not_to_output.to_stderr
-      .and be_a_success
+
+    it "shows the Git log for a Formula and Cask", :aggregate_failures, :cask, :integration_test do
+      expect_log("#{shallow_tap}/testball", message: "Testball",
+                                            warning: %r{Warning: homebrew/shallow is a shallow clone})
+      expect(shallow_tap.path/".git/shallow").to exist, "A shallow clone should have been created."
+      expect_log("--cask", "local-caffeine", message: "local-caffeine")
+    end
   end
 end

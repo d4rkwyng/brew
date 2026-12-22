@@ -34,20 +34,19 @@ RSpec.describe Cask::Artifact::Symlinked, :cask do
         target_path.make_symlink(formula_binary_path)
       end
 
-      it "detects the conflict and skips linking with warning" do
+      it "detects the conflict and skips linking with warning", :aggregate_failures do
         stderr = <<~EOS
           Warning: It seems there is already a Binary at '#{target_path}' from formula with-binary; skipping link.
         EOS
 
-        expect do
-          binary_artifact.install_phase(command: NeverSudoSystemCommand, force: false)
-        end.to output(stderr).to_stderr
+        expect { binary_artifact.install_phase(command: NeverSudoSystemCommand, force: false) }
+          .to output(stderr).to_stderr
 
         expect(target_path).to be_a_symlink
         expect(target_path.readlink).to eq(formula_binary_path)
       end
 
-      it "overwrites the formula's symlink when overwriting" do
+      it "overwrites the formula's symlink when overwriting", :aggregate_failures do
         expect do
           binary_artifact.install_phase(command: NeverSudoSystemCommand, force: false, overwrite: true)
         end.to output(/; overwriting\.$/).to_stderr
@@ -63,7 +62,7 @@ RSpec.describe Cask::Artifact::Symlinked, :cask do
     end
 
     context "when target doesn't exist" do
-      it "proceeds with normal installation" do
+      it "proceeds with normal installation", :aggregate_failures do
         expect do
           binary_artifact.install_phase(command: NeverSudoSystemCommand, force: false)
         end.not_to raise_error
@@ -72,7 +71,7 @@ RSpec.describe Cask::Artifact::Symlinked, :cask do
         expect(target_path.readlink).to exist
       end
 
-      it "only lists the target in a dry run" do
+      it "only lists the target in a dry run", :aggregate_failures do
         expect do
           binary_artifact.install_phase(command: NeverSudoSystemCommand, force: false, dry_run: true)
         end.to output("#{target_path}\n").to_stdout

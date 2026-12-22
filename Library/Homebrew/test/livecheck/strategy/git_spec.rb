@@ -6,8 +6,8 @@ require "livecheck/strategy"
 RSpec.describe Homebrew::Livecheck::Strategy::Git do
   subject(:git) { described_class }
 
-  let(:git_url) { "https://github.com/Homebrew/brew.git" }
-  let(:non_git_url) { "https://brew.sh/test" }
+  def git_url = "https://github.com/Homebrew/brew.git"
+  def non_git_url = "https://brew.sh/test"
   let(:regexes) do
     {
       standard: /^v?(\d+(?:\.\d+)+)$/i,
@@ -29,12 +29,6 @@ RSpec.describe Homebrew::Livecheck::Strategy::Git do
     {
       normal:,
       hyphens:,
-    }
-  end
-  let(:tags) do
-    {
-      normal:  ["brew/1.2", "brew/1.2.1", "brew/1.2.2", "brew/1.2.3", "brew/1.2.4", "1.2.5"],
-      hyphens: ["brew/1-2", "brew/1-2-1", "brew/1-2-2", "brew/1-2-3", "brew/1-2-4", "1-2-5"],
     }
   end
   let(:matches) do
@@ -183,21 +177,27 @@ RSpec.describe Homebrew::Livecheck::Strategy::Git do
   end
 
   describe "::ls_remote_tags" do
-    it "terminates options before the URL" do
-      expect(git).to receive(:system_command)
-        .with(
-          "git",
-          args:         ["ls-remote", "--tags", "--end-of-options", "-u:evil"],
-          env:          { "GIT_TERMINAL_PROMPT" => "0" },
-          print_stdout: false,
-          print_stderr: false,
-          debug:        false,
-          verbose:      false,
-          timeout:      20,
-        )
-        .and_return([nil, nil, nil])
+    context "with a remote URL" do
+      let(:command_call) do
+        receive(:system_command)
+          .with(
+            "git",
+            args:         ["ls-remote", "--tags", "--end-of-options", "-u:evil"],
+            env:          { "GIT_TERMINAL_PROMPT" => "0" },
+            print_stdout: false,
+            print_stderr: false,
+            debug:        false,
+            verbose:      false,
+            timeout:      20,
+          )
+          .and_return([nil, nil, nil])
+      end
 
-      git.ls_remote_tags("-u:evil")
+      it "terminates options before the URL" do
+        expect(git).to command_call
+
+        git.ls_remote_tags("-u:evil")
+      end
     end
 
     it "returns the Git tags for the provided remote URL", :needs_network do
@@ -241,6 +241,10 @@ RSpec.describe Homebrew::Livecheck::Strategy::Git do
     end
 
     it "returns an array of tag strings when given content" do
+      tags = {
+        normal:  ["brew/1.2", "brew/1.2.1", "brew/1.2.2", "brew/1.2.3", "brew/1.2.4", "1.2.5"],
+        hyphens: ["brew/1-2", "brew/1-2-1", "brew/1-2-2", "brew/1-2-3", "brew/1-2-4", "1-2-5"],
+      }
       expect(git.tags_from_content(content[:normal])).to eq(tags[:normal])
     end
   end
@@ -250,30 +254,36 @@ RSpec.describe Homebrew::Livecheck::Strategy::Git do
       expect(git.versions_from_content("")).to eq([])
     end
 
-    it "returns an array of version strings when given content" do
+    it "returns an array of version strings when given content", :aggregate_failures do
       expect(git.versions_from_content(content[:normal])).to eq(matches[:default])
       expect(git.versions_from_content(content[:normal], regexes[:standard])).to eq(matches[:standard_regex])
       expect(git.versions_from_content(content[:normal], regexes[:brew])).to eq(matches[:brew_regex])
     end
 
-    it "returns an array of version strings when given content and a block" do
+    it "uses the first normal match returned by the block" do
       # Returning a string from block, default strategy regex
       expect(git.versions_from_content(content[:normal]) { matches[:default].first }).to eq([matches[:default].first])
+    end
 
+    it "normalises tags with the default regex" do
       # Returning an array of strings from block, default strategy regex
       expect(
         git.versions_from_content(content[:hyphens]) do |tags, regex|
           tags.map { |tag| tag[regex, 1]&.tr("-", ".") }
         end,
       ).to eq(matches[:default])
+    end
 
+    it "normalises tags with a custom regex" do
       # Returning an array of strings from block, explicit regex
       expect(
         git.versions_from_content(content[:hyphens], regexes[:hyphens]) do |tags, regex|
           tags.map { |tag| tag[regex, 1]&.tr("-", ".") }
         end,
       ).to eq(matches[:standard_regex])
+    end
 
+    it "wraps a single version string in an array" do
       expect(git.versions_from_content(content[:hyphens]) { "1.2.3" }).to eq(["1.2.3"])
     end
 
@@ -313,9 +323,8 @@ RSpec.describe Homebrew::Livecheck::Strategy::Git do
     it "finds versions in fetched content" do
       allow(git).to receive(:ls_remote_tags).and_return({ content: content[:normal] })
 
-      expect(git.find_versions(url: git_url, regex: regexes[:brew]))
-        .to eq(match_data[:fetched])
-      expect(git.find_versions(url: git_url)).to eq(match_data[:fetched_default_regex])
+      expect([git.find_versions(url: git_url, regex: regexes[:brew]), git.find_versions(url: git_url)])
+        .to eq([match_data[:fetched], match_data[:fetched_default_regex]])
     end
 
     it "returns match_data with error messages from ls_remote_tags" do
@@ -329,7 +338,9 @@ RSpec.describe Homebrew::Livecheck::Strategy::Git do
     it "finds versions in provided content" do
       expect(git.find_versions(url: git_url, regex: regexes[:brew], content: content[:normal]))
         .to eq(match_data[:cached])
+    end
 
+    it "finds versions in provided content with a strategy block" do
       # A regex should be passed into a `strategy` block (instead of using a
       # regex literal within the `strategy` block) but we're using this
       # approach for the sake of testing.

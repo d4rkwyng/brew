@@ -7,8 +7,8 @@ RSpec.describe Homebrew::Diagnostic::Checks do
   subject(:checks) { described_class.new }
 
   specify "#append_indented_list" do
-    expect(checks.append_indented_list([], "foo:\n")).to eq("foo:\n")
-    expect(checks.append_indented_list(%w[/a /b], "foo:\n")).to eq("foo:\n  /a\n  /b\n")
+    expect([checks.append_indented_list([], "foo:\n"), checks.append_indented_list(%w[/a /b], "foo:\n")])
+      .to eq(["foo:\n", "foo:\n  /a\n  /b\n"])
   end
 
   specify "#check_for_installed_developer_tools uses installation instructions" do
@@ -56,25 +56,20 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     end
   end
 
-  specify "#check_access_directories" do
-    skip "User is root so everything is writable." if Process.euid.zero?
-    modes = {}
-    begin
-      dirs = [
-        HOMEBREW_CACHE,
-        HOMEBREW_CELLAR,
-        HOMEBREW_REPOSITORY,
-        HOMEBREW_LOGS,
-        HOMEBREW_LOCKS,
-      ]
+  context "with unwritable directories" do
+    let(:modes) { {} }
+
+    let(:dirs) { [HOMEBREW_CACHE, HOMEBREW_CELLAR, HOMEBREW_REPOSITORY, HOMEBREW_LOGS, HOMEBREW_LOCKS] }
+
+    before { skip "User is root so everything is writable." if Process.euid.zero? }
+
+    after { modes.each { |dir, mode| dir.chmod mode } }
+
+    specify "#check_access_directories" do
       dirs.each do |dir|
         modes[dir] = dir.stat.mode & 0777
         dir.chmod 0555
         expect(checks.check_access_directories&.to_s).to match(dir.to_s)
-      end
-    ensure
-      modes.each do |dir, mode|
-        dir.chmod mode
       end
     end
   end
@@ -83,54 +78,62 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     bin = HOMEBREW_PREFIX/"bin"
     sep = File::PATH_SEPARATOR
     # ensure /usr/bin is before HOMEBREW_PREFIX/bin in the PATH
-    ENV["PATH"] = "/usr/bin#{sep}#{bin}#{sep}" +
-                  ENV.fetch("PATH").gsub(%r{(?:^|#{sep})(?:/usr/bin|#{bin})}, "")
+    ENV["PATH"] = "/usr/bin#{sep}#{bin}#{sep}" + ENV.fetch("PATH").gsub(%r{(?:^|#{sep})(?:/usr/bin|#{bin})}, "")
 
     # ensure there's at least one file with the same name in both /usr/bin/ and
     # HOMEBREW_PREFIX/bin/
     (bin/File.basename(Dir["/usr/bin/*"].fetch(0))).mkpath
 
-    expect(checks.check_user_path_1&.to_s)
-      .to match("/usr/bin occurs before #{HOMEBREW_PREFIX}/bin")
+    expect(checks.check_user_path_1&.to_s).to match("/usr/bin occurs before #{HOMEBREW_PREFIX}/bin")
   end
 
   specify "#check_user_path_2" do
     ENV["PATH"] = ENV.fetch("PATH").gsub \
       %r{(?:^|#{File::PATH_SEPARATOR})#{HOMEBREW_PREFIX}/bin}o, ""
 
-    expect(checks.check_user_path_1&.to_s).to be_nil
-    expect(checks.check_user_path_2&.to_s)
-      .to match("Homebrew's \"bin\" was not found in your PATH.")
+    expect([checks.check_user_path_1&.to_s, checks.check_user_path_2&.to_s])
+      .to match([be_nil, match("Homebrew's \"bin\" was not found in your PATH.")])
   end
 
-  specify "#check_user_path_3" do
-    sbin = HOMEBREW_PREFIX/"sbin"
-    (sbin/"something").mkpath
+  describe "#check_user_path_3" do
+    let(:sbin) { HOMEBREW_PREFIX/"sbin" }
 
-    homebrew_path =
-      "#{HOMEBREW_PREFIX}/bin#{File::PATH_SEPARATOR}" +
-      ENV.fetch("HOMEBREW_PATH").gsub(/(?:^|#{Regexp.escape(File::PATH_SEPARATOR)})#{Regexp.escape(sbin)}/, "")
-    stub_const("ORIGINAL_PATHS", PATH.new(homebrew_path).filter_map { |path| Pathname.new(path).expand_path })
+    before do
+      (sbin/"something").mkpath
 
-    expect(checks.check_user_path_1&.to_s).to be_nil
-    expect(checks.check_user_path_2&.to_s).to be_nil
-    expect(checks.check_user_path_3&.to_s)
-      .to match("Homebrew's \"sbin\" was not found in your PATH")
-  ensure
-    FileUtils.rm_rf(sbin)
+      homebrew_path =
+        "#{HOMEBREW_PREFIX}/bin#{File::PATH_SEPARATOR}" +
+        ENV.fetch("HOMEBREW_PATH").gsub(/(?:^|#{Regexp.escape(File::PATH_SEPARATOR)})#{Regexp.escape(sbin)}/, "")
+      stub_const("ORIGINAL_PATHS", PATH.new(homebrew_path).filter_map { |path| Pathname.new(path).expand_path })
+    end
+
+    after { FileUtils.rm_rf(sbin) }
+
+    specify "checks the user path", :aggregate_failures do
+      expect(checks.check_user_path_1&.to_s).to be_nil
+      expect(checks.check_user_path_2&.to_s).to be_nil
+      expect(checks.check_user_path_3&.to_s)
+        .to match("Homebrew's \"sbin\" was not found in your PATH")
+    end
   end
 
-  specify "#check_for_symlinked_cellar" do
-    FileUtils.rm_r(HOMEBREW_CELLAR)
+  describe "cellar symlinks" do
+    let(:path) { mktmpdir }
 
-    mktmpdir do |path|
+    before do
+      FileUtils.rm_r(HOMEBREW_CELLAR)
+
       FileUtils.ln_s path, HOMEBREW_CELLAR
+    end
 
+    after do
+      HOMEBREW_CELLAR.unlink if HOMEBREW_CELLAR.symlink?
+      HOMEBREW_CELLAR.mkpath
+    end
+
+    specify "#check_for_symlinked_cellar" do
       expect(checks.check_for_symlinked_cellar&.to_s).to match(path)
     end
-  ensure
-    HOMEBREW_CELLAR.unlink
-    HOMEBREW_CELLAR.mkpath
   end
 
   describe "#check_for_broken_symlinks" do
@@ -153,16 +156,22 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     end
   end
 
-  specify "#check_homebrew_repository_git_hooks" do
-    mktmpdir do |path|
+  context "with a Git hook and a local configuration file" do
+    let(:path) { mktmpdir }
+
+    let(:hook) { path/".git/hooks/post-checkout" }
+
+    let(:gitconfig) { path/".gitconfig" }
+
+    before do
       stub_const("HOMEBREW_REPOSITORY", path)
 
-      hook = path/".git/hooks/post-checkout"
       hook.dirname.mkpath
       hook.write("#!/bin/sh\n")
-      gitconfig = path/".gitconfig"
       gitconfig.write("[safe]\n")
+    end
 
+    specify "#check_homebrew_repository_git_hooks" do
       expect(checks.check_homebrew_repository_git_hooks&.to_s).to eq <<~EOS.rstrip
         Git hooks or a repository-local `.gitconfig` were found in your Homebrew repository.
         Homebrew does not use these, and they can break Homebrew operations.
@@ -177,96 +186,104 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     end
   end
 
-  specify "#check_homebrew_repository_git_hooks ignores sample hooks" do
-    mktmpdir do |path|
+  describe "#check_homebrew_repository_git_hooks" do
+    before do
+      path = mktmpdir
       stub_const("HOMEBREW_REPOSITORY", path)
 
       hook = path/".git/hooks/post-checkout.sample"
       hook.dirname.mkpath
       hook.write("#!/bin/sh\n")
+    end
 
+    specify "ignores sample hooks" do
       expect(checks.check_homebrew_repository_git_hooks&.to_s).to be_nil
     end
   end
 
-  specify "#check_untrusted_taps" do
-    foo_tap = instance_double(Tap, name: "thirdparty/foo")
-    bar_tap = instance_double(Tap, name: "thirdparty/bar")
-    foo_rack = HOMEBREW_CELLAR/"foo-formula"
-    bar_rack = HOMEBREW_CELLAR/"bar-formula"
-    foo_keg = instance_double(Keg, tab: instance_double(Tab, tap: foo_tap))
-    bar_keg = instance_double(Keg, tab: instance_double(Tab, tap: bar_tap))
-    foo_cask = instance_double(Cask::Cask, token: "foo-cask", tab: instance_double(Cask::Tab, tap: foo_tap))
-    bar_cask = instance_double(Cask::Cask, token: "bar-cask", tab: instance_double(Cask::Tab, tap: bar_tap))
-    allow(Homebrew::Trust).to receive(:wholly_untrusted_taps).and_return([foo_tap, bar_tap])
-    allow(Formula).to receive(:racks).and_return([foo_rack, bar_rack])
-    allow(Keg).to receive(:from_rack).with(foo_rack).and_return(foo_keg)
-    allow(Keg).to receive(:from_rack).with(bar_rack).and_return(bar_keg)
-    allow(Cask::Caskroom).to receive(:casks).and_return([foo_cask, bar_cask])
+  context "with two untrusted taps containing formulae and casks" do
+    before do
+      foo_tap = instance_double(Tap, name: "thirdparty/foo")
+      bar_tap = instance_double(Tap, name: "thirdparty/bar")
+      foo_rack = HOMEBREW_CELLAR/"foo-formula"
+      bar_rack = HOMEBREW_CELLAR/"bar-formula"
+      foo_keg = instance_double(Keg, tab: instance_double(Tab, tap: foo_tap))
+      bar_keg = instance_double(Keg, tab: instance_double(Tab, tap: bar_tap))
+      foo_cask = instance_double(Cask::Cask, token: "foo-cask", tab: instance_double(Cask::Tab, tap: foo_tap))
+      bar_cask = instance_double(Cask::Cask, token: "bar-cask", tab: instance_double(Cask::Tab, tap: bar_tap))
+      allow(Homebrew::Trust).to receive(:wholly_untrusted_taps).and_return([foo_tap, bar_tap])
+      allow(Formula).to receive(:racks).and_return([foo_rack, bar_rack])
+      allow(Keg).to receive(:from_rack).with(foo_rack).and_return(foo_keg)
+      allow(Keg).to receive(:from_rack).with(bar_rack).and_return(bar_keg)
+      allow(Cask::Caskroom).to receive(:casks).and_return([foo_cask, bar_cask])
+    end
 
-    check_untrusted_taps = checks.check_untrusted_taps&.to_s
-    expect(check_untrusted_taps).to eq <<~EOS.rstrip
-      The following taps are not trusted:
-        thirdparty/foo
-        thirdparty/bar
-
-      Homebrew is currently ignoring formulae, casks and commands
-      from these taps because tap trust is required.
-      Prefer trusting only the specific formulae, casks or commands you need.
-      Trust installed formulae from these taps with:
-        brew trust --formula thirdparty/bar/bar-formula
-        brew trust --formula thirdparty/foo/foo-formula
-      Trust installed casks from these taps with:
-        brew trust --cask thirdparty/bar/bar-cask
-        brew trust --cask thirdparty/foo/foo-cask
-      Trust other specific commands with:
-        brew trust --command <user>/<tap>/<command>
-      Whole-tap trust is broader and includes all current and future formulae,
-      casks and commands from the listed taps. Trust whole taps with:
-        brew trust thirdparty/foo thirdparty/bar
-      Untap them with:
-        brew untap thirdparty/foo thirdparty/bar
-      For more information, see:
-        #{Formatter.url("https://docs.brew.sh/Tap-Trust")}
-    EOS
-
-    expect(check_untrusted_taps)
-      .not_to include(
-        "brew trust --formula <user>/<tap>/<formula>",
-        "brew trust --cask <user>/<tap>/<cask>",
-      )
-  end
-
-  specify "#check_untrusted_taps requires trust by default" do
-    tap = instance_double(Tap, name: "thirdparty/foo")
-    allow(Homebrew::Trust).to receive(:wholly_untrusted_taps).and_return([tap])
-    allow(Formula).to receive(:racks).and_return([])
-    allow(Cask::Caskroom).to receive(:casks).and_return([])
-
-    with_env(HOMEBREW_REQUIRE_TAP_TRUST: nil, HOMEBREW_NO_REQUIRE_TAP_TRUST: nil) do
+    specify "#check_untrusted_taps", :aggregate_failures do
       check_untrusted_taps = checks.check_untrusted_taps&.to_s
       expect(check_untrusted_taps).to eq <<~EOS.rstrip
         The following taps are not trusted:
           thirdparty/foo
+          thirdparty/bar
 
         Homebrew is currently ignoring formulae, casks and commands
         from these taps because tap trust is required.
-        Untap them with:
-          brew untap thirdparty/foo
-        Trust specific formulae, casks and commands with:
-          brew trust --formula <user>/<tap>/<formula>
-          brew trust --cask <user>/<tap>/<cask>
+        Prefer trusting only the specific formulae, casks or commands you need.
+        Trust installed formulae from these taps with:
+          brew trust --formula thirdparty/bar/bar-formula
+          brew trust --formula thirdparty/foo/foo-formula
+        Trust installed casks from these taps with:
+          brew trust --cask thirdparty/bar/bar-cask
+          brew trust --cask thirdparty/foo/foo-cask
+        Trust other specific commands with:
           brew trust --command <user>/<tap>/<command>
         Whole-tap trust is broader and includes all current and future formulae,
         casks and commands from the listed taps. Trust whole taps with:
-          brew trust thirdparty/foo
+          brew trust thirdparty/foo thirdparty/bar
+        Untap them with:
+          brew untap thirdparty/foo thirdparty/bar
         For more information, see:
           #{Formatter.url("https://docs.brew.sh/Tap-Trust")}
       EOS
+
+      expect(check_untrusted_taps)
+        .not_to include("brew trust --formula <user>/<tap>/<formula>", "brew trust --cask <user>/<tap>/<cask>")
     end
   end
 
-  specify "#check_untrusted_taps skips when tap trust is explicitly disabled" do
+  describe "#check_untrusted_taps" do
+    before do
+      tap = instance_double(Tap, name: "thirdparty/foo")
+      allow(Homebrew::Trust).to receive(:wholly_untrusted_taps).and_return([tap])
+      allow(Formula).to receive(:racks).and_return([])
+      allow(Cask::Caskroom).to receive(:casks).and_return([])
+    end
+
+    specify "requires trust by default" do
+      with_env(HOMEBREW_REQUIRE_TAP_TRUST: nil, HOMEBREW_NO_REQUIRE_TAP_TRUST: nil) do
+        check_untrusted_taps = checks.check_untrusted_taps&.to_s
+        expect(check_untrusted_taps).to eq <<~EOS.rstrip
+          The following taps are not trusted:
+            thirdparty/foo
+
+          Homebrew is currently ignoring formulae, casks and commands
+          from these taps because tap trust is required.
+          Untap them with:
+            brew untap thirdparty/foo
+          Trust specific formulae, casks and commands with:
+            brew trust --formula <user>/<tap>/<formula>
+            brew trust --cask <user>/<tap>/<cask>
+            brew trust --command <user>/<tap>/<command>
+          Whole-tap trust is broader and includes all current and future formulae,
+          casks and commands from the listed taps. Trust whole taps with:
+            brew trust thirdparty/foo
+          For more information, see:
+            #{Formatter.url("https://docs.brew.sh/Tap-Trust")}
+        EOS
+      end
+    end
+  end
+
+  specify "#check_untrusted_taps skips when tap trust is explicitly disabled", :aggregate_failures do
     allow(Homebrew::EnvConfig).to receive(:no_require_tap_trust?).and_return(true)
     expect(Homebrew::Trust).not_to receive(:wholly_untrusted_taps)
 
@@ -278,20 +295,21 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     expect(checks.check_tmpdir&.to_s).to match("doesn't exist")
   end
 
-  specify "#check_for_external_cmd_name_conflict" do
-    mktmpdir do |path1|
-      mktmpdir do |path2|
-        [path1, path2].each do |path|
-          cmd = "#{path}/brew-foo"
-          FileUtils.touch cmd
-          FileUtils.chmod 0755, cmd
-        end
-
-        allow(Commands).to receive(:tap_cmd_directories).and_return([path1, path2])
-
-        expect(checks.check_for_external_cmd_name_conflict&.to_s)
-          .to match("brew-foo")
+  context "with conflicting external commands" do
+    before do
+      path1 = mktmpdir
+      path2 = mktmpdir
+      [path1, path2].each do |path|
+        cmd = "#{path}/brew-foo"
+        FileUtils.touch cmd
+        FileUtils.chmod 0755, cmd
       end
+
+      allow(Commands).to receive(:tap_cmd_directories).and_return([path1, path2])
+    end
+
+    specify "#check_for_external_cmd_name_conflict" do
+      expect(checks.check_for_external_cmd_name_conflict&.to_s).to match("brew-foo")
     end
   end
 
@@ -339,24 +357,28 @@ RSpec.describe Homebrew::Diagnostic::Checks do
       expect(checks.check_deprecated_disabled&.to_s).to match("following formulae:\n\n  testball")
     end
 
-    it "explains when upgrading an outdated dependent releases a deprecated formula" do
-      tab = instance_double(Tab, installed_on_request_present?: true, installed_on_request: false)
-      keg = instance_double(Keg, tab:)
-      deprecated = instance_double(Formula, deprecated?: true, disabled?: false, name: "testball",
-                                            full_name: "testball", possible_names: ["testball"],
-                                            installed_kegs: [], any_installed_keg: keg, runtime_dependencies: [])
-      dependency = instance_double(Dependency, name: "testball")
-      dependent = instance_double(Formula, deprecated?: false, disabled?: false, runtime_dependencies: [dependency],
-                                           full_name: "dependent", pinned?: false, outdated?: true)
-      allow(dependent).to receive(:recursive_dependencies).and_return([])
-      allow(Formula).to receive(:installed).and_return([deprecated, dependent])
-      allow(Homebrew::Cleanup).to receive(:autoremovable_formulae).and_return([])
+    context "with an outdated dependent" do
+      before do
+        tab = instance_double(Tab, installed_on_request_present?: true, installed_on_request: false)
+        keg = instance_double(Keg, tab:)
+        deprecated = instance_double(Formula, deprecated?: true, disabled?: false, name: "testball",
+                                              full_name: "testball", possible_names: ["testball"],
+                                              installed_kegs: [], any_installed_keg: keg, runtime_dependencies: [])
+        dependency = instance_double(Dependency, name: "testball")
+        dependent = instance_double(Formula, deprecated?: false, disabled?: false, runtime_dependencies: [dependency],
+                                             full_name: "dependent", pinned?: false, outdated?: true)
+        allow(dependent).to receive(:recursive_dependencies).and_return([])
+        allow(Formula).to receive(:installed).and_return([deprecated, dependent])
+        allow(Homebrew::Cleanup).to receive(:autoremovable_formulae).and_return([])
+      end
 
-      expect(checks.check_deprecated_disabled&.to_s).to include(
-        "The following formulae are installed as dependencies:\n\n  testball",
-        "To stop the listed dependents from requiring the formulae above, run:\n  " \
-        "brew upgrade dependent",
-      )
+      it "explains when an upgrade releases a deprecated formula" do
+        expect(checks.check_deprecated_disabled&.to_s).to include(
+          "The following formulae are installed as dependencies:\n\n  testball",
+          "To stop the listed dependents from requiring the formulae above, run:\n  " \
+          "brew upgrade dependent",
+        )
+      end
     end
 
     context "when nothing requires a deprecated formula any more" do
@@ -366,10 +388,7 @@ RSpec.describe Homebrew::Diagnostic::Checks do
         deprecated = instance_double(Formula, deprecated?: true, disabled?: false, name: "testball",
                                               full_name: "testball", possible_names: ["testball"],
                                               installed_kegs: [], any_installed_keg: keg, runtime_dependencies: [])
-        autoremovable = formula("testball") do
-          T.bind(self, T.class_of(Formula))
-          url "https://brew.sh/testball-1.0.tar.gz"
-        end
+        autoremovable = formula("testball", url: "https://brew.sh/testball-1.0.tar.gz")
         allow(Formula).to receive(:installed).and_return([deprecated])
         allow(Homebrew::Cleanup).to receive(:autoremovable_formulae).with(dry_run: true).and_return([autoremovable])
       end
@@ -485,103 +504,112 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     end
   end
 
-  specify "#check_deleted_formula" do
-    acme_tap = Tap.fetch("acme/tap")
-    allow(acme_tap).to receive(:installed?).and_return(true)
-    deleted_kegs = [
-      ["hand-made", "1.0", nil],
-      ["badger-tool", "1.0", Tap.fetch("badger/tap")],
-      ["moved-tool", "1.0", Tap.fetch("aardvark/tap")],
-      ["moved-tool", "2.0", acme_tap],
-      ["gone-tool", "1.0", Tap.fetch("aardvark/tap")],
-      ["terraform", "1.1.7", CoreTap.instance],
-      ["half-installed", "2.0", nil],
-      ["half-installed", "1.0", CoreTap.instance],
-      ["php71", "1.0", Tap.fetch("homebrew/php")],
-      ["openssl@1.1", "1.1.1t", CoreTap.instance],
-    ].map do |name, version, tap|
-      instance_double(Keg, name:, deleted_formula?: true, scheme_and_version: [0, PkgVersion.parse(version)],
-                           tab: instance_double(Tab, tap:, installed_on_request_present?: false,
-                                                        installed_on_request: false))
+  describe "deleted formula detection" do
+    before do
+      acme_tap = Tap.fetch("acme/tap")
+      allow(acme_tap).to receive(:installed?).and_return(true)
+      deleted_kegs = [
+        ["hand-made", "1.0", nil],
+        ["badger-tool", "1.0", Tap.fetch("badger/tap")],
+        ["moved-tool", "1.0", Tap.fetch("aardvark/tap")],
+        ["moved-tool", "2.0", acme_tap],
+        ["gone-tool", "1.0", Tap.fetch("aardvark/tap")],
+        ["terraform", "1.1.7", CoreTap.instance],
+        ["half-installed", "2.0", nil],
+        ["half-installed", "1.0", CoreTap.instance],
+        ["php71", "1.0", Tap.fetch("homebrew/php")],
+        ["openssl@1.1", "1.1.1t", CoreTap.instance],
+      ].map do |name, version, tap|
+        instance_double(Keg, name:, deleted_formula?: true, scheme_and_version: [0, PkgVersion.parse(version)],
+                             tab: instance_double(Tab, tap:, installed_on_request_present?: false,
+                                                          installed_on_request: false))
+      end
+      allow(Keg).to receive(:all).and_return([*deleted_kegs, instance_double(Keg, deleted_formula?: false)])
     end
-    allow(Keg).to receive(:all).and_return([*deleted_kegs, instance_double(Keg, deleted_formula?: false)])
 
-    expect(checks.check_deleted_formula&.to_s).to eq <<~EOS.rstrip
-      Some installed kegs have no formulae!
-      You should find replacements for the following formulae.
+    specify "#check_deleted_formula" do
+      expect(checks.check_deleted_formula&.to_s).to eq <<~EOS.rstrip
+        Some installed kegs have no formulae!
+        You should find replacements for the following formulae.
 
-      Deleted from homebrew/core:
-        half-installed
-        openssl@1.1
-        terraform
+        Deleted from homebrew/core:
+          half-installed
+          openssl@1.1
+          terraform
 
-      Deleted from homebrew/php:
-        php71
+        Deleted from homebrew/php:
+          php71
 
-      Deleted from acme/tap:
-        moved-tool
+        Deleted from acme/tap:
+          moved-tool
 
-      From untapped aardvark/tap:
-        gone-tool
+        From untapped aardvark/tap:
+          gone-tool
 
-      From untapped badger/tap:
-        badger-tool
+        From untapped badger/tap:
+          badger-tool
 
-      No tap recorded (possibly installed manually):
-        hand-made
-    EOS
+        No tap recorded (possibly installed manually):
+          hand-made
+      EOS
+    end
   end
 
-  it "skips a deleted formula that `brew autoremove` removes" do
-    tab = instance_double(Tab, tap: CoreTap.instance, installed_on_request_present?: true,
-                               installed_on_request: false)
-    keg = instance_double(Keg, name: "deleted-dep", deleted_formula?: true,
-                               scheme_and_version: [0, PkgVersion.parse("1.0")], tab:)
-    autoremovable = formula("deleted-dep") do
-      T.bind(self, T.class_of(Formula))
-      url "https://brew.sh/deleted-dep-1.0.tar.gz"
+  context "with a deleted formula that `brew autoremove` removes" do
+    before do
+      tab = instance_double(Tab, tap: CoreTap.instance, installed_on_request_present?: true,
+                                 installed_on_request: false)
+      keg = instance_double(Keg, name: "deleted-dep", deleted_formula?: true,
+                                 scheme_and_version: [0, PkgVersion.parse("1.0")], tab:)
+      autoremovable = formula("deleted-dep", url: "https://brew.sh/deleted-dep-1.0.tar.gz")
+      allow(Keg).to receive(:all).and_return([keg])
+      allow(Homebrew::Cleanup).to receive(:autoremovable_formulae).with(dry_run: true).and_return([autoremovable])
     end
-    allow(Keg).to receive(:all).and_return([keg])
-    allow(Homebrew::Cleanup).to receive(:autoremovable_formulae).with(dry_run: true).and_return([autoremovable])
 
-    expect(checks.check_deleted_formula).to be_nil
+    it "skips the formula" do
+      expect(checks.check_deleted_formula).to be_nil
+    end
   end
 
-  it "provides commands to upgrade dependents of a deleted formula" do
-    tap = CoreTap.instance
-    tab = instance_double(Tab, tap:, installed_on_request_present?: true, installed_on_request: false)
-    keg = instance_double(Keg, name: "deleted-dep", deleted_formula?: true,
-                               scheme_and_version: [0, PkgVersion.parse("1.0")], tab:)
-    dependency = instance_double(Dependency, name: "deleted-dep")
-    dependents = {
-      "dependent-one"    => false,
-      "dependent-two"    => false,
-      "pinned-dependent" => true,
-    }.map do |name, pinned|
-      dependent = instance_double(Formula, full_name: name, pinned?: pinned, outdated?: true, disabled?: false,
-                                           runtime_dependencies: [dependency])
-      allow(dependent).to receive(:recursive_dependencies).and_return([])
-      dependent
+  context "with dependents of a deleted formula" do
+    before do
+      tap = CoreTap.instance
+      tab = instance_double(Tab, tap:, installed_on_request_present?: true, installed_on_request: false)
+      keg = instance_double(Keg, name: "deleted-dep", deleted_formula?: true,
+                                 scheme_and_version: [0, PkgVersion.parse("1.0")], tab:)
+      dependency = instance_double(Dependency, name: "deleted-dep")
+      dependents = {
+        "dependent-one"    => false,
+        "dependent-two"    => false,
+        "pinned-dependent" => true,
+      }.map do |name, pinned|
+        dependent = instance_double(Formula, full_name: name, pinned?: pinned, outdated?: true, disabled?: false,
+                                             runtime_dependencies: [dependency])
+        allow(dependent).to receive(:recursive_dependencies).and_return([])
+        dependent
+      end
+      allow(Keg).to receive(:all).and_return([keg])
+      allow(Formula).to receive(:installed).and_return(dependents)
+      allow(Homebrew::Cleanup).to receive(:autoremovable_formulae).and_return([])
     end
-    allow(Keg).to receive(:all).and_return([keg])
-    allow(Formula).to receive(:installed).and_return(dependents)
-    allow(Homebrew::Cleanup).to receive(:autoremovable_formulae).and_return([])
 
-    expect(checks.check_deleted_formula&.to_s).to eq <<~EOS.rstrip
-      Some installed kegs have no formulae!
+    it "provides commands to upgrade the dependents" do
+      expect(checks.check_deleted_formula&.to_s).to eq <<~EOS.rstrip
+        Some installed kegs have no formulae!
 
-      The following formulae are installed as dependencies:
+        The following formulae are installed as dependencies:
 
-      Deleted from homebrew/core:
-        deleted-dep
+        Deleted from homebrew/core:
+          deleted-dep
 
-      To stop the listed dependents from requiring the formulae above, run:
-        brew unpin pinned-dependent
-        brew upgrade dependent-one dependent-two pinned-dependent
-    EOS
+        To stop the listed dependents from requiring the formulae above, run:
+          brew unpin pinned-dependent
+          brew upgrade dependent-one dependent-two pinned-dependent
+      EOS
+    end
   end
 
-  specify "#check_for_unnecessary_core_tap" do
+  specify "#check_for_unnecessary_core_tap", :aggregate_failures do
     ENV.delete("HOMEBREW_DEVELOPER")
 
     expect_any_instance_of(CoreTap).to receive(:installed?).and_return(true)
@@ -589,7 +617,7 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     expect(checks.check_for_unnecessary_core_tap&.to_s).to match("You have an unnecessary local Core tap")
   end
 
-  specify "#check_for_unnecessary_cask_tap" do
+  specify "#check_for_unnecessary_cask_tap", :aggregate_failures do
     ENV.delete("HOMEBREW_DEVELOPER")
 
     expect_any_instance_of(CoreCaskTap).to receive(:installed?).and_return(true)

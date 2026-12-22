@@ -48,11 +48,17 @@ RSpec.describe "ENV" do
 
     it "supports switching compilers" do
       subject.clang
-      expect(subject["LD"]).to be_nil
-      expect(subject["CC"]).to eq(subject["OBJC"])
+      expect([subject["LD"], subject["CC"]]).to match([be_nil, eq(subject["OBJC"])])
     end
 
     describe "#with_build_environment" do
+      let(:failed_build) do
+        subject.with_build_environment do
+          subject["foo"] = "bar"
+          raise StandardError
+        end
+      end
+
       it "restores the environment" do
         before = subject.dup
 
@@ -60,20 +66,12 @@ RSpec.describe "ENV" do
           subject["foo"] = "bar"
         end
 
-        expect(subject["foo"]).to be_nil
-        expect(subject).to eq(before)
+        expect([subject["foo"], subject]).to match([be_nil, eq(before)])
       end
 
-      it "ensures the environment is restored" do
+      it "ensures the environment is restored", :aggregate_failures do
         before = subject.dup
-
-        expect do
-          subject.with_build_environment do
-            subject["foo"] = "bar"
-            raise StandardError
-          end
-        end.to raise_error(StandardError)
-
+        expect { failed_build }.to raise_error(StandardError)
         expect(subject["foo"]).to be_nil
         expect(subject).to eq(before)
       end
@@ -82,7 +80,7 @@ RSpec.describe "ENV" do
         expect(subject.with_build_environment { 1 }).to eq(1)
       end
 
-      it "does not mutate the interface" do
+      it "does not mutate the interface", :aggregate_failures do
         # Lazy-loaded gems may add methods to Hash without extending this object.
         expected = subject.singleton_methods
 
@@ -149,20 +147,16 @@ RSpec.describe "ENV" do
     describe "#append_path" do
       it "appends to a path" do
         subject.append_path "FOO", "/usr/bin"
-        expect(subject["FOO"]).to eq("/usr/bin")
-
-        subject.append_path "FOO", "/bin"
-        expect(subject["FOO"]).to eq("/usr/bin#{File::PATH_SEPARATOR}/bin")
+        expect { subject.append_path "FOO", "/bin" }
+          .to change { subject["FOO"] }.from("/usr/bin").to("/usr/bin#{File::PATH_SEPARATOR}/bin")
       end
     end
 
     describe "#prepend_path" do
       it "prepends to a path" do
         subject.prepend_path "FOO", "/usr/local"
-        expect(subject["FOO"]).to eq("/usr/local")
-
-        subject.prepend_path "FOO", "/usr"
-        expect(subject["FOO"]).to eq("/usr#{File::PATH_SEPARATOR}/usr/local")
+        expect { subject.prepend_path "FOO", "/usr" }
+          .to change { subject["FOO"] }.from("/usr/local").to("/usr#{File::PATH_SEPARATOR}/usr/local")
       end
     end
 
@@ -173,7 +167,7 @@ RSpec.describe "ENV" do
       end
     end
 
-    example "deparallelize_block_form_restores_makeflags" do
+    example "deparallelize_block_form_restores_makeflags", :aggregate_failures do
       subject["MAKEFLAGS"] = "-j4"
 
       subject.deparallelize do
@@ -208,18 +202,24 @@ RSpec.describe "ENV" do
         subject.clear_sensitive_environment!
         expect(subject["FOO"]).to eq "bar"
       end
+    end
 
-      it "restores the environment after yielding" do
-        subject["SECRET_TOKEN"] = "password"
-        subject["FOO"] = "bar"
-
-        result = subject.clear_sensitive_environment! do
+    describe "#clear_sensitive_environment! with sensitive variables" do
+      let(:result) do
+        subject.clear_sensitive_environment! do
           subject["FOO"] = "baz"
           subject["OTHER_TOKEN"] = "secret"
 
           [subject["SECRET_TOKEN"], subject["FOO"]]
         end
+      end
 
+      before do
+        subject["SECRET_TOKEN"] = "password"
+        subject["FOO"] = "bar"
+      end
+
+      it "restores the environment after yielding", :aggregate_failures do
         expect(result).to eq([nil, "baz"])
         expect(subject["SECRET_TOKEN"]).to eq("password")
         expect(subject["FOO"]).to eq("bar")
@@ -228,7 +228,7 @@ RSpec.describe "ENV" do
     end
 
     describe "#clear_sensitive_environment_for_eval!" do
-      it "defers HOMEBREW_ secrets to a placeholder" do
+      it "defers HOMEBREW_ secrets to a placeholder", :aggregate_failures do
         subject["HOMEBREW_PRIVATE_TOKEN"] = "glpat-secret"
 
         deferred = subject.clear_sensitive_environment_for_eval! { subject["HOMEBREW_PRIVATE_TOKEN"] }
@@ -262,14 +262,16 @@ RSpec.describe "ENV" do
     end
 
     describe "#expand_deferred_environment" do
+      let(:deferred) do
+        subject["HOMEBREW_PRIVATE_TOKEN"] = "glpat-secret"
+        subject.clear_sensitive_environment_for_eval! { subject["HOMEBREW_PRIVATE_TOKEN"] }
+      end
+
       it "leaves values without a deferred placeholder unchanged" do
         expect(subject.expand_deferred_environment("PRIVATE-TOKEN: plain")).to eq("PRIVATE-TOKEN: plain")
       end
 
       it "expands placeholders only during download strategy fetches" do
-        subject["HOMEBREW_PRIVATE_TOKEN"] = "glpat-secret"
-        deferred = subject.clear_sensitive_environment_for_eval! { subject["HOMEBREW_PRIVATE_TOKEN"] }
-
         with_context(deferred_environment_expansion: true) do
           expect(subject.expand_deferred_environment("PRIVATE-TOKEN: #{deferred}"))
             .to eq("PRIVATE-TOKEN: glpat-secret")
@@ -295,23 +297,20 @@ RSpec.describe "ENV" do
     include_examples EnvActivation
 
     it "initializes deps" do
-      expect(env.deps).to eq([])
-      expect(env.keg_only_deps).to eq([])
+      expect([env.deps, env.keg_only_deps]).to all(eq([]))
     end
 
     describe "#cxx11" do
       it "supports gcc-11" do
         env["HOMEBREW_CC"] = "gcc-11"
         env.cxx11
-        expect(env["HOMEBREW_CCCFG"]).to include("x")
-        expect(env["HOMEBREW_CCCFG"]).not_to include("g")
+        expect(env["HOMEBREW_CCCFG"]).to include("x").and exclude("g")
       end
 
       it "supports clang" do
         env["HOMEBREW_CC"] = "clang"
         env.cxx11
-        expect(env["HOMEBREW_CCCFG"]).to include("x")
-        expect(env["HOMEBREW_CCCFG"]).to include("g")
+        expect(env["HOMEBREW_CCCFG"]).to include("x", "g")
       end
     end
 
@@ -330,10 +329,7 @@ RSpec.describe "ENV" do
       end
 
       it "sets CC/CXX to real names" do
-        expect(env["CC"]).to eq "clang"
-        expect(env["CXX"]).to eq "clang++"
-        expect(env["OBJC"]).to eq "clang"
-        expect(env["OBJCXX"]).to eq "clang++"
+        expect(env).to include("CC" => "clang", "CXX" => "clang++", "OBJC" => "clang", "OBJCXX" => "clang++")
       end
     end
 
@@ -347,19 +343,18 @@ RSpec.describe "ENV" do
       end
 
       it "sets unversioned CC/CXX on Linux", :needs_linux do
-        expect(env["CC"]).to eq "gcc"
-        expect(env["CXX"]).to eq "g++"
-        expect(env["OBJC"]).to eq "gcc"
-        expect(env["OBJCXX"]).to eq "g++"
+        expect(env).to include("CC" => "gcc", "CXX" => "g++", "OBJC" => "gcc", "OBJCXX" => "g++")
       end
 
       # We keep versioned name on macOS as /usr/bin/gcc is Clang which may not
       # be compatible with binaries created with GCC, e.g. if using libstdc++.
       it "sets versioned CC/CXX on macOS", :needs_macos do
-        expect(env["CC"]).to eq gcc
-        expect(env["CXX"]).to eq gcc.sub("gcc", "g++")
-        expect(env["OBJC"]).to eq gcc
-        expect(env["OBJCXX"]).to eq gcc.sub("gcc", "g++")
+        expect(env).to include(
+          "CC"     => eq(gcc),
+          "CXX"    => eq(gcc.sub("gcc", "g++")),
+          "OBJC"   => eq(gcc),
+          "OBJCXX" => eq(gcc.sub("gcc", "g++")),
+        )
       end
     end
 

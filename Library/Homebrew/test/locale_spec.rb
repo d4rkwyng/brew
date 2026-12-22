@@ -5,7 +5,7 @@ require "locale"
 
 RSpec.describe Locale do
   describe "::parse" do
-    it "parses a string in the correct format" do
+    it "parses a string in the correct format", :aggregate_failures do
       expect(described_class.parse("zh")).to eql(described_class.new("zh", nil, nil))
       expect(described_class.parse("zh-CN")).to eql(described_class.new("zh", nil, "CN"))
       expect(described_class.parse("zh-Hans")).to eql(described_class.new("zh", "Hans", nil))
@@ -21,16 +21,10 @@ RSpec.describe Locale do
         expect { described_class.parse("") }.to raise_error(Locale::ParserError)
       end
 
-      it "a string in a wrong format" do
-        expect { described_class.parse("zh-CN-Hans") }.to raise_error(Locale::ParserError)
-        expect { described_class.parse("zh_CN_Hans") }.to raise_error(Locale::ParserError)
-        expect { described_class.parse("zhCNHans") }.to raise_error(Locale::ParserError)
-        expect { described_class.parse("zh-CN_Hans") }.to raise_error(Locale::ParserError)
-        expect { described_class.parse("zhCN") }.to raise_error(Locale::ParserError)
-        expect { described_class.parse("zh_Hans") }.to raise_error(Locale::ParserError)
-        expect { described_class.parse("zh-") }.to raise_error(Locale::ParserError)
-        expect { described_class.parse("ZH-CN") }.to raise_error(Locale::ParserError)
-        expect { described_class.parse("zh-cn") }.to raise_error(Locale::ParserError)
+      test_each(%w[zh-CN-Hans zh_CN_Hans zhCNHans zh-CN_Hans zhCN zh_Hans zh- ZH-CN zh-cn]) do |locale|
+        it "rejects invalid locale #{locale}" do
+          expect { described_class.parse(locale) }.to raise_error(Locale::ParserError)
+        end
       end
     end
   end
@@ -40,7 +34,7 @@ RSpec.describe Locale do
       expect { described_class.new(nil, nil, nil) }.to raise_error(ArgumentError)
     end
 
-    it "raises a ParserError when one of the arguments does not match the locale format" do
+    it "raises a ParserError when one of the arguments does not match the locale format", :aggregate_failures do
       expect { described_class.new("ZH", nil, nil) }.to raise_error(Locale::ParserError)
       expect { described_class.new(nil, "hans", nil) }.to raise_error(Locale::ParserError)
       expect { described_class.new(nil, nil, "cn") }.to raise_error(Locale::ParserError)
@@ -50,13 +44,8 @@ RSpec.describe Locale do
   describe "#include?" do
     subject(:locale) { described_class.new("zh", "Hans", "CN") }
 
-    specify(:aggregate_failures) do
-      expect(locale).to include("zh")
-      expect(locale).to include("zh-CN")
-      expect(locale).to include("CN")
-      expect(locale).to include("Hans-CN")
-      expect(locale).to include("Hans")
-      expect(locale).to include("zh-Hans-CN")
+    it "includes the language, script, region and their combinations" do
+      expect(locale).to include("zh", "zh-CN", "CN", "Hans-CN", "Hans", "zh-Hans-CN")
     end
   end
 
@@ -80,7 +69,7 @@ RSpec.describe Locale do
       end
     end
 
-    it "does not raise if 'other' cannot be parsed" do
+    it "does not raise if 'other' cannot be parsed", :aggregate_failures do
       expect { locale.eql?("zh_CN_Hans") }.not_to raise_error
       expect(locale.eql?("zh_CN_Hans")).to be false
     end
@@ -89,7 +78,7 @@ RSpec.describe Locale do
   describe "#detect" do
     let(:locale_groups) { [["zh"], ["zh-TW"]] }
 
-    it "finds best matching language code, independent of order" do
+    it "finds best matching language code, independent of order", :aggregate_failures do
       expect(described_class.new("zh", nil, "TW").detect(locale_groups)).to eql(["zh-TW"])
       expect(described_class.new("zh", nil, "TW").detect(locale_groups.reverse)).to eql(["zh-TW"])
       expect(described_class.new("zh", "Hans", "CN").detect(locale_groups)).to eql(["zh"])

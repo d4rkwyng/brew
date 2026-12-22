@@ -139,38 +139,44 @@ RSpec.describe Homebrew::Cmd::List do
   # The Bash fast path serves bare listings in production while tests usually enter
   # at the Ruby command, so drift between the two ships silently unless they are
   # tested against each other.
-  it "matches the Bash fast path against the Ruby command", :cask do
-    install_formula_version "testball", "0.1"
-    install_formula_version "bar", "1.0"
-    install_cask "local-caffeine"
-    FileUtils.ln_s "missing-cask", Cask::Caskroom.path/"dangling-alias"
-
-    variants = [[], ["-1"], ["--formula"], ["--cask"], ["--versions", "--formula"], ["--versions", "testball"],
-                ["--versions", "testball", "bar"], ["--versions", "testball", "testball"]]
-    bash_results = variants.map do |argv|
-      stdout, stderr, status = bash_list_output(argv)
-      [argv, status.success?, stdout, stderr]
-    end
-    ruby_results = variants.map do |argv|
-      stdout, stderr = ruby_list_output(argv)
-      [argv, true, stdout, stderr]
+  context "with formulae and casks installed" do
+    let(:variants) do
+      [[], ["-1"], ["--formula"], ["--cask"], ["--versions", "--formula"], ["--versions", "testball"],
+       ["--versions", "testball", "bar"], ["--versions", "testball", "testball"]]
     end
 
-    expect(bash_results).to eq(ruby_results)
+    before do
+      install_formula_version "testball", "0.1"
+      install_formula_version "bar", "1.0"
+      install_cask "local-caffeine"
+      FileUtils.ln_s "missing-cask", Cask::Caskroom.path/"dangling-alias"
+    end
+
+    it "matches the Bash fast path against the Ruby command", :cask do
+      variants.each do |argv|
+        stdout, stderr, status = bash_list_output(argv)
+        expect([status.success?, stdout, stderr]).to eq([true, *ruby_list_output(argv)])
+      end
+    end
   end
 
-  it "leaves other version listings to the Ruby command" do
-    install_formula_version "testball", "0.1"
-    install_formula_version "multiple", "1.0"
-    install_formula_version "multiple", "2.0"
-    install_formula_version "hidden", "1.0"
-    (HOMEBREW_CELLAR/"hidden/.hidden").mkpath
+  context "with other version listings" do
+    before do
+      install_formula_version "testball", "0.1"
+      install_formula_version "multiple", "1.0"
+      install_formula_version "multiple", "2.0"
+      install_formula_version "hidden", "1.0"
+    end
 
-    variants = [%w[--versions --cask], %w[--versions -1], %w[--versions --formula --cask], %w[--versions ..],
-                %w[--versions testball missing], %w[--versions homebrew/core/testball], %w[--versions missing],
-                %w[--versions multiple], %w[--versions hidden], %w[--versions --formula]]
+    it "leaves the listing to the Ruby command" do
+      (HOMEBREW_CELLAR/"hidden/.hidden").mkpath
 
-    expect(variants.select { |argv| bash_list_output(argv).last.success? }).to be_empty
+      variants = [%w[--versions --cask], %w[--versions -1], %w[--versions --formula --cask], %w[--versions ..],
+                  %w[--versions testball missing], %w[--versions homebrew/core/testball], %w[--versions missing],
+                  %w[--versions multiple], %w[--versions hidden], %w[--versions --formula]]
+
+      expect(variants.select { |argv| bash_list_output(argv).last.success? }).to be_empty
+    end
   end
 
   it "leaves an empty formula name to the Ruby command" do
@@ -184,59 +190,66 @@ RSpec.describe Homebrew::Cmd::List do
   end
 
   it "prints all installed formulae" do
-    formulae.each do |f|
-      install_formula_version f, "1.0"
-    end
+    formulae.each { |f| install_formula_version f, "1.0" }
 
     expect { described_class.new(["--formula"]).run }
       .to output("#{formulae.join("\n")}\n").to_stdout
       .and not_to_output.to_stderr
   end
 
-  it "prints full names for formulae installed from untrusted taps", :trust_store do
-    tap = Tap.fetch("thirdparty", "foo")
-    formula_path = tap.formula_dir/"untrusted.rb"
-    formula_path.dirname.mkpath
-    formula_path.write <<~RUBY
-      raise "untrusted tap formula evaluated"
-    RUBY
-    keg = HOMEBREW_CELLAR/"untrusted/1.0"
-    (keg/".brew").mkpath
-    (keg/".brew/untrusted.rb").write <<~RUBY
-      raise "installed untrusted formula evaluated"
-    RUBY
-    (keg/AbstractTab::FILENAME).write JSON.generate(source: { tap: tap.name })
+  context "for formulae installed from untrusted taps" do
+    before do
+      tap = Tap.fetch("thirdparty", "foo")
+      write_test_file(tap.formula_dir/"untrusted.rb", <<~RUBY)
+        raise "untrusted tap formula evaluated"
+      RUBY
+      keg = HOMEBREW_CELLAR/"untrusted/1.0"
+      (keg/".brew").mkpath
+      (keg/".brew/untrusted.rb").write <<~RUBY
+        raise "installed untrusted formula evaluated"
+      RUBY
+      (keg/AbstractTab::FILENAME).write JSON.generate(source: { tap: tap.name })
+    end
 
-    expect { described_class.new(["--formula", "--full-name", "-1"]).run }
-      .to output("thirdparty/foo/untrusted\n").to_stdout
-      .and not_to_output.to_stderr
-  ensure
-    FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
+    after { FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty" }
+
+    it "prints full names", :trust_store do
+      expect { described_class.new(["--formula", "--full-name", "-1"]).run }
+        .to output("thirdparty/foo/untrusted\n").to_stdout
+        .and not_to_output.to_stderr
+    end
   end
 
-  it "continues when an installation receipt is invalid" do
-    install_formula_version "working", "1.0"
-    keg = HOMEBREW_CELLAR/"broken/1.0"
-    keg.mkpath
-    (keg/AbstractTab::FILENAME).write "{"
+  it "lists formulae before casks and sorts full names within each group", :cask do
+    install_formula_version "testball", "0.1"
+    casks = ["alice/tools/app", "zoo", "bar"].map { |name| instance_double(Cask::Cask, full_name: name) }
+    allow(Cask::Caskroom).to receive(:casks).and_return(casks)
 
-    expect { described_class.new(["--formula", "--full-name", "-1"]).run }
-      .to output("broken\nworking\n").to_stdout
-      .and output(/Could not identify the tap for broken from its installation receipt/).to_stderr
+    expect { described_class.new(["--full-name", "-1"]).run }
+      .to output("testball\nbar\nzoo\nalice/tools/app\n").to_stdout
+  end
+
+  context "with an invalid installation receipt" do
+    before do
+      install_formula_version "working", "1.0"
+      keg = HOMEBREW_CELLAR/"broken/1.0"
+      keg.mkpath
+      (keg/AbstractTab::FILENAME).write "{"
+    end
+
+    it "continues listing packages" do
+      expect { described_class.new(["--formula", "--full-name", "-1"]).run }
+        .to output("broken\nworking\n").to_stdout
+        .and output(/Could not identify the tap for broken from its installation receipt/).to_stderr
+    end
   end
 
   describe "filtering by install-on-request status" do
     let(:on_request) do
-      formula("on-request") do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/on-request-1.0"
-      end
+      formula("on-request", url: "https://brew.sh/on-request-1.0")
     end
     let(:dependency) do
-      formula("dependency") do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/dependency-1.0"
-      end
+      formula("dependency", url: "https://brew.sh/dependency-1.0")
     end
 
     before do
@@ -261,54 +274,57 @@ RSpec.describe Homebrew::Cmd::List do
     end
   end
 
-  it "covers Bash list output and errors", :cask, :needs_jq do
-    install_formula_version "testball", "0.1"
-    install_formula_version "testball", "0.2"
-    (HOMEBREW_PREFIX/"var/homebrew/linked").mkpath
-    FileUtils.ln_s HOMEBREW_CELLAR/"testball/0.1", HOMEBREW_PREFIX/"var/homebrew/linked/testball"
-    (HOMEBREW_PREFIX/"opt").mkpath
-    FileUtils.ln_s HOMEBREW_CELLAR/"testball/0.2", HOMEBREW_PREFIX/"opt/testball"
-    (HOMEBREW_PREFIX/"var/homebrew/pinned").mkpath
-    FileUtils.ln_s HOMEBREW_CELLAR/"testball/0.2", HOMEBREW_PREFIX/"var/homebrew/pinned/testball"
+  context "with multiple formula versions and a cask" do
+    before do
+      install_formula_version "testball", "0.1"
+      install_formula_version "testball", "0.2"
+      install_cask "local-caffeine"
 
-    install_cask "local-caffeine"
-    (HOMEBREW_PREFIX/"var/homebrew/pinned_casks").mkpath
-    FileUtils.ln_s Cask::Caskroom.path/"local-caffeine/1.2.3",
-                   HOMEBREW_PREFIX/"var/homebrew/pinned_casks/local-caffeine"
-    FileUtils.ln_s "missing-cask", Cask::Caskroom.path/"dangling-alias"
+      {
+        "var/homebrew/linked/testball"             => HOMEBREW_CELLAR/"testball/0.1",
+        "opt/testball"                             => HOMEBREW_CELLAR/"testball/0.2",
+        "var/homebrew/pinned/testball"             => HOMEBREW_CELLAR/"testball/0.2",
+        "var/homebrew/pinned_casks/local-caffeine" => Cask::Caskroom.path/"local-caffeine/1.2.3",
+      }.each do |link, target|
+        (HOMEBREW_PREFIX/link).dirname.mkpath
+        FileUtils.ln_s target, HOMEBREW_PREFIX/link
+      end
+      FileUtils.ln_s "missing-cask", Cask::Caskroom.path/"dangling-alias"
 
-    empty_cellar = mktmpdir
-    empty_caskroom = mktmpdir
-    no_jq_root = mktmpdir
-    no_jq_cellar = no_jq_root/"Cellar"
-    no_jq_caskroom = no_jq_root/"Caskroom"
-    no_jq_prefix = no_jq_root/"prefix"
-    no_jq_cellar.mkpath
-    no_jq_caskroom.mkpath
-    no_jq_prefix.mkpath
-    formulae_json = [{ name: "testball", versions: ["0.1", "0.2"], linked_version: "0.1",
-                       optlinked_version: "0.2", pinned_version: "0.2" }]
-    casks_json = [{ token: "local-caffeine", versions: ["1.2.3"], pinned_version: "1.2.3" }]
+      %w[Cellar Caskroom prefix].each { |name| (no_jq_root/name).mkpath }
 
-    expect do
-      expect(run_list_bash(
-               "EMPTY_CASKROOM"        => empty_caskroom.to_s,
-               "EMPTY_CELLAR"          => empty_cellar.to_s,
-               "EXPECTED_CASK_JSON"    => list_versions_json(casks: casks_json),
-               "EXPECTED_EMPTY_JSON"   => list_versions_json,
-               "EXPECTED_FORMULA_JSON" => list_versions_json(formulae: formulae_json),
-               "EXPECTED_JSON"         => list_versions_json(formulae: formulae_json, casks: casks_json),
-               "EXPECTED_PLAIN"        => "testball\ndangling-alias\nlocal-caffeine\n",
-               "EXPECTED_PLAIN_STDERR" => "Warning: Broken Caskroom symlinks " \
-                                          "(`brew cleanup` removes them): dangling-alias\n",
-               "NO_JQ_CASKROOM"        => no_jq_caskroom.to_s,
-               "NO_JQ_CELLAR"          => no_jq_cellar.to_s,
-               "NO_JQ_PATH"            => no_jq_root.to_s,
-               "NO_JQ_PREFIX"          => no_jq_prefix.to_s,
-             )).to be_success
+      formulae_json
     end
-      .to not_to_output.to_stdout
-      .and not_to_output.to_stderr
+
+    let(:no_jq_root) { mktmpdir }
+
+    let(:formulae_json) do
+      [{ name: "testball", versions: ["0.1", "0.2"], linked_version: "0.1",
+                         optlinked_version: "0.2", pinned_version: "0.2" }]
+    end
+
+    it "covers Bash list output and errors", :aggregate_failures, :cask, :needs_jq do
+      casks_json = [{ token: "local-caffeine", versions: ["1.2.3"], pinned_version: "1.2.3" }]
+
+      expect do
+        expect(run_list_bash(
+                 "EMPTY_CASKROOM"        => mktmpdir.to_s,
+                 "EMPTY_CELLAR"          => mktmpdir.to_s,
+                 "EXPECTED_CASK_JSON"    => list_versions_json(casks: casks_json),
+                 "EXPECTED_EMPTY_JSON"   => list_versions_json,
+                 "EXPECTED_FORMULA_JSON" => list_versions_json(formulae: formulae_json),
+                 "EXPECTED_JSON"         => list_versions_json(formulae: formulae_json, casks: casks_json),
+                 "EXPECTED_PLAIN"        => "testball\ndangling-alias\nlocal-caffeine\n",
+                 "EXPECTED_PLAIN_STDERR" => "Warning: Broken Caskroom symlinks " \
+                                            "(`brew cleanup` removes them): dangling-alias\n",
+                 "NO_JQ_CASKROOM"        => (no_jq_root/"Caskroom").to_s,
+                 "NO_JQ_CELLAR"          => (no_jq_root/"Cellar").to_s,
+                 "NO_JQ_PATH"            => no_jq_root.to_s,
+                 "NO_JQ_PREFIX"          => (no_jq_root/"prefix").to_s,
+               )).to be_success
+      end
+        .to not_to_output.to_stdout.and not_to_output.to_stderr
+    end
   end
 
   it "fails when versions JSON reaches the Ruby fallback" do
@@ -321,46 +337,50 @@ RSpec.describe Homebrew::Cmd::List do
       .to raise_error(UsageError, /`brew list --json` requires `--versions`\./)
   end
 
-  it "prints formula and cask versions", :cask, :integration_test do
-    setup_test_formula "testball", tab_attributes: { installed_on_request: true }
-    Formula["testball"].pin
-    cask = Cask::CaskLoader.load("local-caffeine")
-    InstallHelper.stub_cask_installation(cask)
-    FileUtils.ln_s "missing-cask", Cask::Caskroom.path/"dangling-alias"
+  context "with a pinned formula and a dangling alias" do
+    let(:cask) { Cask::CaskLoader.load("local-caffeine") }
 
-    expect { brew "list", "--versions" }
-      .to output("testball 0.1\nlocal-caffeine 1.2.3\n").to_stdout
-      .and be_a_success
+    before do
+      setup_test_formula "testball", tab_attributes: { installed_on_request: true }
+      Formula["testball"].pin
+      InstallHelper.stub_cask_installation(cask)
+      FileUtils.ln_s "missing-cask", Cask::Caskroom.path/"dangling-alias"
+    end
 
-    cask.pin
+    after { cask.unpin }
 
-    expect { brew "list", "--pinned", "--versions" }
-      .to output("local-caffeine 1.2.3\ntestball 0.1\n").to_stdout
-      .and be_a_success
+    def expect_versions(*flags, expected:)
+      expect { brew "list", *flags, "--versions" }.to output(expected).to_stdout.and be_a_success
+    end
 
-    cask.unpin
+    it "prints formula and cask versions", :aggregate_failures, :cask, :integration_test do
+      expect_versions(expected: "testball 0.1\nlocal-caffeine 1.2.3\n")
+      cask.pin
+      expect_versions("--pinned", expected: "local-caffeine 1.2.3\ntestball 0.1\n")
+    end
   end
 
-  it "continues listing a pinned cask when a formula receipt is invalid", :cask do
-    formula = formula("local-caffeine") do
-      T.bind(self, T.class_of(Formula))
-      url "https://brew.sh/local-caffeine-1.0"
+  context "when a formula receipt is invalid" do
+    before do
+      formula = formula("local-caffeine", url: "https://brew.sh/local-caffeine-1.0")
+      allow(Formulary).to receive(:factory).with("local-caffeine").and_return(formula)
+      allow(Formulary).to receive(:canonical_name).with("local-caffeine").and_return(formula.name)
+      allow(formula).to receive(:possible_names).and_return([formula.name, "old-local-caffeine"])
+
+      keg = HOMEBREW_CELLAR/"old-local-caffeine/1.0"
+      keg.mkpath
+      (keg/AbstractTab::FILENAME).write "{"
+
+      cask = Cask::CaskLoader.load("local-caffeine")
+      InstallHelper.stub_cask_installation(cask)
+      cask.pin
     end
-    allow(Formulary).to receive(:factory).with("local-caffeine").and_return(formula)
-    allow(Formulary).to receive(:canonical_name).with("local-caffeine").and_return(formula.name)
-    allow(formula).to receive(:possible_names).and_return([formula.name, "old-local-caffeine"])
 
-    keg = HOMEBREW_CELLAR/"old-local-caffeine/1.0"
-    keg.mkpath
-    (keg/AbstractTab::FILENAME).write "{"
-
-    cask = Cask::CaskLoader.load("local-caffeine")
-    InstallHelper.stub_cask_installation(cask)
-    cask.pin
-
-    expect { described_class.new(["--pinned", "local-caffeine"]).list_pinned }
-      .to output("local-caffeine\n").to_stdout
-      .and not_to_output.to_stderr
+    it "continues listing a pinned cask", :cask do
+      expect { described_class.new(["--pinned", "local-caffeine"]).list_pinned }
+        .to output("local-caffeine\n").to_stdout
+        .and not_to_output.to_stderr
+    end
   end
 
   context "when an installed cask is no longer available", :cask, :no_api do
@@ -402,19 +422,25 @@ RSpec.describe Homebrew::Cmd::List do
       .and not_to_output.to_stdout
   end
 
-  it "fails only for explicitly named missing pinned packages", :cask do
-    install_formula_version "testball", "0.1"
-    (HOMEBREW_PREFIX/"var/homebrew/pinned").mkpath
-    FileUtils.ln_s HOMEBREW_CELLAR/"testball/0.1", HOMEBREW_PREFIX/"var/homebrew/pinned/testball"
-    cask = Cask::CaskLoader.load("local-caffeine")
-    InstallHelper.stub_cask_installation(cask)
-    cask.pin
+  context "when a named pinned package is missing" do
+    let(:cask) { Cask::CaskLoader.load("local-caffeine") }
 
-    expect { described_class.new(["--pinned", "--versions", "testball", "local-caffeine", "missing"]).run }
-      .to output("local-caffeine 1.2.3\ntestball 0.1\n").to_stdout
-    expect(Homebrew).to have_failed
+    before do
+      install_formula_version "testball", "0.1"
+      (HOMEBREW_PREFIX/"var/homebrew/pinned").mkpath
+      FileUtils.ln_s HOMEBREW_CELLAR/"testball/0.1", HOMEBREW_PREFIX/"var/homebrew/pinned/testball"
 
-    cask.unpin
+      InstallHelper.stub_cask_installation(cask)
+      cask.pin
+    end
+
+    it "lists the installed packages and reports failure", :aggregate_failures, :cask do
+      expect { described_class.new(["--pinned", "--versions", "testball", "local-caffeine", "missing"]).run }
+        .to output("local-caffeine 1.2.3\ntestball 0.1\n").to_stdout
+      expect(Homebrew).to have_failed
+
+      cask.unpin
+    end
   end
 
   it "warns for explicitly named unpinned packages", :cask do

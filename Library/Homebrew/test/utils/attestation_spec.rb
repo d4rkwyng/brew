@@ -39,16 +39,12 @@ RSpec.describe Utils::Attestation do
 
       it "does not install a bottle that has no attestation" do
         expect { described_class.check_attestation(bottle, quiet: true) }
-          .to raise_error(CannotInstallFormulaError, /invalid build provenance attestation/)
+          .to raise_error(CannotInstallFormulaError, /has no build provenance attestation/)
       end
-    end
 
-    context "with a bottle from a third-party tap, which may not attest its bottles" do
-      let(:system_tag) { :arm64_linux }
-      let(:tap) { Tap.fetch("thirdparty", "tap") }
-
-      it "installs a bottle that has no attestation without a warning" do
-        expect { described_class.check_attestation(bottle, quiet: true) }.not_to output.to_stderr
+      it "says to update Homebrew and where to report a bottle that is still rejected" do
+        expect { described_class.check_attestation(bottle, quiet: true) }
+          .to raise_error(CannotInstallFormulaError, %r{`brew update`.*github\.com/Homebrew/homebrew-core/issues}m)
       end
     end
 

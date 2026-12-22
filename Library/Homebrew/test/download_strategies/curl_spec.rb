@@ -1,26 +1,28 @@
 # typed: true
 # frozen_string_literal: true
 
+require "download_queue"
 require "download_strategy"
 
 RSpec.describe CurlDownloadStrategy do
   subject(:strategy) { described_class.new(url, name, version, **specs) }
 
-  let(:name) { "foo" }
-  let(:url) { "https://example.com/foo.tar.gz" }
-  let(:version) { "1.2.3" }
+  def name = "foo"
+  def url = "https://example.com/foo.tar.gz"
   let(:specs) { { user: "download:123456" } }
-  let(:artifact_domain) { nil }
   let(:headers) do
     {
       "accept-ranges"  => "bytes",
       "content-length" => "37182",
     }
   end
-
   let(:responses) { [{ headers: }] }
 
+  def version = "1.2.3"
+  def artifact_domain = nil
+
   before do
+    allow(strategy).to receive(:curl_version).and_return(Version.new("8.15.0"))
     allow(strategy).to receive(:curl_headers).with(any_args)
                                              .and_return({ responses: })
   end
@@ -64,13 +66,17 @@ RSpec.describe CurlDownloadStrategy do
 
     let(:specs) { { headers: ["Authorization: token test-token"] } }
 
-    it "probes the version without download headers before passing them through standard input" do
+    before do
       ENV.delete("HOMEBREW_CURL_VERSION")
+      allow(strategy).to receive(:curl_version).and_call_original
       allow(strategy).to receive(:curl_path).and_return("/usr/bin/curl")
+      result = instance_double(SystemCommand::Result, success?: true, stdout: "curl 8.7.1")
       allow(strategy).to receive(:system_command)
         .with(/curl/, hash_including(args: array_including("-V"), input: ""))
-        .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "curl 8.7.1"))
+        .and_return(result)
+    end
 
+    it "probes the version without download headers before passing them through standard input" do
       expect(strategy).to receive(:system_command)
         .with(/curl/, hash_including(args:  array_including(url, "--header", "@-"),
                                      input: "Authorization: token test-token\n"))
@@ -89,7 +95,7 @@ RSpec.describe CurlDownloadStrategy do
 
     after { ENV.delete("HOMEBREW_PRIVATE_TOKEN") }
 
-    it "does not expand the placeholder outside Downloadable#fetch" do
+    it "does not expand the placeholder outside Downloadable#fetch", :aggregate_failures do
       expect(header).to include(EnvSensitive::DEFERRED_PLACEHOLDER_PREFIX)
       expect(strategy._curl_args).to include(header)
       expect(strategy._curl_args).to include("--max-redirs", "0")
@@ -104,17 +110,18 @@ RSpec.describe CurlDownloadStrategy do
       end
     end
 
+    let(:command_call) do
+      receive(:system_command).with(/curl/, hash_including(args: array_including(url)))
+                              .at_least(:once)
+                              .and_return(instance_double(SystemCommand::Result, success?: true,
+      stdout: "", assert_success!: nil))
+    end
+
     after { ENV.delete("HOMEBREW_PRIVATE_TOKEN") }
 
-    it "does not expand the placeholder outside Downloadable#fetch" do
+    it "does not expand the placeholder outside Downloadable#fetch", :aggregate_failures do
       expect(url).to include(EnvSensitive::DEFERRED_PLACEHOLDER_PREFIX)
-      expect(strategy).to receive(:system_command)
-        .with(
-          /curl/,
-          hash_including(args: array_including(url)),
-        )
-        .at_least(:once)
-        .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
+      expect(strategy).to command_call
 
       strategy.temporary_path.dirname.mkpath
       FileUtils.touch strategy.temporary_path
@@ -122,35 +129,46 @@ RSpec.describe CurlDownloadStrategy do
     end
   end
 
-  it "uses the archive GET to resolve a queued download's filename missing from HEAD" do
-    require "download_queue"
+  def write_curl_output(args, flag, content)
+    index = args.index(flag)
+    File.write(args.fetch(index + 1), content) if index
+  end
 
-    resource = Resource.new(name)
-    resource.url(url)
-    resource.sha256(Digest::SHA256.hexdigest("archive"))
-    strategy = resource.downloader
-    requests = []
-    allow(strategy).to receive_messages(curl_path: "/usr/bin/curl", curl_version: Version.new("8.10"))
-    allow(strategy).to receive(:system_command) do |_, args:, **|
-      head_request = args.include?("--head") && args.exclude?("GET")
-      method = head_request ? "HEAD" : "GET"
-      requests << method
-      headers = +"HTTP/1.1 200 OK\r\n"
-      headers << "Content-Disposition: attachment; filename=release.zip\r\n" if method == "GET"
-      headers << "\r\n"
-      File.write(args.fetch(args.index("--output") + 1), "archive") if args.include?("--output")
-      File.write(args.fetch(args.index("--dump-header") + 1), headers) if args.include?("--dump-header")
-      instance_double(SystemCommand::Result, success?: true, assert_success!: nil, stdout: headers)
+  context "with the filename only in the GET response" do
+    subject(:queue) { Homebrew::DownloadQueue.new }
+
+    let(:resource) { Resource.new(name) }
+
+    let(:requests) { [] }
+
+    before do
+      resource.url(url)
+      resource.sha256(Digest::SHA256.hexdigest("archive"))
+      responses = {
+        "HEAD" => "HTTP/1.1 200 OK\r\n\r\n",
+        "GET"  => "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=release.zip\r\n\r\n",
+      }
+      allow(resource.downloader).to receive_messages(curl_path: "/usr/bin/curl", curl_version: Version.new("8.10"))
+      allow(resource.downloader).to receive(:system_command) do |_, args:, **|
+        head = args.include?("--head") && args.exclude?("GET")
+        requests << (head ? "HEAD" : "GET")
+        headers = responses.fetch(requests.last)
+        write_curl_output(args, "--output", "archive")
+        write_curl_output(args, "--dump-header", headers)
+        instance_double(SystemCommand::Result, success?: true, assert_success!: nil, stdout: headers)
+      end
     end
 
-    queue = Homebrew::DownloadQueue.new
-    queue.enqueue(resource)
-    queue.fetch
+    it "uses the archive GET to resolve a queued download's filename missing from HEAD" do
+      queue.enqueue(resource)
+      queue.fetch
 
-    expect([requests, strategy.basename.to_s, resource.cached_download.read]).to eq([%w[HEAD GET], "release.zip",
-                                                                                     "archive"])
-  ensure
-    queue&.shutdown
+      expect([requests, resource.downloader.basename.to_s, resource.cached_download.read]).to eq([
+        %w[HEAD GET], "release.zip", "archive"
+      ])
+    ensure
+      queue&.shutdown
+    end
   end
 
   describe "#fetch with a timeout and no cached download" do
@@ -161,7 +179,7 @@ RSpec.describe CurlDownloadStrategy do
       allow(strategy).to receive(:curl_headers).and_raise(Timeout::Error)
     end
 
-    it "bounds the request used to resolve the cache filename" do
+    it "bounds the request used to resolve the cache filename", :aggregate_failures do
       expect(strategy).to receive(:curl_headers)
         .with(url, wanted_headers: ["content-disposition"], deadline: start_time + 1)
         .and_raise(Timeout::Error)
@@ -184,18 +202,19 @@ RSpec.describe CurlDownloadStrategy do
       expect(output).to eq("Timed out downloading #{url}: Timeout::Error\n")
     end
 
-    it "clears the deadline after a failed fetch" do
-      begin
+    context "when a fetch fails" do
+      before do
         strategy.fetch(timeout: 1)
       rescue Timeout::Error
         nil
       end
 
-      expect(strategy).to receive(:curl_headers)
-        .with(url, wanted_headers: ["content-disposition"], deadline: nil)
-        .and_return({ responses: })
+      it "clears the deadline" do
+        expect(strategy).to receive(:curl_headers).with(url, wanted_headers: ["content-disposition"], deadline: nil)
+                                                  .and_return({ responses: })
 
-      strategy.basename
+        strategy.basename
+      end
     end
   end
 
@@ -217,7 +236,7 @@ RSpec.describe CurlDownloadStrategy do
     context "when the destination cannot be written" do
       let(:specs) { { mirrors: ["https://mirror.example.com/foo.tar.gz"] } }
 
-      it "does not try a mirror after a local write failure" do
+      it "does not try a mirror after a local write failure", :aggregate_failures do
         expect(strategy).to receive(:curl).once
                                           .and_raise(ErrorDuringExecution.new(["curl", url], status: 23))
 
@@ -225,18 +244,23 @@ RSpec.describe CurlDownloadStrategy do
       end
     end
 
-    it "calls curl with default arguments" do
-      expect(strategy).to receive(:curl).with(
-        "--remote-time",
-        "--output", an_instance_of(String),
-        # example.com supports partial requests.
-        "--continue-at", "-",
-        "--location",
-        url,
-        an_instance_of(Hash)
-      )
+    context "with default arguments" do
+      let(:args) do
+        [
+          "--remote-time",
+          "--output", an_instance_of(String),
+          # example.com supports partial requests.
+          "--continue-at", "-",
+          "--location",
+          url,
+          an_instance_of(Hash)
+        ]
+      end
 
-      strategy.fetch
+      it "calls curl with partial download support" do
+        expect(strategy).to receive(:curl).with(*args)
+        strategy.fetch
+      end
     end
 
     context "with an explicit user agent" do
@@ -244,10 +268,7 @@ RSpec.describe CurlDownloadStrategy do
 
       it "adds the appropriate curl args" do
         expect(strategy).to receive(:system_command)
-          .with(
-            /curl/,
-            hash_including(args: array_including_cons("--user-agent", "Mozilla/25.0.1")),
-          )
+          .with(/curl/, hash_including(args: array_including_cons("--user-agent", "Mozilla/25.0.1")))
           .at_least(:once)
           .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
 
@@ -260,8 +281,8 @@ RSpec.describe CurlDownloadStrategy do
 
       let(:specs) { { user_agent: :fake } }
 
-      it "adds the appropriate curl args" do
-        expect(strategy).to receive(:system_command)
+      let(:command_call) do
+        receive(:system_command)
           .with(
             /curl/,
             hash_including(args: array_including_cons(
@@ -271,6 +292,10 @@ RSpec.describe CurlDownloadStrategy do
           )
           .at_least(:once)
           .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
+      end
+
+      it "adds the appropriate curl args" do
+        expect(strategy).to command_call
 
         strategy.fetch
       end
@@ -288,10 +313,7 @@ RSpec.describe CurlDownloadStrategy do
 
       it "adds the appropriate curl args and does not URL-encode the cookies" do
         expect(strategy).to receive(:system_command)
-          .with(
-            /curl/,
-            hash_including(args: array_including_cons("-b", "coo=k/e;mon=ster")),
-          )
+          .with(/curl/, hash_including(args: array_including_cons("-b", "coo=k/e;mon=ster")))
           .at_least(:once)
           .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
 
@@ -304,10 +326,7 @@ RSpec.describe CurlDownloadStrategy do
 
       it "adds the appropriate curl args" do
         expect(strategy).to receive(:system_command)
-          .with(
-            /curl/,
-            hash_including(args: array_including_cons("-e", "https://somehost/also")),
-          )
+          .with(/curl/, hash_including(args: array_including_cons("-e", "https://somehost/also")))
           .at_least(:once)
           .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
 
@@ -320,8 +339,8 @@ RSpec.describe CurlDownloadStrategy do
 
       let(:specs) { { headers: ["foo", "bar"] } }
 
-      it "adds the appropriate curl args" do
-        expect(strategy).to receive(:system_command)
+      let(:command_call) do
+        receive(:system_command)
           .with(
             /curl/,
             hash_including(
@@ -330,6 +349,10 @@ RSpec.describe CurlDownloadStrategy do
           )
           .at_least(:once)
           .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
+      end
+
+      it "adds the appropriate curl args" do
+        expect(strategy).to command_call
 
         strategy.fetch
       end
@@ -337,6 +360,7 @@ RSpec.describe CurlDownloadStrategy do
 
     context "with a deferred HOMEBREW_ secret in a header" do
       let(:specs) { { headers: [header] } }
+      let(:token) { "PRIVATE-TOKEN: glpat-secret" }
       let(:header) do
         ENV["HOMEBREW_PRIVATE_TOKEN"] = "glpat-secret"
         ENV.clear_sensitive_environment_for_eval! { "PRIVATE-TOKEN: #{ENV.fetch("HOMEBREW_PRIVATE_TOKEN", nil)}" }
@@ -348,15 +372,12 @@ RSpec.describe CurlDownloadStrategy do
 
       after { ENV.delete("HOMEBREW_PRIVATE_TOKEN") }
 
-      it "keeps location handling but refuses redirects while sending caller-supplied headers" do
+      it "keeps location handling but refuses redirects while sending caller-supplied headers", :aggregate_failures do
         expect(strategy).to receive(:system_command) do |_command, options|
-          if options[:args].include?("PRIVATE-TOKEN: glpat-secret")
-            expect(options[:args]).to include("--location", "--max-redirs", "0")
-          end
+          expect(options[:args]).to include("--location", "--max-redirs", "0") if options[:args].include?(token)
 
           instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil)
         end.at_least(:once)
-
         strategy.fetch
       end
     end
@@ -366,7 +387,7 @@ RSpec.describe CurlDownloadStrategy do
 
       before { stub_cross_host_redirect }
 
-      it "does not forward caller-supplied headers to the new host" do
+      it "does not forward caller-supplied headers to the new host", :aggregate_failures do
         expect(strategy).to receive(:system_command) do |_command, options|
           expect(options[:args]).not_to include("PRIVATE-TOKEN: glpat-secret")
           instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil)
@@ -440,32 +461,34 @@ RSpec.describe CurlDownloadStrategy do
     end
 
     context "when a redirect target carries a secret the download declared" do
-      let(:url) do
+      subject(:url) do
         "https://example.com/foo.tar.gz?t=" \
           "#{EnvSensitive::DEFERRED_PLACEHOLDER_PREFIX}HOMEBREW_PRIVATE_TOKEN" \
           "#{EnvSensitive::DEFERRED_PLACEHOLDER_SUFFIX}"
       end
+
       let(:redirect_url) do
         "https://cdn.example.org/foo.tar.gz?t=" \
           "#{EnvSensitive::DEFERRED_PLACEHOLDER_PREFIX}HOMEBREW_PRIVATE_TOKEN" \
           "#{EnvSensitive::DEFERRED_PLACEHOLDER_SUFFIX}"
       end
 
+      let(:seen) { [] }
+
       before do
         ENV["HOMEBREW_PRIVATE_TOKEN"] = "glpat-secret"
         strategy.allow_deferred_environment_expansion!
         allow(strategy).to receive(:resolve_url_basename_time_file_size)
           .and_return([redirect_url, "foo.tar.gz", nil, 0, nil, true])
-      end
 
-      it "still expands it, as redirects carrying declared secrets are supported" do
-        seen = []
         allow(strategy).to receive(:system_command) do |_command, options|
           seen.concat(options[:args])
           instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil)
         end
         strategy.fetch
+      end
 
+      it "still expands it, as redirects carrying declared secrets are supported" do
         expect(seen).to include(a_string_including("t=glpat-secret"))
       end
     end
@@ -522,23 +545,22 @@ RSpec.describe CurlDownloadStrategy do
   describe "#fetch with artifact_domain set" do
     before { prepare_partial_download }
 
-    let(:resource_path) { "v2/homebrew/core/spec/manifests/0.0" }
+    def resource_path = "v2/homebrew/core/spec/manifests/0.0"
     let(:url) { "https://#{GitHubPackages::URL_DOMAIN}/#{resource_path}" }
-    let(:status) { instance_double(Process::Status, success?: true, exitstatus: 0) }
 
-    let(:artifact_domain) { "https://mirror.example.com/oci" }
+    def status = instance_double(Process::Status, success?: true, exitstatus: 0)
+
+    def artifact_domain = "https://mirror.example.com/oci"
 
     context "with an asset on example.com" do
       let(:url) { "https://example.com/foo.tar.gz" }
 
       it "leaves the URL unchanged" do
-        expect(strategy).to receive(:system_command)
-          .with(
-            /curl/,
-            hash_including(args: array_including_cons(url)),
-          )
-          .at_least(:once)
-          .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
+        expect(strategy).to receive(:system_command).with(/curl/, hash_including(args: array_including_cons(url)))
+                                                    .at_least(:once)
+                                                    .and_return(instance_double(SystemCommand::Result,
+                                                                                success?: true, stdout: "",
+                                                                                assert_success!: nil))
 
         strategy.fetch
       end
@@ -549,10 +571,7 @@ RSpec.describe CurlDownloadStrategy do
 
       it "rewrites the URL correctly" do
         expect(strategy).to receive(:system_command)
-          .with(
-            /curl/,
-            hash_including(args: array_including_cons("#{artifact_domain}/#{resource_path}")),
-          )
+          .with(/curl/, hash_including(args: array_including_cons("#{artifact_domain}/#{resource_path}")))
           .at_least(:once)
           .and_return(SystemCommand::Result.new(["curl"], [[:stdout, ""]], status, secrets: []))
 
@@ -563,10 +582,7 @@ RSpec.describe CurlDownloadStrategy do
     context "with an asset hosted under #{GitHubPackages::URL_DOMAIN} (HTTPS)" do
       it "rewrites the URL correctly" do
         expect(strategy).to receive(:system_command)
-          .with(
-            /curl/,
-            hash_including(args: array_including_cons("#{artifact_domain}/#{resource_path}")),
-          )
+          .with(/curl/, hash_including(args: array_including_cons("#{artifact_domain}/#{resource_path}")))
           .at_least(:once)
           .and_return(SystemCommand::Result.new(["curl"], [[:stdout, ""]], status, secrets: []))
 
@@ -575,101 +591,103 @@ RSpec.describe CurlDownloadStrategy do
     end
 
     context "when the artifact domain already contains a /v2 path" do
-      let(:artifact_domain) { "https://mirror.example.com/v2/oci" }
-
-      it "does not duplicate the /v2/ API path" do
-        expect(strategy).to receive(:system_command)
+      subject(:command_call) do
+        receive(:system_command)
           .with(
             /curl/,
             hash_including(args: array_including_cons("https://mirror.example.com/v2/oci/homebrew/core/spec/manifests/0.0")),
           )
           .at_least(:once)
           .and_return(SystemCommand::Result.new(["curl"], [[:stdout, ""]], status, secrets: []))
+      end
+
+      let(:artifact_domain) { "https://mirror.example.com/v2/oci" }
+
+      it "does not duplicate the /v2/ API path" do
+        expect(strategy).to command_call
 
         strategy.fetch
       end
     end
 
     context "with a trailing slash" do
-      let(:artifact_domain) { "https://mirror.example.com/v2/oci/" }
-
-      it "does not duplicate the /v2/ API path" do
-        expect(strategy).to receive(:system_command)
+      subject(:command_call) do
+        receive(:system_command)
           .with(
             /curl/,
             hash_including(args: array_including_cons("https://mirror.example.com/v2/oci/homebrew/core/spec/manifests/0.0")),
           )
           .at_least(:once)
           .and_return(SystemCommand::Result.new(["curl"], [[:stdout, ""]], status, secrets: []))
+      end
+
+      let(:artifact_domain) { "https://mirror.example.com/v2/oci/" }
+
+      it "does not duplicate the /v2/ API path" do
+        expect(strategy).to command_call
 
         strategy.fetch
       end
     end
 
+    def failed_status = instance_double(Process::Status, success?: false, exitstatus: 6, termsig: nil)
+
     context "when the /v2 artifact domain is unreachable" do
+      subject(:artifact_request) do
+        receive(:_fetch).with(url: artifact_url, resolved_url: artifact_url, timeout: anything)
+                        .once
+                        .and_raise(ErrorDuringExecution.new(["curl", artifact_url],
+                                                            status: failed_status))
+      end
+
       let(:artifact_domain) { "https://mirror.example.com/v2/oci" }
-      let(:failed_status) { instance_double(Process::Status, success?: false, exitstatus: 6, termsig: nil) }
 
-      it "falls back to the original ghcr.io URL" do
-        artifact_url = "https://mirror.example.com/v2/oci/homebrew/core/spec/manifests/0.0"
+      def artifact_url = "https://mirror.example.com/v2/oci/homebrew/core/spec/manifests/0.0"
 
+      it "falls back to the original ghcr.io URL", :aggregate_failures do
         # First call: artifact domain URL fails
-        expect(strategy).to receive(:_fetch)
-          .with(url: artifact_url, resolved_url: artifact_url,
-                timeout: anything)
-          .once
-          .and_raise(ErrorDuringExecution.new(["curl", artifact_url], status: failed_status))
+        expect(strategy).to artifact_request
 
         # Second call: original ghcr.io URL succeeds
-        expect(strategy).to receive(:_fetch)
-          .with(url: url, resolved_url: url,
-                timeout: anything)
-          .once
-          .and_return(nil)
+        expect(strategy).to receive(:_fetch).with(url: url, resolved_url: url, timeout: anything).once.and_return(nil)
 
         strategy.fetch
       end
     end
 
     context "when the artifact domain is unreachable" do
-      let(:failed_status) { instance_double(Process::Status, success?: false, exitstatus: 6, termsig: nil) }
+      def artifact_url = "#{artifact_domain}/#{resource_path}"
 
-      it "falls back to the original ghcr.io URL" do
-        artifact_url = "#{artifact_domain}/#{resource_path}"
+      let(:artifact_request) do
+        receive(:_fetch).with(url: artifact_url, resolved_url: artifact_url, timeout: anything)
+                        .once
+                        .and_raise(ErrorDuringExecution.new(["curl", artifact_url],
+                                                            status: failed_status))
+      end
 
+      it "falls back to the original ghcr.io URL", :aggregate_failures do
         # First call: artifact domain URL fails
-        expect(strategy).to receive(:_fetch)
-          .with(url: artifact_url, resolved_url: artifact_url,
-                timeout: anything)
-          .once
-          .and_raise(ErrorDuringExecution.new(["curl", artifact_url], status: failed_status))
+        expect(strategy).to artifact_request
 
         # Second call: original ghcr.io URL succeeds
-        expect(strategy).to receive(:_fetch)
-          .with(url: url, resolved_url: url,
-                timeout: anything)
-          .once
-          .and_return(nil)
+        expect(strategy).to receive(:_fetch).with(url: url, resolved_url: url, timeout: anything).once.and_return(nil)
 
         strategy.fetch
       end
     end
 
     context "when artifact_domain_no_fallback is set" do
-      let(:failed_status) { instance_double(Process::Status, success?: false, exitstatus: 6, termsig: nil) }
-
       before do
         allow(Homebrew::EnvConfig).to receive(:artifact_domain_no_fallback?).and_return(true)
       end
 
-      it "does not fall back to the original URL" do
-        artifact_url = "#{artifact_domain}/#{resource_path}"
+      let(:artifact_url) { "#{artifact_domain}/#{resource_path}" }
 
-        expect(strategy).to receive(:_fetch)
-          .with(url: artifact_url, resolved_url: artifact_url,
-                timeout: anything)
-          .once
-          .and_raise(ErrorDuringExecution.new(["curl", artifact_url], status: failed_status))
+      it "does not fall back to the original URL", :aggregate_failures do
+        expect(strategy).to receive(:_fetch).with(url: artifact_url, resolved_url: artifact_url, timeout: anything)
+                                            .once
+                                            .and_raise(ErrorDuringExecution.new(["curl", artifact_url],
+                                                                                status: failed_status))
 
         expect { strategy.fetch }.to raise_error(CurlDownloadStrategyError)
       end
@@ -881,8 +899,7 @@ RSpec.describe CurlDownloadStrategy do
       end
 
       it "falls back to the file extension in the URL" do
-        expect(cached_location.extname).to eq(".zip")
-        expect(cached_location.to_path.length).to be_between(0, 255)
+        expect([cached_location.extname, cached_location.to_path.length]).to match([".zip", be_between(0, 255)])
       end
     end
   end

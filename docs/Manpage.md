@@ -4308,39 +4308,48 @@ Install and commit Homebrew's vendored gems.
 
 : Do not generate a new commit upon completion.
 
-### `verify` \[*`options`*\] *`formula`* \[...\]
+### `verify` \[*`options`*\] \[*`formula`* ...\]
 
-Verify the build provenance of bottles using GitHub's attestation tools. This is
-done by first fetching the given bottles and then verifying their provenance for
-`homebrew/core` and third-party taps that provide attestations.
-
-Note that this command depends on the GitHub CLI. Run `brew install gh`.
+Verify the build provenance of `homebrew/core` bottles against the Sigstore
+attestations published with them. This fetches each bottle's manifest, which
+holds its attestation, and verifies it for the bottle's checksum in the formula.
+It does not download the bottles: `brew fetch` checks one against that checksum.
+A bottle that has no attestation is only warned about if it is for a system that
+Homebrew no longer builds bottles for.
 
 `--os`
 
-: Download for the given operating system. (Pass `all` to download for all
+: Verify bottles for the given operating system. (Pass `all` to verify for all
   operating systems.)
 
 `--arch`
 
-: Download for the given CPU architecture. (Pass `all` to download for all
+: Verify bottles for the given CPU architecture. (Pass `all` to verify for all
   architectures.)
 
 `--bottle-tag`
 
-: Download a bottle for given tag.
+: Verify the bottle for the given tag.
+
+`--tap`
+
+: Verify every bottle of every formula in *`tap`* that is not disabled and
+  report how many have a valid attestation. For `homebrew/core`, also check that
+  the JSON API names the bottle and the manifest of each that the tap and the
+  registry do, which needs the tap at the revision the API was generated from.
 
 `--deps`
 
-: Also download dependencies for any listed *`formula`*.
+: Also verify the bottles of dependencies of any listed *`formula`*.
 
 `-f`, `--force`
 
-: Remove a previously cached version and re-fetch.
+: Remove previously cached manifests and re-fetch them.
 
 `-j`, `--json`
 
-: Return JSON for the attestation data for each bottle.
+: Return JSON for the attestation data for each bottle or, with `--tap`, for the
+  report.
 
 ### `which-update` \[*`options`*\] *`database`*
 
@@ -4776,7 +4785,9 @@ For MDM configuration, package restrictions and policy ownership, see:
 
 `HOMEBREW_CURL_RETRIES`
 
-: Pass the given retry count to `--retry` when invoking `curl`(1).
+: Pass the given retry count to `--retry` when invoking `curl`(1). curl 8.14
+  gets `--retry 0` because it can report failed transfers as successful when
+  retrying is enabled.
   
   *Default:* `3`.
 
@@ -5145,7 +5156,7 @@ For MDM configuration, package restrictions and policy ownership, see:
 `HOMEBREW_NO_VERIFY_ATTESTATIONS`
 
 : If set, Homebrew will not verify cryptographic attestations of build
-  provenance for bottles from `homebrew/core` or supported third-party taps.
+  provenance for bottles from `homebrew/core`.
 
 `HOMEBREW_PIP_INDEX_URL`
 
@@ -5233,9 +5244,8 @@ For MDM configuration, package restrictions and policy ownership, see:
 
 `HOMEBREW_VERIFY_ATTESTATIONS`
 
-: If set, Homebrew will use the `gh` tool to verify cryptographic attestations
-  of build provenance for bottles from `homebrew/core` or supported third-party
-  taps.
+: If set, Homebrew will verify cryptographic attestations of build provenance
+  for bottles from `homebrew/core`.
 
 `SUDO_ASKPASS`
 

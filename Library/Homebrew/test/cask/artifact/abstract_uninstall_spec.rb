@@ -2,6 +2,13 @@
 # frozen_string_literal: true
 
 RSpec.describe Cask::Artifact::AbstractUninstall, :cask do
+  def expect_skipped_path(path)
+    warning = /Skipping delete for path with relative segments '#{Regexp.escape(path.to_s)}'\./
+    expect do
+      expect(artifact.each_resolved_path(:delete, [path.to_s]).to_a).to be_empty
+    end.to output(warning).to_stderr
+  end
+
   test_each([
     [Cask::Artifact::Uninstall, :uninstall],
     [Cask::Artifact::Zap, :zap],
@@ -16,59 +23,57 @@ RSpec.describe Cask::Artifact::AbstractUninstall, :cask do
       end
 
       it "skips relative paths" do
-        expect do
-          expect(artifact.each_resolved_path(:delete, ["relative/path"]).to_a).to be_empty
-        end.to output(%r{Skipping delete for relative path 'relative/path'\.}).to_stderr
+        aggregate_failures do
+          expect do
+            expect(artifact.each_resolved_path(:delete, ["relative/path"]).to_a).to be_empty
+          end.to output(%r{Skipping delete for relative path 'relative/path'\.}).to_stderr
+        end
       end
 
-      it "skips absolute paths containing relative segments" do
-        tmpdir = Pathname.new(TEST_TMPDIR)
-        valid_path = tmpdir/"each_resolved_path_#{artifact_dsl_key}"
+      context "with an existing target" do
+        let(:valid_path) { Pathname.new(TEST_TMPDIR)/"each_resolved_path_#{artifact_dsl_key}" }
 
-        FileUtils.touch valid_path
+        before { FileUtils.touch valid_path }
 
-        [
-          tmpdir/"nested/../#{valid_path.basename}",
-          tmpdir/"nested/./#{valid_path.basename}",
-        ].each do |invalid_path|
-          expect do
-            expect(artifact.each_resolved_path(:delete, [invalid_path.to_s]).to_a).to be_empty
-          end.to output(
-            /Skipping delete for path with relative segments '#{Regexp.escape(invalid_path.to_s)}'\./,
-          ).to_stderr
+        after { FileUtils.rm_f(valid_path) }
+
+        it "skips absolute paths containing relative segments" do
+          aggregate_failures do
+            expect_skipped_path(Pathname.new(TEST_TMPDIR)/"nested/../#{valid_path.basename}")
+            expect_skipped_path(Pathname.new(TEST_TMPDIR)/"nested/./#{valid_path.basename}")
+          end
         end
-      ensure
-        FileUtils.rm_f(valid_path) if valid_path
       end
 
       it "skips tilde paths containing relative segments" do
-        invalid_path = "~/../each_resolved_path_#{artifact_dsl_key}"
-
-        expect do
-          expect(artifact.each_resolved_path(:delete, [invalid_path]).to_a).to be_empty
-        end.to output(
-          /Skipping delete for path with relative segments '#{Regexp.escape(invalid_path)}'\./,
-        ).to_stderr
+        expect_skipped_path("~/../each_resolved_path_#{artifact_dsl_key}")
       end
 
-      it "skips undeletable glob matches after expansion" do
-        glob_dir = Pathname.new(TEST_TMPDIR)/"each_resolved_path_glob_#{artifact_dsl_key}"
-        safe_path = glob_dir/"safe.plist"
-        undeletable_path = glob_dir/"undeletable.plist"
+      context "with an undeletable glob match" do
+        subject(:glob_dir) { Pathname.new(TEST_TMPDIR)/"each_resolved_path_glob_#{artifact_dsl_key}" }
 
-        FileUtils.mkdir_p glob_dir
-        FileUtils.touch [safe_path, undeletable_path]
+        let(:safe_path) { glob_dir/"safe.plist" }
 
-        allow(artifact).to receive(:undeletable?) { |target| target == undeletable_path }
+        let(:undeletable_path) { glob_dir/"undeletable.plist" }
 
-        expect do
-          expect(artifact.each_resolved_path(:delete, ["#{glob_dir}/*.plist"]).to_a)
-            .to eq([["#{glob_dir}/*.plist", [safe_path]]])
-        end.to output(
-          /Skipping delete for undeletable path '#{Regexp.escape(undeletable_path.to_s)}'\./,
-        ).to_stderr
-      ensure
-        FileUtils.rm_rf(glob_dir) if glob_dir
+        let(:warning) { /Skipping delete for undeletable path '#{Regexp.escape(undeletable_path.to_s)}'\./ }
+
+        let(:glob) { "#{glob_dir}/*.plist" }
+
+        before do
+          [safe_path, undeletable_path].each { |path| write_test_file(path, "") }
+          allow(artifact).to receive(:undeletable?) { |target| target == undeletable_path }
+        end
+
+        after { FileUtils.rm_rf(glob_dir) }
+
+        it "skips the undeletable path after expansion" do
+          aggregate_failures do
+            expect do
+              expect(artifact.each_resolved_path(:delete, [glob]).to_a).to eq([[glob, [safe_path]]])
+            end.to output(warning).to_stderr
+          end
+        end
       end
 
       it "surfaces Full Disk Access guidance when globbing raises EPERM" do
@@ -76,10 +81,8 @@ RSpec.describe Cask::Artifact::AbstractUninstall, :cask do
         allow(Cask::Utils).to receive(:full_disk_access_enabled?).and_return(false)
         Homebrew::SimulateSystem.os = :ventura
 
-        expect do
-          artifact.each_resolved_path(:delete, ["/tmp/each_resolved_path_#{artifact_dsl_key}"]).to_a
-        end.to raise_error(SystemExit)
-          .and output(/Full Disk Access/).to_stderr
+        expect { artifact.each_resolved_path(:delete, ["/tmp/each_resolved_path_#{artifact_dsl_key}"]).to_a }
+          .to raise_error(SystemExit).and output(/Full Disk Access/).to_stderr
       end
     end
   end

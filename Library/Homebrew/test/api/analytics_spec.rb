@@ -70,16 +70,14 @@ RSpec.describe Homebrew::API::Analytics do
     end
 
     it "revalidates a stale cached response" do
-      target = cache_dir/"formula/wget.json"
-      target.dirname.mkpath
-      target.write('{"analytics":{"install":{"30d":{"wget":1}}}}')
+      target = write_test_file(cache_dir/"formula/wget.json", '{"analytics":{"install":{"30d":{"wget":1}}}}')
       FileUtils.touch(target, mtime: Time.now - (2 * 60 * 60))
       mock_curl_download '{"analytics":{"install":{"30d":{"wget":2}}}}'
 
       expect(described_class.formula_analytics("wget")).to eq("install" => { "30d" => { "wget" => 2 } })
     end
 
-    it "reuses a fresh cached response without downloading" do
+    it "reuses a fresh cached response without downloading", :aggregate_failures do
       target = cache_dir/"formula/wget.json"
       target.dirname.mkpath
       target.write('{"analytics":{"install":{"30d":{"wget":1}}}}')

@@ -4,12 +4,15 @@
 module Test
   module Helper
     module Fixtures
-      def dylib_path(name)
-        MachOPathname.wrap("#{TEST_FIXTURE_DIR}/mach/#{name}.dylib")
+      sig { params(path: Pathname, contents: String).returns(Pathname) }
+      def write_test_file(path, contents)
+        path.dirname.mkpath
+        path.write(contents)
+        path
       end
 
-      def bundle_path(name)
-        MachOPathname.wrap("#{TEST_FIXTURE_DIR}/mach/#{name}.bundle")
+      def dylib_path(name)
+        MachOPathname.wrap("#{TEST_FIXTURE_DIR}/mach/#{name}.dylib")
       end
 
       def cask_path(name)

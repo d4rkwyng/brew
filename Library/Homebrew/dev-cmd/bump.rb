@@ -363,8 +363,7 @@ module Homebrew
               livecheck_latest
             elsif repology_latest_is_a_version &&
                   !formula_or_cask_has_livecheck &&
-                  repology_latest > current_version_value &&
-                  current_version_value != "latest"
+                  repology_latest > current_version_value
               repology_latest
             end.presence
 
@@ -426,9 +425,7 @@ module Homebrew
         compare_versions(current_version, new_version, formula_or_cask) =>
           { multiple_versions:, newer_than_upstream: }
         if !multiple_versions[:current] && deprecated[:general].nil?
-          deprecated = { general: deprecated[:arm] || deprecated[:intel] ||
-                                  deprecated[:linux_arm] || deprecated[:linux_intel] ||
-                                  false }
+          deprecated = { general: deprecated.value?(true) }
         end
 
         # Collect resource version info for formulae with resources that have
@@ -1062,17 +1059,15 @@ module Homebrew
             referenced_formula_or_cask,
             name,
             full_name: false,
-            verbose:   false,
           )
         end
 
         skip_info ||= Livecheck::SkipConditions.skip_information(
           formula_or_cask,
           full_name: false,
-          verbose:   false,
         )
 
-        if skip_info.present?
+        if skip_info
           skip_status = skip_info[:status]
           skip_messages = skip_info[:messages]
           skip_message = skip_messages.join("; ") if skip_messages.present?

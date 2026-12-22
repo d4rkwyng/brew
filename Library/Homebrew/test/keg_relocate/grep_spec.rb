@@ -35,16 +35,14 @@ RSpec.describe Keg do
       setup_text_file
 
       string_matches = Set.new
-      keg.each_unique_file_matching(dir) do |file|
-        string_matches << file
-      end
+      keg.each_unique_file_matching(dir) { |file| string_matches << file }
 
       expect(string_matches.size).to eq 1
     end
   end
 
   describe "#binary_file?" do
-    specify "test if file has null bytes" do
+    specify "test if file has null bytes", :aggregate_failures do
       setup_binary_file
 
       expect(keg.binary_file?(binary_file)).to be true

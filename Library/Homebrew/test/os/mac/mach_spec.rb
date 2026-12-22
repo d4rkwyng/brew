@@ -2,131 +2,65 @@
 # frozen_string_literal: true
 
 RSpec.describe MachOShim do
-  specify "Sorbet runtime loads MachO before Pathname initialisation", :integration_test do
-    ruby = <<~RUBY
-      ENV.delete("HOMEBREW_SORBET_RUNTIME")
+  context "with Sorbet runtime" do
+    let(:command_result) do
+      ruby = <<~RUBY
+        ENV.delete("HOMEBREW_SORBET_RUNTIME")
 
-      require "os/mac/mach"
-      Pathname.prepend(MachOShim)
-      Pathname.new("test")
+        require "os/mac/mach"
+        Pathname.prepend(MachOShim)
+        Pathname.new("test")
 
-      abort "MachO is not defined" unless Object.const_defined?(:MachO)
-    RUBY
+        abort "MachO is not defined" unless Object.const_defined?(:MachO)
+      RUBY
 
-    _, stderr, status = Open3.capture3(
-      { "HOMEBREW_SORBET_RUNTIME" => "1" },
-      *HOMEBREW_RUBY_EXEC_ARGS,
-      "-I", $LOAD_PATH.join(File::PATH_SEPARATOR),
-      "-rpathname", "-rstandalone/sorbet", "-e", ruby
+      Open3.capture3(
+        { "HOMEBREW_SORBET_RUNTIME" => "1" },
+        *HOMEBREW_RUBY_EXEC_ARGS,
+        "-I", $LOAD_PATH.join(File::PATH_SEPARATOR),
+        "-rpathname", "-rstandalone/sorbet", "-e", ruby
+      )
+    end
+
+    specify "loads MachO before Pathname initialisation", :integration_test do
+      _, stderr, status = command_result
+      expect(status).to be_success, stderr
+    end
+  end
+
+  sig { params(arch: Symbol, type: T.nilable(Symbol)).returns(RSpec::Matchers::BuiltIn::HaveAttributes) }
+  def mach_o_attributes(arch, type)
+    have_attributes(
+      arch:               arch,
+      universal?:         arch == :universal,
+      i386?:              arch == :i386,
+      x86_64?:            arch == :x86_64,
+      ppc7400?:           false,
+      ppc64?:             false,
+      dylib?:             type == :dylib,
+      mach_o_executable?: type == :executable,
+      mach_o_bundle?:     type == :bundle,
     )
-
-    expect(status).to be_success, stderr
   end
 
   describe "Pathname tests" do
-    specify "fat dylib" do
-      pn = dylib_path("fat")
-      expect(pn).to be_universal
-      expect(pn).not_to be_i386
-      expect(pn).not_to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(false)
-      expect(pn.arch).to eq(:universal)
-    end
+    test_each([
+      ["mach/fat.dylib", :universal, :dylib],
+      ["mach/i386.dylib", :i386, :dylib],
+      ["mach/x86_64.dylib", :x86_64, :dylib],
+      ["mach/a.out", :universal, :executable],
+      ["mach/fat.bundle", :universal, :bundle],
+      ["mach/i386.bundle", :i386, :bundle],
+      ["mach/x86_64.bundle", :x86_64, :bundle],
+      ["tarballs/testball-0.1.tbz", :dunno, nil],
+    ]) do |file, arch, type|
+      it "identifies the architecture and file type of #{file}" do
+        expect(MachOPathname.wrap("#{TEST_FIXTURE_DIR}/#{file}")).to mach_o_attributes(arch, type)
+      end
 
-    specify "i386 dylib" do
-      pn = dylib_path("i386")
-      expect(pn).not_to be_universal
-      expect(pn).to be_i386
-      expect(pn).not_to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(false)
-      expect(pn).not_to be_mach_o_bundle
-    end
-
-    specify "x86_64 dylib" do
-      pn = dylib_path("x86_64")
-      expect(pn).not_to be_universal
-      expect(pn).not_to be_i386
-      expect(pn).to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(false)
-      expect(pn).not_to be_mach_o_bundle
-    end
-
-    specify "Mach-O executable" do
-      pn = MachOPathname.wrap("#{TEST_FIXTURE_DIR}/mach/a.out")
-      expect(pn).to be_universal
-      expect(pn).not_to be_i386
-      expect(pn).not_to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).not_to be_dylib
-      expect(pn).to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(false)
-      expect(pn).not_to be_mach_o_bundle
-    end
-
-    specify "fat bundle" do
-      pn = bundle_path("fat")
-      expect(pn).to be_universal
-      expect(pn).not_to be_i386
-      expect(pn).not_to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).not_to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(false)
-      expect(pn).to be_mach_o_bundle
-    end
-
-    specify "i386 bundle" do
-      pn = bundle_path("i386")
-      expect(pn).not_to be_universal
-      expect(pn).to be_i386
-      expect(pn).not_to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).not_to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(false)
-      expect(pn).to be_mach_o_bundle
-    end
-
-    specify "x86_64 bundle" do
-      pn = bundle_path("x86_64")
-      expect(pn).not_to be_universal
-      expect(pn).not_to be_i386
-      expect(pn).to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).not_to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(false)
-      expect(pn).to be_mach_o_bundle
-    end
-
-    specify "non-Mach-O" do
-      pn = MachOPathname.wrap("#{TEST_FIXTURE_DIR}/tarballs/testball-0.1.tbz")
-      expect(pn).not_to be_universal
-      expect(pn).not_to be_i386
-      expect(pn).not_to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).not_to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(false)
-      expect(pn).not_to be_mach_o_bundle
-      expect(pn.arch).to eq(:dunno)
+      it "does not treat #{file} as a text executable" do
+        expect(Utils::Path.text_executable?(TEST_FIXTURE_DIR/file)).to be(false)
+      end
     end
   end
 
@@ -134,8 +68,7 @@ RSpec.describe MachOShim do
     specify "returns nil without rewriting the binary when no rpath matches" do
       pn = dylib_path("x86_64")
       contents = pn.read
-      expect(pn.delete_rpath("/nonexistent", strict: false)).to be_nil
-      expect(pn.read).to eq(contents)
+      expect([pn.delete_rpath("/nonexistent", strict: false), pn.read]).to match([be_nil, eq(contents)])
     end
   end
 
@@ -144,46 +77,16 @@ RSpec.describe MachOShim do
 
     after { pn.unlink }
 
-    specify "simple shebang" do
-      pn.write "#!/bin/sh"
-      expect(pn).not_to be_universal
-      expect(pn).not_to be_i386
-      expect(pn).not_to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).not_to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(true)
-      expect(pn.archs).to eq([])
-      expect(pn.arch).to eq(:dunno)
-    end
+    test_each([["#!/bin/sh", true], ["#! /usr/bin/perl -w", true], [" #!", false]]) do |contents, executable|
+      it "checks the shebang in #{contents.inspect}" do
+        pn.write contents
+        expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(executable)
+      end
 
-    specify "shebang with options" do
-      pn.write "#! /usr/bin/perl -w"
-      expect(pn).not_to be_universal
-      expect(pn).not_to be_i386
-      expect(pn).not_to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).not_to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(true)
-      expect(pn.archs).to eq([])
-      expect(pn.arch).to eq(:dunno)
-    end
-
-    specify "malformed shebang" do
-      pn.write " #!"
-      expect(pn).not_to be_universal
-      expect(pn).not_to be_i386
-      expect(pn).not_to be_x86_64
-      expect(pn).not_to be_ppc7400
-      expect(pn).not_to be_ppc64
-      expect(pn).not_to be_dylib
-      expect(pn).not_to be_mach_o_executable
-      expect(Utils::Path.text_executable?(Pathname(pn.to_path))).to be(false)
-      expect(pn.archs).to eq([])
-      expect(pn.arch).to eq(:dunno)
+      it "finds no Mach-O architectures in #{contents.inspect}" do
+        pn.write contents
+        expect(pn).to mach_o_attributes(:dunno, nil).and have_attributes(archs: [])
+      end
     end
   end
 end

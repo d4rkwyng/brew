@@ -29,41 +29,33 @@ RSpec.describe Dependency do
   end
 
   describe "::merge_repeats" do
-    it "merges duplicate dependencies" do
+    let(:merged) do
       dep = described_class.new("foo", [:build])
       dep2 = described_class.new("foo", ["bar"])
       dep3 = described_class.new("xyz", ["abc"])
-      merged = described_class.merge_repeats([dep, dep2, dep3])
+      described_class.merge_repeats([dep, dep2, dep3])
+    end
+
+    it "merges duplicate dependencies", :aggregate_failures do
       expect(merged.count).to eq(2)
       expect(merged.first).to be_a described_class
       expect(merged.to_h { |d| [d.name, d.tags] }).to eq("foo" => ["bar"], "xyz" => ["abc"])
     end
 
-    it "merges necessity tags" do
-      required_dep = described_class.new("foo")
-      recommended_dep = described_class.new("foo", [:recommended])
-      optional_dep = described_class.new("foo", [:optional])
+    test_each([
+      [[], [:recommended], true],
+      [[], [:optional], true],
+      [[:recommended], [:optional], false],
+    ]) do |first, second, required|
+      it "merges necessity tags #{first} and #{second}" do
+        deps = [first, second].map { |tags| described_class.new("foo", tags) }
 
-      deps = described_class.merge_repeats([required_dep, recommended_dep])
-      expect(deps.count).to eq(1)
-      expect(deps.first).to be_required
-      expect(deps.first).not_to be_recommended
-      expect(deps.first).not_to be_optional
-
-      deps = described_class.merge_repeats([required_dep, optional_dep])
-      expect(deps.count).to eq(1)
-      expect(deps.first).to be_required
-      expect(deps.first).not_to be_recommended
-      expect(deps.first).not_to be_optional
-
-      deps = described_class.merge_repeats([recommended_dep, optional_dep])
-      expect(deps.count).to eq(1)
-      expect(deps.first).not_to be_required
-      expect(deps.first).to be_recommended
-      expect(deps.first).not_to be_optional
+        expect(described_class.merge_repeats(deps))
+          .to contain_exactly(have_attributes(required?: required, recommended?: !required, optional?: false))
+      end
     end
 
-    it "merges temporality tags" do
+    it "merges temporality tags", :aggregate_failures do
       normal_dep = described_class.new("foo")
       build_dep = described_class.new("foo", [:build])
 
@@ -73,24 +65,32 @@ RSpec.describe Dependency do
     end
   end
 
-  specify "equality" do
-    foo1 = described_class.new("foo")
-    foo2 = described_class.new("foo")
-    expect(foo1).to eq(foo2)
-    expect(foo1).to eql(foo2)
+  describe "equality" do
+    subject(:dep) { described_class.new("foo") }
 
-    bar = described_class.new("bar")
-    expect(foo1).not_to eq(bar)
-    expect(foo1).not_to eql(bar)
+    it "matches a dependency with the same name" do
+      other = described_class.new("foo")
+      expect(dep).to eq(other).and eql(other)
+    end
 
-    foo3 = described_class.new("foo", [:build])
-    expect(foo1).not_to eq(foo3)
-    expect(foo1).not_to eql(foo3)
+    it "distinguishes names", :aggregate_failures do
+      other = described_class.new("bar")
+      expect(dep).not_to eq(other)
+      expect(dep).not_to eql(other)
+    end
 
-    uses_from_macos_ventura = UsesFromMacOSDependency.new("foo", [], bounds: { since: :ventura })
-    uses_from_macos_sonoma = UsesFromMacOSDependency.new("foo", [], bounds: { since: :sonoma })
-    expect(uses_from_macos_ventura).not_to eq(uses_from_macos_sonoma)
-    expect(uses_from_macos_ventura).not_to eql(uses_from_macos_sonoma)
+    it "distinguishes tags", :aggregate_failures do
+      build = described_class.new("foo", [:build])
+      expect(dep).not_to eq(build)
+      expect(dep).not_to eql(build)
+    end
+
+    it "distinguishes macOS bounds", :aggregate_failures do
+      uses_from_macos_ventura = UsesFromMacOSDependency.new("foo", [], bounds: { since: :ventura })
+      uses_from_macos_sonoma = UsesFromMacOSDependency.new("foo", [], bounds: { since: :sonoma })
+      expect(uses_from_macos_ventura).not_to eq(uses_from_macos_sonoma)
+      expect(uses_from_macos_ventura).not_to eql(uses_from_macos_sonoma)
+    end
   end
 
   describe "#tap" do
@@ -141,13 +141,16 @@ RSpec.describe Dependency do
       expect(loaded).not_to exist
     end
 
-    specify "#to_formula does not load it" do
-      begin
+    describe "#to_formula" do
+      before do
         dependency.to_formula
       rescue FormulaUnavailableError
         nil
       end
-      expect(loaded).not_to exist
+
+      specify "does not load the formula" do
+        expect(loaded).not_to exist
+      end
     end
   end
 
@@ -157,7 +160,7 @@ RSpec.describe Dependency do
   end
 
   describe "with no_linkage tag" do
-    it "marks dependency as no_linkage" do
+    it "marks dependency as no_linkage", :aggregate_failures do
       dep = described_class.new("foo", [:no_linkage])
       expect(dep).to be_no_linkage
       expect(dep).to be_required

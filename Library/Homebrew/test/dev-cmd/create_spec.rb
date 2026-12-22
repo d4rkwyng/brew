@@ -10,17 +10,46 @@ RSpec.describe Homebrew::DevCmd::Create do
 
   it_behaves_like "parseable arguments"
 
-  it "creates formula and cask files with the download's checksum", :integration_test do
-    checksum = %Q(sha256 "#{TESTBALL_SHA256}")
-    brew "create", "--set-name=Testball", url, "HOMEBREW_EDITOR" => "/bin/cat"
+  context "with an invalid formula name" do
+    let!(:create) do
+      described_class.new(["--no-fetch", "https://github.com/myon98/98fmplayer/archive/refs/tags/v0.1.14.tar.gz"])
+    end
 
-    expect(formula_file).to exist
-    expect(formula_file.each_line.map(&:strip)).to include(checksum)
+    before do
+      allow($stdin).to receive(:gets).and_return("foo..bar\n", "fmplayer98\n", nil)
+      allow(Utils::Editor).to receive(:open)
+      allow(create).to receive(:puts)
+    end
 
-    CoreCaskTap.instance.path.mkpath
-    expect(brew("create", "--cask", "--set-name=Testball", url, "HOMEBREW_EDITOR" => "/bin/cat")).to be_a_success
+    it "explains the error and prompts until given a usable name" do
+      expect { create.run }.to output("Formula name: Formula name: ").to_stdout.and(
+        output(/98fmplayer.*Ruby class names must start with an uppercase letter.*Foo\.Bar/m).to_stderr,
+      )
+    end
+  end
 
-    expect(CoreCaskTap.instance.new_cask_path("testball").each_line.map(&:strip)).to include(checksum)
+  it "asks for --set-name when input ends without a valid formula name" do
+    create = described_class.new(["--no-fetch", "https://brew.sh/foo..bar-1.0.tgz"])
+    allow($stdin).to receive(:gets).and_return(nil)
+    allow(create).to receive(:print)
+
+    expect { create.run }.to raise_error(SystemExit).and output(/Foo\.Bar.*--set-name/m).to_stderr
+  end
+
+  context "with the download's checksum" do
+    let!(:checksum) { %Q(sha256 "#{TESTBALL_SHA256}") }
+
+    before { brew "create", "--set-name=Testball", url, "HOMEBREW_EDITOR" => "/bin/cat" }
+
+    it "creates formula and cask files", :aggregate_failures, :integration_test do
+      expect(formula_file).to exist
+      expect(formula_file.each_line.map(&:strip)).to include(checksum)
+
+      CoreCaskTap.instance.path.mkpath
+      expect(brew("create", "--cask", "--set-name=Testball", url, "HOMEBREW_EDITOR" => "/bin/cat")).to be_a_success
+
+      expect(CoreCaskTap.instance.new_cask_path("testball").each_line.map(&:strip)).to include(checksum)
+    end
   end
 
   it "generates valid cask tokens" do

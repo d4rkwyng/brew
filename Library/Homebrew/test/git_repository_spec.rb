@@ -8,34 +8,33 @@ require "git_repository"
 RSpec.describe GitRepository do
   subject(:git_repo) { described_class.new(clone_path) }
 
-  let(:branch_name) { "main" }
+  def branch_name = "main"
   let(:tag_name) { branch_name }
   let(:repo_root) { mktmpdir }
-  let(:remote_path) { repo_root/"origin.git" }
-  let(:work_path) { repo_root/"work" }
   let(:clone_path) { repo_root/"clone" }
 
   before do
-    SystemCommand.safe_system Utils::Git.git, "-c", "init.defaultBranch=#{branch_name}", "init", "--bare", remote_path
+    SystemCommand.safe_system Utils::Git.git, "-c", "init.defaultBranch=#{branch_name}", "init", "--bare",
+                              (repo_root/"origin.git")
 
-    work_path.mkpath
-    work_path.cd do
+    (repo_root/"work").mkpath
+    (repo_root/"work").cd do
       SystemCommand.safe_system Utils::Git.git, "-c", "init.defaultBranch=#{branch_name}", "init"
       Pathname("README.md").write("README")
       SystemCommand.safe_system Utils::Git.git, "add", "README.md"
       SystemCommand.safe_system Utils::Git.git, "commit", "-m", "init"
-      SystemCommand.safe_system Utils::Git.git, "remote", "add", "origin", remote_path
+      SystemCommand.safe_system Utils::Git.git, "remote", "add", "origin", (repo_root/"origin.git")
       SystemCommand.safe_system Utils::Git.git, "push", "-u", "origin",
                                 "refs/heads/#{branch_name}:refs/heads/#{branch_name}"
       SystemCommand.safe_system Utils::Git.git, "tag", tag_name
       SystemCommand.safe_system Utils::Git.git, "push", "origin", "refs/tags/#{tag_name}"
     end
 
-    remote_path.cd do
+    (repo_root/"origin.git").cd do
       SystemCommand.safe_system Utils::Git.git, "symbolic-ref", "HEAD", "refs/heads/#{branch_name}"
     end
 
-    SystemCommand.safe_system Utils::Git.git, "clone", remote_path, clone_path
+    SystemCommand.safe_system Utils::Git.git, "clone", (repo_root/"origin.git"), clone_path
     clone_path.cd do
       SystemCommand.safe_system Utils::Git.git, "remote", "set-head", "origin", "--auto"
     end
@@ -46,7 +45,7 @@ RSpec.describe GitRepository do
     global_config.write("[broken\n")
 
     with_env(GIT_CONFIG_GLOBAL: global_config.to_s) do
-      expect(git_repo.origin_url).to eq(remote_path.to_s)
+      expect(git_repo.origin_url).to eq((repo_root/"origin.git").to_s)
     end
   end
 
@@ -55,7 +54,8 @@ RSpec.describe GitRepository do
     let(:worktree_path) { repo_root/"shallow-worktree" }
 
     before do
-      SystemCommand.safe_system Utils::Git.git, "clone", "--depth", "1", "file://#{remote_path}", shallow_path
+      SystemCommand.safe_system Utils::Git.git, "clone", "--depth", "1", "file://#{repo_root}/origin.git",
+                                shallow_path
       SystemCommand.safe_system Utils::Git.git, "-C", shallow_path, "worktree", "add", "--detach", worktree_path
     end
 
@@ -71,7 +71,7 @@ RSpec.describe GitRepository do
   describe "#origin_url" do
     it "reads the origin URL from .git/config without spawning Git" do
       allow(git_repo).to receive(:popen_git).and_raise("Git should not be spawned")
-      expect(git_repo.origin_url).to eq(remote_path.to_s)
+      expect(git_repo.origin_url).to eq((repo_root/"origin.git").to_s)
     end
 
     it "falls back to Git when the config has more than one origin URL" do
@@ -83,12 +83,11 @@ RSpec.describe GitRepository do
   end
 
   describe "#head_info" do
-    it "returns the HEAD commit hash, relative commit time and branch name in one Git invocation" do
+    it "returns the HEAD commit hash, relative commit time and branch name in one Git invocation",
+       :aggregate_failures do
       expect(git_repo.head_info).to eq([git_repo.head_ref, git_repo.last_committed, branch_name])
 
-      clone_path.cd do
-        SystemCommand.safe_system Utils::Git.git, "checkout", "--quiet", "--detach"
-      end
+      clone_path.cd { SystemCommand.safe_system Utils::Git.git, "checkout", "--quiet", "--detach" }
       expect(git_repo.head_info[2]).to eq("HEAD")
 
       expect(described_class.new(repo_root/"nonexistent").head_info).to eq([nil, nil, nil])
@@ -96,14 +95,12 @@ RSpec.describe GitRepository do
   end
 
   describe "when the origin has a branch and tag with the same name" do
-    it "disambiguates branch_name, origin_branch_name, and default_origin_branch?" do
+    it "disambiguates branch_name, origin_branch_name, and default_origin_branch?", :aggregate_failures do
       expect(git_repo.branch_name).to eq(branch_name)
       expect(git_repo.origin_branch_name).to eq(branch_name)
       expect(git_repo.default_origin_branch?).to be true
 
-      clone_path.cd do
-        SystemCommand.safe_system Utils::Git.git, "checkout", "-b", "feature"
-      end
+      clone_path.cd { SystemCommand.safe_system Utils::Git.git, "checkout", "-b", "feature" }
 
       expect(git_repo.default_origin_branch?).to be false
     end
@@ -116,14 +113,18 @@ RSpec.describe GitRepository do
       expect(git_repo.branch_name).to eq("HEAD")
     end
 
-    it "disambiguates branch_name when refs/stash exists" do
-      clone_path.cd do
-        SystemCommand.safe_system Utils::Git.git, "checkout", "-b", "stash"
-        Pathname("README.md").write("README stash")
-        SystemCommand.safe_system Utils::Git.git, "stash", "--include-untracked"
+    context "when refs/stash exists" do
+      before do
+        clone_path.cd do
+          SystemCommand.safe_system Utils::Git.git, "checkout", "-b", "stash"
+          Pathname("README.md").write("README stash")
+          SystemCommand.safe_system Utils::Git.git, "stash", "--include-untracked"
+        end
       end
 
-      expect(git_repo.branch_name).to eq("stash")
+      it "disambiguates branch_name" do
+        expect(git_repo.branch_name).to eq("stash")
+      end
     end
 
     it "preserves branch names starting with heads/" do
@@ -134,16 +135,18 @@ RSpec.describe GitRepository do
       expect(git_repo.branch_name).to eq("heads/feature")
     end
 
-    it "raises on unexpected ref prefixes" do
-      allow(git_repo).to receive(:popen_git)
-        .with("rev-parse", "--symbolic-full-name", "HEAD", safe: false)
-        .and_return("refs/tags/#{tag_name}")
-      allow(git_repo).to receive(:popen_git)
-        .with("symbolic-ref", "-q", "refs/remotes/origin/HEAD")
-        .and_return("refs/tags/#{tag_name}")
+    context "with unexpected ref prefixes" do
+      before do
+        allow(git_repo).to receive(:popen_git).with("rev-parse", "--symbolic-full-name", "HEAD", safe: false)
+                                              .and_return("refs/tags/#{tag_name}")
+        allow(git_repo).to receive(:popen_git).with("symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+                                              .and_return("refs/tags/#{tag_name}")
+      end
 
-      expect { git_repo.branch_name }.to raise_error(RuntimeError, /Unexpected HEAD ref/)
-      expect { git_repo.origin_branch_name }.to raise_error(RuntimeError, %r{Unexpected origin/HEAD ref})
+      it "rejects the prefixes", :aggregate_failures do
+        expect { git_repo.branch_name }.to raise_error(RuntimeError, /Unexpected HEAD ref/)
+        expect { git_repo.origin_branch_name }.to raise_error(RuntimeError, %r{Unexpected origin/HEAD ref})
+      end
     end
   end
 end

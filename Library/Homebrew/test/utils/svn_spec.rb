@@ -34,9 +34,7 @@ RSpec.describe Utils::Svn do
   describe "::version" do
     test_each([true, false]) do |success|
       it "invalidates selection after an invalid version probe (success: #{success})" do
-        selection_cache = HOMEBREW_CACHE/"tool-selection/svn"
-        selection_cache.dirname.mkpath
-        selection_cache.write "cached selection"
+        selection_cache = write_test_file(HOMEBREW_CACHE/"tool-selection/svn", "cached selection")
         stdout = success ? "invalid version" : "svn, version 1.14.5"
         allow(described_class).to receive(:system_command).and_return(svn_result(stdout, success:))
 
@@ -44,19 +42,17 @@ RSpec.describe Utils::Svn do
       end
     end
 
-    it "returns svn version or nil" do
-      expect(described_class).to receive(:system_command)
-        .with(HOMEBREW_SHIMS_PATH/"shared/svn", args: ["--version"], print_stderr: false)
-        .and_return(svn_result("svn, version 1.14.5\n", success: true))
+    let(:probe) do
+      receive(:system_command).with(HOMEBREW_SHIMS_PATH/"shared/svn", args: ["--version"], print_stderr: false)
+    end
 
-      expect(described_class.version).to eq("1.14.5")
-
-      clear_version_cache
-      expect(described_class).to receive(:system_command)
-        .with(HOMEBREW_SHIMS_PATH/"shared/svn", args: ["--version"], print_stderr: false)
-        .and_return(svn_result("", success: false))
-
-      expect(described_class.version).to be_nil
+    test_each([["svn, version 1.14.5\n", "1.14.5"], ["", nil]]) do |stdout, expected|
+      it "returns #{expected.inspect} for #{stdout.inspect}" do
+        aggregate_failures do
+          expect(described_class).to probe.and_return(svn_result(stdout, success: !expected.nil?))
+          expect(described_class.version).to eq(expected)
+        end
+      end
     end
   end
 
@@ -71,7 +67,7 @@ RSpec.describe Utils::Svn do
         allow(described_class).to receive(:available?).and_return(true)
       end
 
-      it "returns false when remote does not exist" do
+      it "returns false when remote does not exist", :aggregate_failures do
         expect(described_class).to receive(:system_command)
           .with("svn", args: ["ls", "blah", "--depth", "empty"], print_stderr: false)
           .and_return(svn_result(success: false))

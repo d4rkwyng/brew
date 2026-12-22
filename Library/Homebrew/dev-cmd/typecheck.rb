@@ -109,6 +109,8 @@ module Homebrew
             else
               srb_exec << "--disable-watchman"
             end
+            # `.github/scripts` is not loaded here (see below), so skip the spec that needs it.
+            srb_exec << "--ignore" << "stale_lead_maintainer_pr_approval_spec.rb"
           else
             # Sorbet's LSP mode allows only one input directory.
             cd("sorbet") { srb_exec << "--dir" << "../../.github/scripts" }
@@ -176,6 +178,7 @@ module Homebrew
           RuboCop::Cop::IgnoredMethods
           RuboCop::Cop::IgnoredNode
           RuboCop::Cop::IgnoredPattern
+          RuboCop::Cop::LazyLoader
           RuboCop::Cop::MethodComplexity
           RuboCop::Cop::MethodPreference
           RuboCop::Cop::Metrics::BlockNesting

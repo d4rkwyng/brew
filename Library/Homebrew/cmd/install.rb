@@ -240,11 +240,6 @@ module Homebrew
           end
         end
 
-        if Homebrew::EnvConfig.verify_attestations?
-          require "attestation"
-          formulae = Homebrew::Attestation.sort_formulae_for_install(formulae)
-        end
-
         check_build_flags(formulae)
 
         installed_formulae = formulae.select do |f|
@@ -258,6 +253,7 @@ module Homebrew
             skip_link:            args.skip_link?,
             overwrite:            args.overwrite?,
             installed_on_request:,
+            dry_run:,
           )
         end
 
@@ -533,6 +529,12 @@ module Homebrew
         installed_or_upgraded_casks = T.let([], T::Array[Cask::Cask])
         new_casks.each do |cask|
           next if failed_casks.any? { |failed_cask| failed_cask.equal?(cask) }
+
+          # An earlier cask in this command may have installed this one as its dependency.
+          if cask.installed?
+            installed_casks << cask
+            next
+          end
 
           installer = prefetched_cask_installers.find { |candidate| candidate.cask.equal?(cask) }
           installer ||= Cask::Installer.new(

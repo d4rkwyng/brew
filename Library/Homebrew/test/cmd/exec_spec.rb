@@ -8,30 +8,22 @@ RSpec.describe Homebrew::Cmd::Exec do
   it_behaves_like "parseable arguments"
 
   describe "exec" do
-    let(:formula_name) { "test-executable" }
-    let(:executable_name) { "test-executable-tool" }
-    let(:shell_cellar) { HOMEBREW_CELLAR }
-    let(:db) { HOMEBREW_CACHE/"api/internal/executables.txt" }
+    def formula_name = "test-executable"
+    def executable_name = "test-executable-tool"
+    def shell_cellar = HOMEBREW_CELLAR
+    def db = HOMEBREW_CACHE/"api/internal/executables.txt"
     let(:active_executable) { shell_cellar/"#{formula_name}/2.10/bin/#{executable_name}" }
-    let(:env_formula_name) { "test-env" }
-    let(:env_executable_name) { "test-env-tool" }
-    let(:env_executable) { shell_cellar/"#{env_formula_name}/1.0/bin/#{env_executable_name}" }
-    let(:installable_formula_name) { "test-installable" }
+    let(:env_executable) { shell_cellar/"#{env_formula_name}/1.0/bin/test-env-tool" }
     let(:installable_executable_name) { "test-installable-tool" }
     let(:fake_brew) { HOMEBREW_TEMP/"brew-exec-test/brew" }
     let(:inline_script) { HOMEBREW_TEMP/"brew-exec-test/script.sh" }
-    let(:brew_sh_env) do
-      {
-        "HOMEBREW_BREW_SH" => (HOMEBREW_PREFIX/"bin/brew").to_s,
-        "HOMEBREW_TEMP"    => HOMEBREW_TEMP.to_s,
-        "HOMEBREW_COLOR"   => nil,
-        "GITHUB_ACTIONS"   => nil,
-      }
-    end
+
+    def env_formula_name = "test-env"
+    def installable_formula_name = "test-installable"
 
     sig { params(args: String).returns(SystemCommand::Result) }
     def exec_command(*args)
-      result = SystemCommand.run("/bin/bash", args: [
+      SystemCommand.run("/bin/bash", args: [
         "-c", <<~SH,
           source "$HOMEBREW_LIBRARY/Homebrew/utils/os.sh"
           source "$HOMEBREW_LIBRARY/Homebrew/utils.sh"
@@ -41,9 +33,6 @@ RSpec.describe Homebrew::Cmd::Exec do
         SH
         "bash", HOMEBREW_LIBRARY_PATH/"cmd/exec.sh", *args
       ], print_stderr: false)
-      $stdout.print result.stdout
-      $stderr.print result.stderr
-      result
     end
 
     before do
@@ -90,7 +79,7 @@ RSpec.describe Homebrew::Cmd::Exec do
       inline_script.write(<<~SH)
         #!/bin/sh
         #{executable_name} "$@"
-        #{env_executable_name} "$@"
+        test-env-tool "$@"
       SH
       FileUtils.chmod 0755, inline_script
 
@@ -131,60 +120,45 @@ RSpec.describe Homebrew::Cmd::Exec do
       FileUtils.rm_rf fake_brew.dirname
     end
 
-    it "runs commands in formula environments and supports the x alias", :aggregate_failures, :integration_test do
-      expect do
-        expect(brew_sh("exec", executable_name, "arg", brew_sh_env))
-          .to be_a_success
-      end.to(
-        output("active-version arg\n").to_stdout
-          .and(output("").to_stderr),
-      )
-
-      expect do
-        expect(brew_sh("x", "--formulae=#{formula_name}", executable_name, brew_sh_env))
-          .to be_a_success
-      end.to(
-        output("active-version\n").to_stdout
-          .and(output("").to_stderr),
-      )
+    def expect_active_version(env, *args, output:)
+      expect { expect(brew_sh(*args, env)).to be_a_success }.to output(output).to_stdout.and output("").to_stderr
     end
 
-    it "runs commands with explicit formulae and installs missing providers", :aggregate_failures do
-      expect do
-        expect(exec_command("--formulae=#{formula_name}, #{env_formula_name}", "--", inline_script.to_s, "arg"))
-          .to be_a_success
-      end.to(
-        output("active-version arg\nenv-version arg\n").to_stdout
-          .and(output("").to_stderr),
-      )
+    it "runs commands in formula environments and supports the x alias", :aggregate_failures, :integration_test do
+      brew_sh_env = {
+        "HOMEBREW_BREW_SH" => (HOMEBREW_PREFIX/"bin/brew").to_s,
+        "HOMEBREW_TEMP"    => HOMEBREW_TEMP.to_s,
+        "HOMEBREW_COLOR"   => nil,
+        "GITHUB_ACTIONS"   => nil,
+      }
+      expect_active_version(brew_sh_env, "exec", executable_name, "arg", output: "active-version arg\n")
+      expect_active_version(brew_sh_env, "x", "--formulae=#{formula_name}", executable_name,
+                            output: "active-version\n")
+    end
 
-      expect do
-        expect(exec_command("--formulae=", executable_name)).to be_a_failure
-      end.to(
-        output("").to_stdout
-          .and(output("Error: `--formulae` requires a comma-separated formula list.\n").to_stderr),
-      )
+    it "runs a script with all the explicit formulae in its environment" do
+      result = exec_command("--formulae=#{formula_name}, #{env_formula_name}", "--", inline_script.to_s, "arg")
+      expect(result).to be_a_success.and have_attributes(stdout: "active-version arg\nenv-version arg\n", stderr: "")
+    end
 
-      expect do
-        expect(exec_command("--sandbox=", executable_name)).to be_a_failure
-      end.to(
-        output("").to_stdout
-          .and(output("Error: `--sandbox` requires a writable path.\n").to_stderr),
-      )
+    test_each_hash({
+      "--formulae" => "a comma-separated formula list",
+      "--sandbox"  => "a writable path",
+    }) do |option, requirement|
+      it "rejects an empty #{option} argument" do
+        expect(exec_command("#{option}=", executable_name))
+          .to be_a_failure.and have_attributes(stdout: "", stderr: "Error: `#{option}` requires #{requirement}.\n")
+      end
+    end
 
-      expect do
-        expect(exec_command(installable_executable_name, "arg")).to be_a_success
-      end.to(
-        output("installable-version arg\n").to_stdout
-          .and(
-            output(
-              "==> Installing `#{installable_formula_name}` because it provides " \
-              "`#{installable_executable_name}`.\n" \
-              "fake install stdout\n" \
-              "fake install stderr\n",
-            ).to_stderr,
-          ),
-      )
+    it "installs a missing provider before running its executable" do
+      stderr = <<~EOS
+        ==> Installing `#{installable_formula_name}` because it provides `#{installable_executable_name}`.
+        fake install stdout
+        fake install stderr
+      EOS
+      expect(exec_command(installable_executable_name, "arg"))
+        .to be_a_success.and have_attributes(stdout: "installable-version arg\n", stderr:)
     end
   end
 end

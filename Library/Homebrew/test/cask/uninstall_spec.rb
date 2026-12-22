@@ -17,9 +17,7 @@ RSpec.describe Cask::Uninstall, :cask do
         ==> Purging files for version 1.2.3 of Cask local-caffeine
       EOS
 
-      expect do
-        described_class.uninstall_casks(caffeine)
-      end.to output(output).to_stdout
+      expect { described_class.uninstall_casks(caffeine) }.to output(output).to_stdout
     end
 
     it "shows an error when a Cask is provided that's not installed" do
@@ -37,18 +35,23 @@ RSpec.describe Cask::Uninstall, :cask do
       end.not_to raise_error
     end
 
-    it "does not uninstall a pinned Cask" do
-      caffeine = Cask::CaskLoader.from_path(cask_path("local-caffeine"))
-      InstallHelper.stub_cask_installation(caffeine)
-      caffeine.pin
+    context "with a pinned Cask" do
+      let(:caffeine) { Cask::CaskLoader.from_path(cask_path("local-caffeine")) }
 
-      expect(Cask::Installer).not_to receive(:new)
-      expect do
-        described_class.uninstall_casks(caffeine)
-      end.to output(/local-caffeine is pinned\. You must unpin it to uninstall\./).to_stderr
+      before do
+        InstallHelper.stub_cask_installation(caffeine)
+        caffeine.pin
+      end
 
-      expect(caffeine).to be_pinned
-      caffeine.unpin
+      after { caffeine.unpin }
+
+      it "keeps it pinned and skips the installer", :aggregate_failures do
+        expect(Cask::Installer).not_to receive(:new)
+        expect do
+          described_class.uninstall_casks(caffeine)
+        end.to output(/local-caffeine is pinned\. You must unpin it to uninstall\./).to_stderr
+        expect(caffeine).to be_pinned
+      end
     end
 
     it "does not unpin a Cask during a forced dry run" do
@@ -56,73 +59,72 @@ RSpec.describe Cask::Uninstall, :cask do
       InstallHelper.stub_cask_installation(caffeine)
       caffeine.pin
 
-      expect do
-        described_class.uninstall_casks(caffeine, force: true, dry_run: true)
-      end.not_to change(caffeine, :pinned?).from(true)
+      expect { described_class.uninstall_casks(caffeine, force: true, dry_run: true) }
+        .not_to change(caffeine, :pinned?).from(true)
     end
 
-    it "can uninstall and unlink multiple Casks at once" do
-      caffeine = Cask::CaskLoader.from_path(cask_path("local-caffeine"))
-      transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
+    shared_context "with multiple installed Casks" do
+      let(:caffeine) { Cask::CaskLoader.from_path(cask_path("local-caffeine")) }
 
-      Cask::Installer.new(caffeine).install
-      Cask::Installer.new(transmission).install
+      let(:transmission) { Cask::CaskLoader.from_path(cask_path("local-transmission-zip")) }
 
-      expect(caffeine).to be_installed
-      expect(transmission).to be_installed
-
-      described_class.uninstall_casks(caffeine, transmission)
-
-      expect(caffeine).not_to be_installed
-      expect(Pathname(caffeine.config.appdir).join("Transmission.app")).not_to exist
-      expect(transmission).not_to be_installed
-      expect(Pathname(transmission.config.appdir).join("Caffeine.app")).not_to exist
+      before do
+        Cask::Installer.new(caffeine).install
+        Cask::Installer.new(transmission).install
+      end
     end
 
-    it "can uninstall Casks when the uninstall script is missing, but only when using `--force`" do
-      cask = Cask::CaskLoader.from_path(cask_path("with-uninstall-script-app"))
-      allow(Sandbox).to receive(:use_for?).and_return(false)
+    context "with multiple installed Casks" do
+      include_context "with multiple installed Casks"
 
-      InstallHelper.stub_cask_installation(cask)
-
-      expect(cask).to be_installed
-
-      FileUtils.rm_r(Pathname(cask.config.appdir).join("MyFancyApp.app"))
-
-      expect { described_class.uninstall_casks(cask) }
-        .to raise_error(Cask::CaskError, /uninstall script .* does not exist/)
-
-      expect(cask).to be_installed
-
-      expect do
-        described_class.uninstall_casks(cask, force: true)
-      end.not_to raise_error
-
-      expect(cask).not_to be_installed
+      it "uninstalls and unlinks both Casks", :aggregate_failures do
+        expect([caffeine, transmission]).to all(be_installed)
+        described_class.uninstall_casks(caffeine, transmission)
+        expect([caffeine, transmission]).to all(have_attributes(installed?: false))
+        expect(Pathname(caffeine.config.appdir).join("Transmission.app")).not_to exist
+        expect(Pathname(transmission.config.appdir).join("Caffeine.app")).not_to exist
+      end
     end
 
-    it "continues uninstalling remaining casks when one fails" do
-      caffeine = Cask::CaskLoader.from_path(cask_path("local-caffeine"))
-      transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
+    context "with multiple installed Casks when one uninstall fails" do
+      include_context "with multiple installed Casks"
 
-      Cask::Installer.new(caffeine).install
-      Cask::Installer.new(transmission).install
-
-      expect(caffeine).to be_installed
-      expect(transmission).to be_installed
-
-      allow(Cask::Installer).to receive(:new).and_call_original
-      allow(Cask::Installer).to receive(:new).with(caffeine, anything).and_wrap_original do |_m, *_args, **_kwargs|
-        instance = instance_double(Cask::Installer)
-        allow(instance).to receive(:uninstall).and_raise(Cask::CaskError.new("caffeine uninstall failed"))
-        instance
+      before do
+        allow(Cask::Installer).to receive(:new).and_call_original
+        allow(Cask::Installer).to receive(:new).with(caffeine,
+                                                     anything).and_wrap_original do |_m, *_args, **_kwargs|
+          instance = instance_double(Cask::Installer)
+          allow(instance).to receive(:uninstall).and_raise(Cask::CaskError.new("caffeine uninstall failed"))
+          instance
+        end
       end
 
-      expect { described_class.uninstall_casks(caffeine, transmission) }
-        .to raise_error(Cask::CaskError, /caffeine uninstall failed/)
+      it "continues uninstalling the remaining casks", :aggregate_failures do
+        expect([caffeine, transmission]).to all(be_installed)
+        expect { described_class.uninstall_casks(caffeine, transmission) }
+          .to raise_error(Cask::CaskError, /caffeine uninstall failed/)
 
-      expect(caffeine).to be_installed
-      expect(transmission).not_to be_installed
+        expect(caffeine).to be_installed
+        expect(transmission).not_to be_installed
+      end
+    end
+
+    context "with a missing uninstall script" do
+      let(:cask) { Cask::CaskLoader.from_path(cask_path("with-uninstall-script-app")) }
+
+      before do
+        allow(Sandbox).to receive(:use_for?).and_return(false)
+        InstallHelper.stub_cask_installation(cask)
+        FileUtils.rm_r(Pathname(cask.config.appdir).join("MyFancyApp.app"))
+      end
+
+      it "refuses to uninstall until retried with force", :aggregate_failures do
+        expect(cask).to be_installed
+        expect { described_class.uninstall_casks(cask) }
+          .to raise_error(Cask::CaskError, /uninstall script .* does not exist/)
+        expect { described_class.uninstall_casks(cask, force: true) }
+          .to change(cask, :installed?).from(true).to(false)
+      end
     end
 
     describe "when multiple versions of a cask are installed" do
@@ -153,13 +155,16 @@ RSpec.describe Cask::Uninstall, :cask do
         end
       end
 
-      it "uninstalls one version at a time" do
+      it "uninstalls the most recent version first", :aggregate_failures do
         described_class.uninstall_casks(Cask::Cask.new("versioned-cask"))
 
         expect(caskroom_path.join(first_installed_version)).to exist
         expect(caskroom_path.join(last_installed_version)).not_to exist
         expect(caskroom_path).to exist
+      end
 
+      it "removes the Caskroom directory after the last uninstall", :aggregate_failures do
+        described_class.uninstall_casks(Cask::Cask.new("versioned-cask"))
         described_class.uninstall_casks(Cask::Cask.new("versioned-cask"))
 
         expect(caskroom_path.join(first_installed_version)).not_to exist
@@ -197,8 +202,7 @@ RSpec.describe Cask::Uninstall, :cask do
       it "can still uninstall them" do
         described_class.uninstall_casks(Cask::Cask.new("ive-been-renamed"))
 
-        expect(app).not_to exist
-        expect(caskroom_path).not_to exist
+        expect([app, caskroom_path]).to all(not_to_exist)
       end
     end
 
@@ -215,7 +219,7 @@ RSpec.describe Cask::Uninstall, :cask do
         allow(Homebrew::API).to receive_messages(cask_token?: false, cask_renames: {})
       end
 
-      it "removes Homebrew's records and warns that installed files may remain" do
+      it "removes Homebrew's records and warns that installed files may remain", :aggregate_failures do
         expect do
           described_class.uninstall_casks(Cask::Cask.new(token))
         end.to output(/files installed by the Cask may remain/).to_stderr
@@ -232,71 +236,123 @@ RSpec.describe Cask::Uninstall, :cask do
   end
 
   describe ".check_dependent_casks" do
-    it "shows error message when trying to uninstall a cask with dependents" do
-      depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
-      local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
+    test_each(%w[user/apps User/Apps homebrew/cask]) do |tap|
+      it "matches dependencies qualified with #{tap} only for the requested tap" do
+        app = Cask::Cask.new("app") { depends_on cask: ["#{tap}/helper", "other/tap/runtime"] }
+        targets = %w[helper runtime].map { |token| Cask::Cask.new(token, tap: Tap.fetch(tap)) }
+        allow(Cask::Caskroom).to receive(:casks).and_return([app, *targets])
 
-      allow(Cask::Caskroom).to receive(:casks).and_return([depends_on_cask, local_transmission])
-
-      output = <<~EOS
-        Error: Refusing to uninstall local-transmission-zip
-        because it is required by with-depends-on-cask, which is currently installed.
-        You can override this and force removal with:
-          brew uninstall --ignore-dependencies local-transmission-zip
-      EOS
-
-      expect do
-        described_class.check_dependent_casks(local_transmission, named_args: ["local-transmission-zip"])
-      end.to output(output).to_stderr
+        expect { described_class.check_dependent_casks(*targets, named_args: %w[helper runtime]) }
+          .to output(/Refusing to uninstall helper\nbecause it is required by app/).to_stderr
+      end
     end
 
-    it "shows error message when trying to uninstall a cask with multiple dependents" do
-      depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
-      depends_on_cask_multiple = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask-multiple"))
-      local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
+    it "uses the installed tap when the uninstall target has none" do
+      app = Cask::Cask.new("app") { depends_on cask: "user/apps/helper" }
+      helper = Cask::Cask.new("helper", tap: Tap.fetch("user/apps"))
+      allow(Cask::Caskroom).to receive(:casks).and_return([app, helper])
 
-      allow(Cask::Caskroom).to receive(:casks).and_return([
-        depends_on_cask,
-        depends_on_cask_multiple,
-        local_transmission,
-      ])
-
-      output = <<~EOS
-        Error: Refusing to uninstall local-transmission-zip
-        because it is required by with-depends-on-cask and with-depends-on-cask-multiple, which are currently installed.
-        You can override this and force removal with:
-          brew uninstall --ignore-dependencies local-transmission-zip
-      EOS
-
-      expect do
-        described_class.check_dependent_casks(local_transmission, named_args: ["local-transmission-zip"])
-      end.to output(output).to_stderr
+      expect { described_class.check_dependent_casks(Cask::Cask.new("helper"), named_args: ["helper"]) }
+        .to output(/Refusing to uninstall helper\nbecause it is required by app/).to_stderr
     end
 
-    it "shows error message when trying to uninstall multiple casks with dependents" do
-      depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
-      depends_on_everything = Cask::CaskLoader.from_path(cask_path("with-depends-on-everything"))
-      local_caffeine = Cask::CaskLoader.from_path(cask_path("local-caffeine"))
-      local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
-      named_args = %w[local-transmission-zip local-caffeine]
+    it "matches a dependency on a bare old token" do
+      app = Cask::Cask.new("app") { depends_on cask: "old-helper" }
+      helper = Cask::Cask.new("helper", tap: Tap.fetch("user/apps"))
+      allow(helper).to receive(:old_tokens).and_return(["old-helper"])
+      allow(Cask::Caskroom).to receive(:casks).and_return([app, helper])
 
-      allow(Cask::Caskroom).to receive(:casks).and_return([
-        depends_on_cask,
-        depends_on_everything,
-        local_caffeine,
-        local_transmission,
-      ])
+      expect { described_class.check_dependent_casks(helper) }.to output(/Refusing to uninstall helper/).to_stderr
+    end
 
-      output = <<~EOS
-        Error: Refusing to uninstall local-transmission-zip and local-caffeine
-        because they are required by with-depends-on-cask and with-depends-on-everything, which are currently installed.
-        You can override this and force removal with:
-          brew uninstall --ignore-dependencies local-transmission-zip local-caffeine
-      EOS
+    it "prefers an installed token to a different cask's old token" do
+      app = Cask::Cask.new("app") { depends_on cask: "helper" }
+      renamed = Cask::Cask.new("new-helper", tap: Tap.fetch("user/apps"))
+      allow(renamed).to receive(:old_tokens).and_return(["helper"])
+      allow(Cask::Caskroom).to receive(:casks).and_return([app, Cask::Cask.new("helper"), renamed])
 
-      expect do
-        described_class.check_dependent_casks(local_transmission, local_caffeine, named_args:)
-      end.to output(output).to_stderr
+      expect { described_class.check_dependent_casks(renamed) }.not_to output.to_stderr
+    end
+
+    context "when trying to uninstall a cask with dependents" do
+      let!(:depends_on_cask) { Cask::CaskLoader.from_path(cask_path("with-depends-on-cask")) }
+
+      it "shows error message" do
+        local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
+
+        allow(Cask::Caskroom).to receive(:casks).and_return([depends_on_cask, local_transmission])
+
+        output = <<~EOS
+          Error: Refusing to uninstall local-transmission-zip
+          because it is required by with-depends-on-cask, which is currently installed.
+          You can override this and force removal with:
+            brew uninstall --ignore-dependencies local-transmission-zip
+        EOS
+
+        expect { described_class.check_dependent_casks(local_transmission, named_args: ["local-transmission-zip"]) }
+          .to output(output).to_stderr
+      end
+    end
+
+    context "when trying to uninstall a cask with multiple dependents" do
+      let(:local_transmission) { Cask::CaskLoader.from_path(cask_path("local-transmission-zip")) }
+
+      before do
+        depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
+        depends_on_cask_multiple = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask-multiple"))
+
+        allow(Cask::Caskroom).to receive(:casks).and_return([
+          depends_on_cask,
+          depends_on_cask_multiple,
+          local_transmission,
+        ])
+      end
+
+      it "shows error message" do
+        output = <<~EOS
+          Error: Refusing to uninstall local-transmission-zip
+          because it is required by with-depends-on-cask and with-depends-on-cask-multiple, which are currently installed.
+          You can override this and force removal with:
+            brew uninstall --ignore-dependencies local-transmission-zip
+        EOS
+
+        expect { described_class.check_dependent_casks(local_transmission, named_args: ["local-transmission-zip"]) }
+          .to output(output).to_stderr
+      end
+    end
+
+    context "when trying to uninstall multiple casks with dependents" do
+      let(:local_caffeine) { Cask::CaskLoader.from_path(cask_path("local-caffeine")) }
+
+      let(:local_transmission) { Cask::CaskLoader.from_path(cask_path("local-transmission-zip")) }
+
+      let(:named_args) { %w[local-transmission-zip local-caffeine] }
+
+      before do
+        depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
+        depends_on_everything = Cask::CaskLoader.from_path(cask_path("with-depends-on-everything"))
+        local_caffeine
+        local_transmission
+
+        allow(Cask::Caskroom).to receive(:casks).and_return([
+          depends_on_cask,
+          depends_on_everything,
+          local_caffeine,
+          local_transmission,
+        ])
+      end
+
+      it "shows error message" do
+        output = <<~EOS
+          Error: Refusing to uninstall local-transmission-zip and local-caffeine
+          because they are required by with-depends-on-cask and with-depends-on-everything, which are currently installed.
+          You can override this and force removal with:
+            brew uninstall --ignore-dependencies local-transmission-zip local-caffeine
+        EOS
+
+        expect { described_class.check_dependent_casks(local_transmission, local_caffeine, named_args:) }
+          .to output(output).to_stderr
+      end
     end
 
     it "ignores unavailable formula dependencies of installed casks" do
@@ -309,9 +365,8 @@ RSpec.describe Cask::Uninstall, :cask do
 
       allow(Cask::Caskroom).to receive(:casks).and_return([depends_on_unavailable_formula, local_transmission])
 
-      expect do
-        described_class.check_dependent_casks(local_transmission, named_args: ["local-transmission-zip"])
-      end.not_to output.to_stderr
+      expect { described_class.check_dependent_casks(local_transmission, named_args: ["local-transmission-zip"]) }
+        .not_to output.to_stderr
     end
 
     it "does not output an error if no dependents found" do
@@ -320,63 +375,71 @@ RSpec.describe Cask::Uninstall, :cask do
 
       allow(Cask::Caskroom).to receive(:casks).and_return([depends_on_cask, local_transmission])
 
-      expect do
-        described_class.check_dependent_casks(depends_on_cask, named_args: ["with-depends-on-cask"])
-      end.not_to output.to_stderr
+      expect { described_class.check_dependent_casks(depends_on_cask, named_args: ["with-depends-on-cask"]) }
+        .not_to output.to_stderr
     end
 
-    it "does not show an error when the dependent is also being uninstalled" do
-      depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
-      local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
+    context "when the dependent is also being uninstalled" do
+      let(:dependent_casks) do
+        depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
+        local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
 
-      allow(Cask::Caskroom).to receive(:casks).and_return([depends_on_cask, local_transmission])
+        allow(Cask::Caskroom).to receive(:casks).and_return([depends_on_cask, local_transmission])
 
-      expect do
         described_class.check_dependent_casks(
           local_transmission,
           depends_on_cask,
           named_args: ["local-transmission-zip", "with-depends-on-cask"],
         )
-      end.not_to output.to_stderr
+      end
+
+      it "does not show an error" do
+        expect { dependent_casks }.not_to output.to_stderr
+      end
     end
 
-    it "still shows an error when a non-uninstalled cask depends on one being uninstalled" do
-      depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
-      depends_on_cask_multiple = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask-multiple"))
-      local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
+    context "when a non-uninstalled cask depends on one being uninstalled" do
+      let(:dependent_casks) do
+        depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
+        depends_on_cask_multiple = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask-multiple"))
+        local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
 
-      allow(Cask::Caskroom).to receive(:casks).and_return([
-        depends_on_cask,
-        depends_on_cask_multiple,
-        local_transmission,
-      ])
+        allow(Cask::Caskroom).to receive(:casks).and_return([
+          depends_on_cask,
+          depends_on_cask_multiple,
+          local_transmission,
+        ])
 
-      expect do
         described_class.check_dependent_casks(
           local_transmission,
           depends_on_cask,
           named_args: ["local-transmission-zip", "with-depends-on-cask"],
         )
-      end.to output(/Refusing to uninstall/).to_stderr
+      end
+
+      it "still shows an error" do
+        expect { dependent_casks }.to output(/Refusing to uninstall/).to_stderr
+      end
     end
 
-    it "lists other named args when showing the error message" do
-      depends_on_cask = Cask::CaskLoader.from_path(cask_path("with-depends-on-cask"))
-      local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
-      named_args = %w[local-transmission-zip foo bar baz qux]
+    context "when showing the error message" do
+      let!(:depends_on_cask) { Cask::CaskLoader.from_path(cask_path("with-depends-on-cask")) }
 
-      allow(Cask::Caskroom).to receive(:casks).and_return([depends_on_cask, local_transmission])
+      it "lists other named args" do
+        local_transmission = Cask::CaskLoader.from_path(cask_path("local-transmission-zip"))
+        named_args = %w[local-transmission-zip foo bar baz qux]
 
-      output = <<~EOS
-        Error: Refusing to uninstall local-transmission-zip
-        because it is required by with-depends-on-cask, which is currently installed.
-        You can override this and force removal with:
-          brew uninstall --ignore-dependencies local-transmission-zip foo bar baz qux
-      EOS
+        allow(Cask::Caskroom).to receive(:casks).and_return([depends_on_cask, local_transmission])
 
-      expect do
-        described_class.check_dependent_casks(local_transmission, named_args:)
-      end.to output(output).to_stderr
+        output = <<~EOS
+          Error: Refusing to uninstall local-transmission-zip
+          because it is required by with-depends-on-cask, which is currently installed.
+          You can override this and force removal with:
+            brew uninstall --ignore-dependencies local-transmission-zip foo bar baz qux
+        EOS
+
+        expect { described_class.check_dependent_casks(local_transmission, named_args:) }.to output(output).to_stderr
+      end
     end
   end
 end

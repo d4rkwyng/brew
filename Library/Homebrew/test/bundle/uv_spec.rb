@@ -31,8 +31,9 @@ RSpec.describe Homebrew::Bundle::Uv do
         .with(Pathname("uv"), args: ["tool", "dir"])
         .and_return("/tmp/uv tools\n")
       allow(SystemCommand).to receive(:run!)
-        .with(Pathname("uv"), args:         ["pip", "install", "--dry-run", "--upgrade", "--python",
-                                             "/tmp/uv tools/example-tool/bin/python",
+        .with(Pathname("uv"), args:         ["pip", "install", "--dry-run",
+                                             "--upgrade-package", "example-tool[extra]",
+                                             "--python", "/tmp/uv tools/example-tool/bin/python",
                                              "example-tool[extra]", "dependency<2"],
                               print_stderr: false)
         .and_return(instance_double(SystemCommand::Result, stderr: output))
@@ -48,13 +49,23 @@ RSpec.describe Homebrew::Bundle::Uv do
 
     it "resolves Git sources rather than registry versions" do
       expect(SystemCommand).to receive(:run!)
-        .with(Pathname("uv"), args:         ["pip", "install", "--dry-run", "--upgrade", "--python",
-                                             "/tmp/uv tools/example-tool/bin/python",
+        .with(Pathname("uv"), args:         ["pip", "install", "--dry-run",
+                                             "--upgrade-package", "example-tool[extra]",
+                                             "--python", "/tmp/uv tools/example-tool/bin/python",
                                              "example-tool[extra] @ git+https://example.com/tool", "dependency<2"],
                               print_stderr: false)
         .and_return(instance_double(SystemCommand::Result, stderr: output))
       described_class.package_outdated?("example-tool[extra]", with:   ["dependency<2"],
                                                                source: "git+https://example.com/tool")
+    end
+
+    it "limits the upgrade check to the tool's own package" do
+      expect(SystemCommand).to receive(:run!)
+        .with(Pathname("uv"), args:         ["pip", "install", "--dry-run", "--upgrade-package", "example-tool",
+                                             "--python", "/tmp/uv tools/example-tool/bin/python", "example-tool"],
+                              print_stderr: false)
+        .and_return(instance_double(SystemCommand::Result, stderr: "Would make no changes\n"))
+      described_class.package_outdated?("example-tool")
     end
 
     context "when the environment is current" do
@@ -78,30 +89,39 @@ RSpec.describe Homebrew::Bundle::Uv do
   describe "upgrades" do
     it_behaves_like "an upgradable extension", "example-tool"
 
-    it "upgrades an installed package using the package manager" do
-      allow(described_class).to receive_messages(package_manager_executable: Pathname("uv"),
-                                                 package_installed?: true, packages: [], installed_packages: [])
-      ENV["UV_PYTHON"] = "/different/python"
-      allow(described_class).to receive(:command_output)
-        .with(Pathname("uv"), args: ["tool", "dir"])
-        .and_return("/tmp/tools\n")
-      expect(Homebrew::Bundle).to receive(:system)
-        .with("uv", "tool", "install", "example-tool", "--upgrade", "--python", "/tmp/tools/example-tool/bin/python",
-              verbose: false).and_return(true)
-      described_class.install!("example-tool")
+    describe ".install!" do
+      before do
+        allow(described_class).to receive_messages(package_manager_executable: Pathname("uv"),
+                                                   package_installed?: true, packages: [], installed_packages: [])
+        ENV["UV_PYTHON"] = "/different/python"
+        allow(described_class).to receive(:command_output).with(Pathname("uv"), args: ["tool", "dir"])
+                                                          .and_return("/tmp/tools\n")
+      end
+
+      it "upgrades an installed package using the package manager" do
+        expect(Homebrew::Bundle).to receive(:system)
+          .with("uv", "tool", "install", "example-tool", "--upgrade", "--python",
+                "/tmp/tools/example-tool/bin/python", verbose: false).and_return(true)
+        described_class.install!("example-tool")
+      end
     end
 
-    it "preserves extras and additional requirements when upgrading a source tool" do
-      allow(described_class).to receive_messages(package_manager_executable: Pathname("uv"),
-                                                 package_installed?: true, packages: [], installed_packages: [])
-      allow(described_class).to receive(:command_output)
-        .with(Pathname("uv"), args: ["tool", "dir"])
-        .and_return("/tmp/tools\n")
-      expect(Homebrew::Bundle).to receive(:system)
-        .with("uv", "tool", "install", "example-tool[extra] @ git+https://example.com/tool",
-              "--upgrade", "--python", "/tmp/tools/example-tool/bin/python", "--with", "dependency<2",
-              verbose: false).and_return(true)
-      described_class.install!("example-tool[extra]", source: "git+https://example.com/tool", with: ["dependency<2"])
+    context "when upgrading a source tool" do
+      before do
+        allow(described_class).to receive_messages(package_manager_executable: Pathname("uv"),
+                                                   package_installed?: true, packages: [], installed_packages: [])
+        allow(described_class).to receive(:command_output).with(Pathname("uv"), args: ["tool", "dir"])
+                                                          .and_return("/tmp/tools\n")
+      end
+
+      it "preserves extras and additional requirements" do
+        expect(Homebrew::Bundle).to receive(:system)
+          .with("uv", "tool", "install", "example-tool[extra] @ git+https://example.com/tool",
+                "--upgrade", "--python", "/tmp/tools/example-tool/bin/python", "--with", "dependency<2",
+                verbose: false).and_return(true)
+        described_class.install!("example-tool[extra]", source: "git+https://example.com/tool",
+                                                        with:   ["dependency<2"])
+      end
     end
   end
 
@@ -123,8 +143,9 @@ RSpec.describe Homebrew::Bundle::Uv do
 
         it "preserves the requirement when detecting upgrades" do
           expect(SystemCommand).to receive(:run!)
-            .with(Pathname("uv"), args: ["pip", "install", "--dry-run", "--upgrade", "--python",
-                                         "/tmp/tools/example-tool/bin/python",
+            .with(Pathname("uv"), args: ["pip", "install", "--dry-run",
+                                         "--upgrade-package", "example-tool[extra]",
+                                         "--python", "/tmp/tools/example-tool/bin/python",
                                          "example-tool[extra]#{requirement}", "dependency<2"], print_stderr: false)
             .and_return(instance_double(SystemCommand::Result, stderr: "Would make no changes\n"))
           described_class.package_outdated?("example-tool[extra]", with: ["dependency<2"])
@@ -169,39 +190,29 @@ RSpec.describe Homebrew::Bundle::Uv do
       allow(described_class).to receive(:package_outdated?).and_return(false)
     end
 
+    def expect_installed(name, with: [], source: nil)
+      expect(described_class).to receive(:package_installed?).with(name, with:, source:).and_return(true)
+    end
+
     describe "#installed_and_up_to_date?" do
       it "returns false when package is not installed" do
         allow(described_class).to receive(:package_installed?).and_return(false)
         expect(
-          checker.installed_and_up_to_date?(
-            { name: "example-tool", options: { with: ["example-dependency<10"] } },
-          ),
+          checker.installed_and_up_to_date?({ name: "example-tool", options: { with: ["example-dependency<10"] } }),
         ).to be(false)
       end
 
-      it "returns true when package and options match" do
-        expect(described_class).to receive(:package_installed?)
-          .with("example-tool", with: ["example-dependency<10"], source: nil)
-          .and_return(true)
-
-        expect(
-          checker.installed_and_up_to_date?(
-            { name: "example-tool", options: { with: ["example-dependency<10"] } },
-          ),
-        ).to be(true)
+      it "returns true when package and options match", :aggregate_failures do
+        dependencies = ["example-dependency<10"]
+        expect_installed("example-tool", with: dependencies)
+        entry = { name: "example-tool", options: { with: dependencies } }
+        expect(checker.installed_and_up_to_date?(entry)).to be(true)
       end
 
-      it "passes the source through when checking a tool installed from a source" do
-        expect(described_class).to receive(:package_installed?)
-          .with("other-tool", with: [], source: "git+https://example.com/tools/other-tool.git")
-          .and_return(true)
-
-        expect(
-          checker.installed_and_up_to_date?(
-            { name:    "other-tool",
-              options: { source: "git+https://example.com/tools/other-tool.git" } },
-          ),
-        ).to be(true)
+      it "passes the source through when checking a tool installed from a source", :aggregate_failures do
+        source = "git+https://example.com/tools/other-tool.git"
+        expect_installed("other-tool", source:)
+        expect(checker.installed_and_up_to_date?({ name: "other-tool", options: { source: } })).to be(true)
       end
     end
 
@@ -224,14 +235,9 @@ RSpec.describe Homebrew::Bundle::Uv do
         ]
       end
 
-      it "checks uv entries and passes normalized options to installer checks" do
-        expect(described_class).to receive(:package_installed?)
-          .with("other-tool", with: [], source: nil)
-          .and_return(true)
-        expect(described_class).to receive(:package_installed?)
-          .with("example-tool", with: ["example-dependency<10"], source: nil)
-          .and_return(true)
-
+      it "checks uv entries and passes normalized options to installer checks", :aggregate_failures do
+        expect_installed("other-tool")
+        expect_installed("example-tool", with: ["example-dependency<10"])
         actionable = checker.find_actionable(entries, exit_on_first_error: false, no_upgrade: false, verbose: false)
         expect(actionable).to eq([])
       end
@@ -257,8 +263,7 @@ RSpec.describe Homebrew::Bundle::Uv do
       end
 
       it "returns empty packages and dump output" do
-        expect(dumper.packages).to be_empty
-        expect(dumper.dump).to eql("")
+        expect(dumper).to have_attributes(packages: be_empty, dump: eql(""))
       end
     end
 
@@ -332,7 +337,7 @@ RSpec.describe Homebrew::Bundle::Uv do
         expect(dumper.dump).to eq('uv "v-other-tool"')
       end
 
-      it "parses a git source from the version specifier and dumps it" do
+      it "parses a git source from the version specifier and dumps it", :aggregate_failures do
         stub_tool_list(<<~OUTPUT)
           other-tool v0.14.14 [required:  git+https://example.com/tools/other-tool.git]
           - other-tool
@@ -381,8 +386,7 @@ RSpec.describe Homebrew::Bundle::Uv do
           - other-tool
         OUTPUT
 
-        expect(dumper.packages.first&.dig(:source)).to be_nil
-        expect(dumper.dump).to eq('uv "other-tool"')
+        expect([dumper.packages.first&.dig(:source), dumper.dump]).to match([be_nil, 'uv "other-tool"'])
       end
 
       it "dumps both with and source segments" do
@@ -417,8 +421,7 @@ RSpec.describe Homebrew::Bundle::Uv do
       it "returns empty packages when no tools are installed" do
         stub_tool_list("")
 
-        expect(dumper.packages).to be_empty
-        expect(dumper.dump).to eq("")
+        expect(dumper).to have_attributes(packages: be_empty, dump: "")
       end
 
       it "handles multiple with dependencies" do
@@ -436,8 +439,21 @@ RSpec.describe Homebrew::Bundle::Uv do
           - other-tool
         OUTPUT
 
-        expect(dumper.packages.first&.dig(:with)).to eq(["example-dependency>=0.27, <0.29"])
-        expect(dumper.dump).to eq('uv "other-tool", with: ["example-dependency>=0.27, <0.29"]')
+        expect([dumper.packages.first&.dig(:with), dumper.dump])
+          .to eq([["example-dependency>=0.27, <0.29"], 'uv "other-tool", with: ["example-dependency>=0.27, <0.29"]'])
+      end
+
+      it "turns the URL, Git and file with requirements uv lists into direct references" do
+        stub_tool_list(<<~OUTPUT)
+          example-tool v1.0 [with: wheel https://example.com/wheel.whl, repo git+https://example.com/repo@main, localfile:///tmp/local.whl]
+          - example-tool
+        OUTPUT
+
+        expect(dumper.packages.first&.dig(:with)).to eq([
+          "local @ file:///tmp/local.whl",
+          "repo @ git+https://example.com/repo@main",
+          "wheel @ https://example.com/wheel.whl",
+        ])
       end
 
       it "preserves extras for the main tool requirement" do
@@ -446,8 +462,8 @@ RSpec.describe Homebrew::Bundle::Uv do
           - example-tool
         OUTPUT
 
-        expect(dumper.packages.first).to include(name: "example-tool[all,standard]")
-        expect(dumper.dump).to eq('uv "example-tool[all,standard]"')
+        expect([dumper.packages.first, dumper.dump])
+          .to match([include({ name: "example-tool[all,standard]" }), 'uv "example-tool[all,standard]"'])
       end
     end
   end
@@ -470,7 +486,7 @@ RSpec.describe Homebrew::Bundle::Uv do
         allow(described_class).to receive(:package_manager_executable).and_return(nil)
       end
 
-      it "tries to install uv" do
+      it "tries to install uv", :aggregate_failures do
         expect(Homebrew::Bundle).to \
           receive(:system).with(HOMEBREW_BREW_FILE, "install", "--formula", "uv", verbose: false)
                           .and_return(true)
@@ -497,12 +513,12 @@ RSpec.describe Homebrew::Bundle::Uv do
         ])
       end
 
-      it "skips install" do
+      it "skips install", :aggregate_failures do
         expect(Homebrew::Bundle).not_to receive(:system)
         expect(described_class.preinstall!("example-tool", with: ["example-dependency<10"])).to be(false)
       end
 
-      it "skips install for package with no options" do
+      it "skips install for package with no options", :aggregate_failures do
         allow(described_class).to receive(:installed_packages).and_return([
           {
             name:   "other-tool",
@@ -524,12 +540,7 @@ RSpec.describe Homebrew::Bundle::Uv do
           },
         ])
 
-        expect(
-          described_class.package_installed?(
-            "other-tool",
-            with: ["example-dependency>=0.27"],
-          ),
-        ).to be(true)
+        expect(described_class.package_installed?("other-tool", with: ["example-dependency>=0.27"])).to be(true)
       end
 
       it "treats a matching source as installed" do
@@ -542,10 +553,7 @@ RSpec.describe Homebrew::Bundle::Uv do
         ])
 
         expect(
-          described_class.package_installed?(
-            "other-tool",
-            source: "git+https://example.com/tools/other-tool.git",
-          ),
+          described_class.package_installed?("other-tool", source: "git+https://example.com/tools/other-tool.git"),
         ).to be(true)
       end
 
@@ -558,11 +566,7 @@ RSpec.describe Homebrew::Bundle::Uv do
           },
         ])
 
-        expect(
-          described_class.package_installed?(
-            "example-tool[standard,all]",
-          ),
-        ).to be(true)
+        expect(described_class.package_installed?("example-tool[standard,all]")).to be(true)
       end
     end
 
@@ -592,13 +596,17 @@ RSpec.describe Homebrew::Bundle::Uv do
       ).to be(false)
     end
 
-    context "when package is not installed" do
+    shared_context "when package is not installed" do
       before do
         allow(described_class).to receive(:package_manager_executable).and_return(Pathname.new("/tmp/uv/bin/uv"))
         allow(described_class).to receive_messages(packages: [], installed_packages: [])
       end
+    end
 
-      it "installs package with no options" do
+    context "when package is not installed" do
+      include_context "when package is not installed"
+
+      it "installs package with no options", :aggregate_failures do
         expect(Homebrew::Bundle).to receive(:system)
           .with("/tmp/uv/bin/uv", "tool", "install", "other-tool", verbose: false)
           .and_return(true)
@@ -607,15 +615,46 @@ RSpec.describe Homebrew::Bundle::Uv do
         expect(described_class.install!("other-tool")).to be(true)
       end
 
-      it "uses the newest installed Homebrew Python" do
+      it "installs package with all supported options", :aggregate_failures do
+        expect(Homebrew::Bundle).to receive(:system).with("/tmp/uv/bin/uv", "tool", "install", "example-tool",
+                                                          "--with", "example-dependency<10",
+                                                          verbose: false).and_return(true)
+
+        expect(described_class.preinstall!("example-tool", with: ["example-dependency<10"])).to be(true)
+        expect(described_class.install!("example-tool", with: ["example-dependency<10"])).to be(true)
+      end
+
+      it "installs a package from its source", :aggregate_failures do
+        source = "git+https://example.com/tools/other-tool.git"
+        expect(Homebrew::Bundle).to receive(:system).with("/tmp/uv/bin/uv", "tool", "install", source, verbose: false)
+                                                    .and_return(true)
+
+        expect(described_class.preinstall!("other-tool", source:)).to be(true)
+        expect(described_class.install!("other-tool", source:)).to be(true)
+      end
+
+      it "updates dump output after install in the same process", :aggregate_failures do
+        expect(Homebrew::Bundle).to receive(:system).with("/tmp/uv/bin/uv", "tool", "install", "example-tool",
+                                                          "--with", "example-dependency<10",
+                                                          verbose: false).and_return(true)
+
+        described_class.install!("example-tool", with: ["example-dependency<10"])
+
+        expect(described_class.dump).to eql('uv "example-tool", with: ["example-dependency<10"]')
+      end
+    end
+
+    context "when package is not installed with multiple Homebrew Python versions" do
+      include_context "when package is not installed"
+
+      before do
         allow(Formula).to receive(:installed_formula_names)
           .and_return(%w[python@3.9 python@3.14 python@3.15 python-tk@3.16])
         %w[python@3.9/bin/python3.9 python@3.14/bin/python3.14 python@3.14/bin/python3.99-config
-           python-tk@3.16/bin/python3.16].each do |path|
-          python = HOMEBREW_PREFIX/"opt"/path
-          python.dirname.mkpath
-          python.write ""
-        end
+           python-tk@3.16/bin/python3.16].each { |path| write_test_file(HOMEBREW_PREFIX/"opt"/path, "") }
+      end
+
+      it "uses the newest version" do
         allow(Homebrew::Bundle).to receive(:system) do
           expect(ENV.fetch("UV_PYTHON", nil)).to eq("#{HOMEBREW_PREFIX}/opt/python@3.14/bin/python3.14")
           true
@@ -623,11 +662,18 @@ RSpec.describe Homebrew::Bundle::Uv do
 
         described_class.install!("other-tool")
       end
+    end
 
-      it "uses an installed versioned Homebrew Python" do
+    context "when package is not installed with a versioned Homebrew Python" do
+      include_context "when package is not installed"
+
+      before do
         allow(Formula).to receive(:installed_formula_names).and_return(["python@3"])
         (HOMEBREW_PREFIX/"opt/python@3/bin").mkpath
         (HOMEBREW_PREFIX/"opt/python@3/bin/python3.12").write ""
+      end
+
+      it "uses the installed version" do
         allow(Homebrew::Bundle).to receive(:system) do
           expect(ENV.fetch("UV_PYTHON", nil)).to eq("#{HOMEBREW_PREFIX}/opt/python@3/bin/python3.12")
           true
@@ -635,51 +681,25 @@ RSpec.describe Homebrew::Bundle::Uv do
 
         described_class.install!("other-tool")
       end
+    end
 
-      it "includes the unversioned Python formula" do
+    context "when package is not installed with the unversioned Python formula" do
+      include_context "when package is not installed"
+
+      before do
         allow(Formula).to receive(:installed_formula_names).and_return(%w[python python@3.13])
         %w[python/bin/python3.14 python@3.13/bin/python3.13].each do |path|
-          python = HOMEBREW_PREFIX/"opt"/path
-          python.dirname.mkpath
-          python.write ""
+          write_test_file(HOMEBREW_PREFIX/"opt"/path, "")
         end
+      end
+
+      it "includes the formula" do
         allow(Homebrew::Bundle).to receive(:system) do
           expect(ENV.fetch("UV_PYTHON", nil)).to eq("#{HOMEBREW_PREFIX}/opt/python/bin/python3.14")
           true
         end
 
         described_class.install!("other-tool")
-      end
-
-      it "installs package with all supported options" do
-        expect(Homebrew::Bundle).to receive(:system)
-          .with("/tmp/uv/bin/uv", "tool", "install", "example-tool",
-                "--with", "example-dependency<10",
-                verbose: false).and_return(true)
-
-        expect(described_class.preinstall!("example-tool", with: ["example-dependency<10"])).to be(true)
-        expect(described_class.install!("example-tool", with: ["example-dependency<10"])).to be(true)
-      end
-
-      it "installs a package from its source" do
-        source = "git+https://example.com/tools/other-tool.git"
-        expect(Homebrew::Bundle).to receive(:system)
-          .with("/tmp/uv/bin/uv", "tool", "install", source, verbose: false)
-          .and_return(true)
-
-        expect(described_class.preinstall!("other-tool", source:)).to be(true)
-        expect(described_class.install!("other-tool", source:)).to be(true)
-      end
-
-      it "updates dump output after install in the same process" do
-        expect(Homebrew::Bundle).to receive(:system)
-          .with("/tmp/uv/bin/uv", "tool", "install", "example-tool",
-                "--with", "example-dependency<10",
-                verbose: false).and_return(true)
-
-        described_class.install!("example-tool", with: ["example-dependency<10"])
-
-        expect(described_class.dump).to eql('uv "example-tool", with: ["example-dependency<10"]')
       end
     end
   end
@@ -739,24 +759,27 @@ RSpec.describe Homebrew::Bundle::Uv do
         .with("/tmp/uv/bin/uv", "tool", "uninstall", "example", verbose: false)
         .and_return(false)
 
-      expect(
-        described_class.uninstall_package!("example", executable: Pathname("/tmp/uv/bin/uv")),
-      ).to be(false)
+      expect(described_class.uninstall_package!("example", executable: Pathname("/tmp/uv/bin/uv"))).to be(false)
     end
 
-    it "preserves PATH when uninstalling tools" do
-      ENV["PATH"] = "/existing/bin"
-      uninstall_path = ""
-      allow(Homebrew::Bundle).to receive(:system)
-        .with("/tmp/uv/bin/uv", "tool", "uninstall", "example", verbose: false) do
-          uninstall_path = ENV.fetch("PATH")
-          true
-        end
-      allow(described_class).to receive(:puts)
+    context "when uninstalling tools" do
+      let(:uninstall_path) do
+        ENV["PATH"] = "/existing/bin"
+        uninstall_path = ""
+        allow(Homebrew::Bundle).to receive(:system)
+          .with("/tmp/uv/bin/uv", "tool", "uninstall", "example", verbose: false) do
+            uninstall_path = ENV.fetch("PATH")
+            true
+          end
+        allow(described_class).to receive(:puts)
 
-      described_class.cleanup!(["example"])
+        described_class.cleanup!(["example"])
+        uninstall_path
+      end
 
-      expect(uninstall_path).to eq("/existing/bin")
+      it "preserves PATH" do
+        expect(uninstall_path).to eq("/existing/bin")
+      end
     end
 
     it "returns frozen empty array when uv is not installed" do

@@ -6,8 +6,7 @@ require "livecheck/strategy"
 RSpec.describe Homebrew::Livecheck::Strategy::Yaml do
   subject(:yaml) { described_class }
 
-  let(:http_url) { "https://brew.sh/blog/" }
-  let(:non_http_url) { "ftp://brew.sh/" }
+  def http_url = "https://brew.sh/blog/"
   let(:regex) { /^v?(\d+(?:\.\d+)+)$/i }
   let(:content) do
     <<~YAML
@@ -37,7 +36,6 @@ RSpec.describe Homebrew::Livecheck::Strategy::Yaml do
   let(:content_simple) { "version: 1.2.3" }
   # This should produce a `Psych::SyntaxError` (`did not find expected comment
   # or line break while scanning a block scalar`)
-  let(:content_invalid) { ">~" }
   let(:matches) do
     {
       content: ["1.1.2", "1.1.1", "1.1.0", "1.0.3", "1.0.2", "1.0.1", "1.0.0"],
@@ -51,7 +49,7 @@ RSpec.describe Homebrew::Livecheck::Strategy::Yaml do
     end
 
     it "returns false for a non-HTTP URL" do
-      expect(yaml.match?(non_http_url)).to be false
+      expect(yaml.match?("ftp://brew.sh/")).to be false
     end
   end
 
@@ -67,21 +65,24 @@ RSpec.describe Homebrew::Livecheck::Strategy::Yaml do
     end
 
     it "errors if provided content is not valid YAML" do
-      expect { yaml.versions_from_content(content_invalid) { [] } }
+      expect { yaml.versions_from_content(">~") { [] } }
         .to raise_error(RuntimeError, "Content could not be parsed as YAML.")
     end
 
-    it "returns an array of version strings when given content and a block" do
+    it "extracts a version without a regex" do
       # Returning a string from block
       expect(yaml.versions_from_content(content_simple) { |yaml| yaml["version"] }).to eq(matches[:simple])
-      expect(yaml.versions_from_content(content_simple, regex) do |yaml|
-        yaml["version"][regex, 1]
-      end).to eq(matches[:simple])
+    end
 
+    it "extracts a version with a regex" do
+      expect(yaml.versions_from_content(content_simple, regex) { |yaml| yaml["version"][regex, 1] })
+        .to eq(matches[:simple])
+    end
+
+    it "extracts an array of versions with a regex" do
       # Returning an array of strings from block
       expect(yaml.versions_from_content(content, regex) do |yaml, regex|
-        yaml["versions"].select { |item| item["version"]&.match?(regex) }
-                        .map { |item| item["version"][regex, 1] }
+        yaml["versions"].select { |item| item["version"]&.match?(regex) }.map { |item| item["version"][regex, 1] }
       end).to eq(matches[:content])
     end
 
@@ -129,7 +130,9 @@ RSpec.describe Homebrew::Livecheck::Strategy::Yaml do
         yaml["versions"].select { |item| item["version"]&.match?(regex) }
                         .map { |item| item["version"][regex, 1] }
       end).to eq(match_data[:cached])
+    end
 
+    it "finds versions in content using a block without a regex" do
       # NOTE: A regex should be provided using the `#regex` method in a
       #       `livecheck` block but we're using a regex literal in the
       #       `strategy` block here simply to ensure this method works as

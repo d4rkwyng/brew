@@ -54,11 +54,24 @@ If a single run fails, check that its workflow ran from `main`, as a bottle sign
 If every publication fails, the bundles' form or Sigstore's keys have moved ahead of `brew`:
 
 1. If an `actions/attest` update merged recently, revert it and follow [Updating the attestation action](BrewTestBot-For-Maintainers.md#updating-the-attestation-action).
-2. Otherwise compare `Library/Homebrew/attestation/trusted_root.json` with the `trusted_root.json` in [Sigstore's root-signing repository](https://github.com/sigstore/root-signing). If it is stale, update it in Homebrew/brew and wait for the `ghcr.io/homebrew/brew:main` image to be rebuilt.
-3. To publish in the meantime, remove `--attestation-bundle` from the `brew pr-upload` step of the four publishing workflows and restore it afterwards.
+2. Otherwise run the [Update Sigstore trusted root](https://github.com/Homebrew/brew/actions/workflows/sigstore-trusted-root.yml) workflow of Homebrew/brew, which also runs daily.
+   If `Library/Homebrew/attestation/trusted_root.json` is stale it opens a pull request: merge that, wait for the `ghcr.io/homebrew/brew:main` image to be rebuilt and follow the rest of the [rotation policy](Homebrew-brew-Maintainer-Guide.md#rotation-policy).
 
-Only take the last step while attestation verification is not the default for users: a bottle published without its bundle would then fail to install.
-Bottles published that way have no bundle on GitHub Packages until the `mirror-attestations.yml` workflow of `homebrew/core` is run for their formulae.
+## The attestation sweep failed
+
+The daily [Attestation sweep](https://github.com/Homebrew/homebrew-core/actions/workflows/attestation-sweep.yml) of Homebrew/core runs `brew verify --tap=homebrew/core`.
+It verifies the attestation of every bottle as an install does, without downloading the bottles, and checks that the JSON API names the bottle and the manifest of each that the tap and the registry do.
+Only disabled formulae are left out, as nothing installs or rebottles them, and the run checks out the revision of Homebrew/core that the JSON API was generated from, so that nothing differs for being newer.
+A failed run comments on the reporting issue and its summary lists what failed:
+
+- Bottles of many formulae failed alike: the registry, `brew` or the bottles can be at fault, so read the errors before ruling the bottles out.
+  Re-run the workflow and, if the [canary](Homebrew-brew-Maintainer-Guide.md#when-the-canary-fails) of Homebrew/brew fails too, follow its steps.
+- A bottle has no attestation or one that does not verify: users who verify attestations cannot install it.
+  Rebottle its formula with the `dispatch-rebottle.yml` workflow, which publishes its bottles again with an attestation for the systems that Homebrew still builds bottles for and drops its bottles for older systems.
+- The JSON API names another bottle or manifest than the tap and the registry do, or has none for a bottle: installs from the API fetch what it names, which may hold no attestation or be gone from the registry.
+  Open an issue at Homebrew/formulae.brew.sh, which generates the API.
+- The JSON API was generated from another revision than the one checked out: the API was regenerated three times while the run read it.
+  Re-run the workflow.
 
 ## Unfamiliar build failures
 

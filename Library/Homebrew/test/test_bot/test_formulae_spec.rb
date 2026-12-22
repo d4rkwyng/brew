@@ -37,10 +37,7 @@ RSpec.describe Homebrew::TestBot::TestFormulae do
       end
     end
     let(:unbottled) do
-      formula("unbottled") do
-        T.bind(self, T.class_of(Formula))
-        url "unbottled-1.0"
-      end
+      formula("unbottled", url: "unbottled-1.0")
     end
 
     before do
@@ -80,84 +77,92 @@ RSpec.describe Homebrew::TestBot::TestFormulae do
   end
 
   describe "#downloads_using_homebrew_curl?" do
-    it "detects a head spec that downloads with Homebrew curl" do
-      f = formula("headcurl") do
-        T.bind(self, T.class_of(Formula))
-        url "headcurl-1.0"
-        head "https://brew.sh/headcurl.tar.gz", using: :homebrew_curl
+    context "with Homebrew curl" do
+      let(:f) do
+        formula("headcurl") do
+          T.bind(self, T.class_of(Formula))
+          url "headcurl-1.0"
+          head "https://brew.sh/headcurl.tar.gz", using: :homebrew_curl
+        end
       end
 
-      expect(test_formulae.downloads_using_homebrew_curl?(f)).to be(true)
+      it "detects a head spec that downloads" do
+        expect(test_formulae.downloads_using_homebrew_curl?(f)).to be(true)
+      end
     end
 
     it "ignores a missing head spec" do
-      f = formula("stableonly") do
-        T.bind(self, T.class_of(Formula))
-        url "stableonly-1.0"
-      end
+      f = formula("stableonly", url: "stableonly-1.0")
 
       expect(test_formulae.downloads_using_homebrew_curl?(f)).to be(false)
     end
   end
 
   describe "#cleanup_package_manager_caches" do
-    it "removes caches that do not verify their contents but keeps content-addressed ones" do
+    before do
       read_only = HOMEBREW_CACHE/"go_mod_cache/read-only"
       read_only.mkpath
       read_only.chmod(0555)
+    end
+
+    it "removes caches that do not verify their contents but keeps content-addressed ones" do
       (HOMEBREW_CACHE/"npm_cache").mkpath
 
-      with_env(HOMEBREW_GITHUB_ACTIONS: "1") do
-        test_formulae.cleanup_package_manager_caches
-      end
+      with_env(HOMEBREW_GITHUB_ACTIONS: "1") { test_formulae.cleanup_package_manager_caches }
 
-      expect(HOMEBREW_CACHE/"go_mod_cache").not_to exist
-      expect(HOMEBREW_CACHE/"npm_cache").to exist
+      expect([HOMEBREW_CACHE/"go_mod_cache", HOMEBREW_CACHE/"npm_cache"]).to match([not_to_exist, exist])
     end
   end
 
   describe "#artifact_cache_valid?" do
-    it "rejects a bottle when a local patch has changed" do
-      Dir.mktmpdir do |tmpdir|
-        repository = Pathname(tmpdir)
-        formula_path = repository/"foo.rb"
-        patch_path = repository/"patches/foo.diff"
-        patch_path.dirname.mkpath
-        formula_path.write "formula\n"
-        patch_path.write "old patch\n"
-        system "git", "-C", repository.to_s, "init", "--quiet"
-        system "git", "-C", repository.to_s, "add", "."
-        system "git", "-C", repository.to_s, "commit", "--quiet", "-m", "initial"
-        revision = Utils.safe_popen_read("git", "-C", repository, "rev-parse", "HEAD").chomp
-        patch_path.write "new patch\n"
+    subject(:test_formulae) do
+      Class.new(described_class) do
+        T.bind(self, T.class_of(Homebrew::TestBot::TestFormulae))
+        public :artifact_cache_valid?
+      end.new(
+        tap: instance_double(Tap, path: repository), git: "git", dry_run: true, fail_fast: false, verbose: false,
+      )
+    end
 
-        f = formula("foo", path: formula_path) do
-          T.bind(self, T.class_of(Formula))
-          url "foo-1.0"
-          patch do
-            file "patches/foo.diff"
-          end
-        end
-        test_formulae = Class.new(described_class) do
-          T.bind(self, T.class_of(Homebrew::TestBot::TestFormulae))
-          public :artifact_cache_valid?
-        end.new(
-          tap: instance_double(Tap, path: repository), git: "git", dry_run: true, fail_fast: false, verbose: false,
-        )
-        allow(test_formulae).to receive(:local_bottle_hash).and_return(
-          "foo" => { "formula" => { "tap_git_revision" => revision } },
-        )
+    let(:repository) { mktmpdir }
 
-        expect(test_formulae.artifact_cache_valid?(f)).to be(false)
+    let!(:formula_path) { write_test_file(repository/"foo.rb", "formula\n") }
+
+    let(:f) do
+      formula("foo", path: formula_path) do
+        T.bind(self, T.class_of(Formula))
+        url "foo-1.0"
+        patch { file "patches/foo.diff" }
       end
+    end
+
+    before do
+      patch_path = write_test_file(repository/"patches/foo.diff", "old patch\n")
+      system "git", "-C", repository.to_s, "init", "--quiet"
+      system "git", "-C", repository.to_s, "add", "."
+      system "git", "-C", repository.to_s, "commit", "--quiet", "-m", "initial"
+      revision = Utils.safe_popen_read("git", "-C", repository, "rev-parse", "HEAD").chomp
+      patch_path.write "new patch\n"
+
+      f
+
+      allow(test_formulae)
+        .to receive(:local_bottle_hash).and_return("foo" => { "formula" => { "tap_git_revision" => revision } })
+    end
+
+    it "rejects a bottle when a local patch has changed" do
+      expect(test_formulae.artifact_cache_valid?(f)).to be(false)
     end
   end
 
   describe "#download_artifacts_from_previous_run!" do
-    it "does not raise KeyError when accessing downloaded_artifacts for a new SHA" do
+    let!(:new_sha) do
       # Regression test: @downloaded_artifacts uses a hash with a default block, so we must use
       # [] (not .fetch) when accessing by SHA. Using .fetch(sha) would raise KeyError for new SHAs.
-      new_sha = "8e624f21ac73d02a609cfec1ce620ccfee3aa97c"
+      "8e624f21ac73d02a609cfec1ce620ccfee3aa97c"
+    end
+
+    before do
       allow(GitHub).to receive(:pull_request_labels).with("owner", "repo", 1).and_return([])
       allow(GitHub::API).to receive_messages(credentials_type: :pat, open_graphql: { "repository" => {
         "object" => {
@@ -193,9 +198,20 @@ RSpec.describe Homebrew::TestBot::TestFormulae do
           end
         end
       end
+    end
 
+    it "does not raise KeyError when accessing downloaded_artifacts for a new SHA" do
       # Proves we passed the @downloaded_artifacts[sha] access for a new SHA without KeyError.
       expect(test_formulae.downloaded_artifacts[new_sha]).to include("bottles")
+    end
+  end
+
+  describe "#previous_run_artifact_specifier", :needs_macos do
+    it "matches artifacts from `xcode-` prefixed GitHub runners" do
+      allow(MacOS).to receive(:version).and_return(MacOSVersion.new("27"))
+
+      expect(File.fnmatch?("dependents{,_#{test_formulae.previous_run_artifact_specifier}*}",
+                           "dependents_xcode-27", File::FNM_EXTGLOB)).to be(true)
     end
   end
 end

@@ -7,15 +7,14 @@ require "cask/cask_loader"
 
 RSpec.describe Homebrew::Cmd::Bundle::AddSubcommand do
   subject(:add) do
-    described_class.new(args_object, context:).run
+    described_class.new(args_object,
+                        context: bundle_subcommand_context(:add, global: false, file:, no_type_args: false)).run
   end
 
-  let(:global) { false }
   # Defaults for Sorbet, overridden by each context.
   let(:args) { ["hello"] }
   let(:type) { :brew }
   let(:file) { "/tmp/some_random_brewfile#{Random.rand(2 ** 16)}" }
-  let(:context) { bundle_subcommand_context(:add, global:, file:, no_type_args: false) }
   let(:args_object) do
     args_for_subcommand(:add, *args, formulae?: type == :brew, casks?: type == :cask, taps?: type == :tap,
                                       describe?: false)
@@ -31,14 +30,11 @@ RSpec.describe Homebrew::Cmd::Bundle::AddSubcommand do
 
     before do
       stub_formula_loader(
-        formula("hello") do
-          T.bind(self, T.class_of(Formula))
-          url "hello-1.0"
-        end,
+        formula("hello", url: "hello-1.0"),
       )
     end
 
-    it "adds entries to the given Brewfile" do
+    it "adds entries to the given Brewfile", :aggregate_failures do
       expect { add }.not_to raise_error
       expect(File.read(file)).to include("#{type} \"#{args.first}\"")
     end
@@ -57,7 +53,7 @@ RSpec.describe Homebrew::Cmd::Bundle::AddSubcommand do
       RUBY
     end
 
-    it "adds entries to the given Brewfile" do
+    it "adds entries to the given Brewfile", :aggregate_failures do
       expect { add }.not_to raise_error
       expect(File.read(file)).to include("#{type} \"#{args.first}\"")
     end
@@ -71,10 +67,7 @@ RSpec.describe Homebrew::Cmd::Bundle::AddSubcommand do
 
     before do
       tap = Tap.fetch("user", "repo")
-      formula_instance = formula("hello") do
-        T.bind(self, T.class_of(Formula))
-        url "hello-1.0"
-      end
+      formula_instance = formula("hello", url: "hello-1.0")
 
       allow(Tap).to receive(:with_formula_name).with(args.first).and_return([tap, "hello"])
       allow(tap).to receive(:ensure_installed!) { events << :tap }
@@ -124,15 +117,17 @@ RSpec.describe Homebrew::Cmd::Bundle::AddSubcommand do
     end
   end
 
-  it "adds a cask and its description comment", :cask, :integration_test do
-    mktmpdir do |path|
-      brewfile = path/"Brewfile"
+  context "with a cask description" do
+    let(:brewfile) do
+      path = mktmpdir
+      path/"Brewfile"
+    end
+
+    it "adds the cask and its description comment", :aggregate_failures, :cask, :integration_test do
       brewfile.write ""
 
       expect { brew "bundle", "add", "local-transmission", "--cask", "--file=#{brewfile}" }
-        .to not_to_output.to_stdout
-        .and not_to_output.to_stderr
-        .and be_a_success
+        .to not_to_output.to_stdout.and not_to_output.to_stderr.and be_a_success
       expect(brewfile.read).to eq <<~BREWFILE
         # BitTorrent client
         cask "local-transmission"

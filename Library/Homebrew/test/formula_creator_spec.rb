@@ -4,7 +4,7 @@
 require "formula_creator"
 
 RSpec.describe Homebrew::FormulaCreator do
-  describe ".new" do
+  describe ".new", :aggregate_failures do
     tests = {
       "name from tarball URL":               {
         url:           "http://digit-labs.org/files/tools/synscan/releases/synscan-5.02.tar.gz",
@@ -63,48 +63,70 @@ RSpec.describe Homebrew::FormulaCreator do
     }
 
     test_each(tests) do |(description, test)|
-      it "parses #{description}" do
-        fetch = test.fetch(:fetch, false)
-        if fetch
-          github_user_repository = test.fetch(:github_user_repository)
-          allow(GitHub).to receive(:repository).with(*github_user_repository)
-          if (latest_release = test[:latest_release])
-            expect(GitHub).to receive(:get_latest_release).with(*github_user_repository).and_return(latest_release)
+      context "with #{description}" do
+        before do
+          if test.fetch(:fetch, false)
+            repository = test.fetch(:github_user_repository)
+            allow(GitHub).to receive(:repository).with(*repository)
+            if (release = test[:latest_release])
+              allow(GitHub).to receive(:get_latest_release).with(*repository).and_return(release)
+            end
           end
         end
 
-        formula_creator = described_class.new(
-          url: test.fetch(:url), name: test[:name], version: test[:version], fetch:,
-        )
+        it "parses #{description}" do
+          creator = described_class.new(url: test.fetch(:url), name: test[:name], version: test[:version],
+                                        fetch: test.fetch(:fetch, false))
+          version = test[:expected_version]
+          expect(creator).to have_attributes({ name:    test.fetch(:expected_name),
+                                               version: version ? eq(version) : be_null,
+                                               head:    test.fetch(:expected_head, false) })
+          expect(creator.url).to eq(test[:expected_url]) if test[:expected_url]
+        end
+      end
+    end
 
-        expect(formula_creator.name).to eq(test.fetch(:expected_name))
-        if (expected_version = test[:expected_version])
-          expect(formula_creator.version).to eq(expected_version)
-        else
-          expect(formula_creator.version).to be_null
-        end
-        if (expected_url = test[:expected_url])
-          expect(formula_creator.url).to eq(expected_url)
-        end
-        expect(formula_creator.head).to eq(test.fetch(:expected_head, false))
+    test_each(tests.select { |_, test| test[:latest_release] }) do |(description, test)|
+      it "fetches the latest release for #{description}" do
+        repository = test.fetch(:github_user_repository)
+        allow(GitHub).to receive(:repository).with(*repository)
+        expect(GitHub).to receive(:get_latest_release).with(*repository).and_return(test[:latest_release])
+        described_class.new(url: test.fetch(:url), name: test[:name], version: test[:version], fetch: true)
       end
     end
   end
 
   describe "#write_formula!" do
-    it "writes upstream metadata as literal Ruby strings" do
-      allow(GitHub).to receive(:repository).with("example", "foo").and_return(
-        "description" => 'A "quoted" description <%# metadata %>',
-        "homepage"    => 'https://example.com/a"b',
-        "license"     => { "spdx_id" => 'License "example"' },
-      )
-      formula = described_class.new(url: "https://github.com/example/foo.git", version: "1", fetch: true)
+    test_each(["98fmplayer", "foo..bar", "e-n-d", "foo bar"]) do |name|
+      it "rejects the invalid formula name #{name.inspect}" do
+        formula = described_class.new(url: "https://brew.sh/foo-0.1.tgz", name:)
 
-      expect(formula.write_formula!.read).to include(
-        %Q(desc #{'A "quoted" description <%# metadata %>'.inspect}),
-        %Q(homepage #{'https://example.com/a"b'.inspect}),
-        %Q(license #{'License "example"'.inspect}),
-      )
+        expect { formula.write_formula! }
+          .to raise_error(SystemExit).and output(/Invalid formula name.*--set-name/m).to_stderr
+      end
+    end
+
+    context "with upstream metadata" do
+      before do
+        allow(GitHub).to receive(:repository).with("example", "foo").and_return(
+          "description" => 'A "quoted" description <%# metadata %>',
+          "homepage"    => 'https://example.com/a"b',
+          "license"     => { "spdx_id" => 'License "example"' },
+        )
+      end
+
+      sig { returns(Homebrew::FormulaCreator) }
+      let(:test_formula) do
+        described_class.new(url: "https://github.com/example/foo.git", version: "1", fetch: true)
+      end
+
+      it "writes literal Ruby strings" do
+        expect(test_formula.write_formula!.read).to include(
+          %Q(desc #{'A "quoted" description <%# metadata %>'.inspect}),
+          %Q(homepage #{'https://example.com/a"b'.inspect}),
+          %Q(license #{'License "example"'.inspect}),
+        )
+      end
     end
 
     shared_examples "expected" do |mode, includes:, excludes:|
@@ -118,10 +140,7 @@ RSpec.describe Homebrew::FormulaCreator do
       end
 
       specify "when using #{mode} template" do
-        expect(formula).to be_a_file
-        contents = formula.read
-        expect(contents).to include(*includes)
-        expect(contents).not_to include(*excludes)
+        expect(formula).to be_a_file.and have_attributes(read: include(*includes).and(exclude(*excludes)))
       end
     end
 

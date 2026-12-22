@@ -34,30 +34,34 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
       expect { do_check }.not_to raise_error
     end
 
-    it "recognises installed casks alongside formulae", :cask, :integration_test do
-      allow(Formulary).to receive(:loader_for).and_call_original
-      setup_test_formula "testball", tab_attributes: { installed_on_request: true }
+    context "with both casks and formulae installed" do
+      let(:brewfile) { mktmpdir/"Brewfile" }
 
-      installed_caskfile = Cask::Caskroom.path/
-                           "local-caffeine/.metadata/1.2.3/20250101000000.000/Casks/local-caffeine.rb"
-      installed_caskfile.dirname.mkpath
-      FileUtils.cp cask_path("local-caffeine"), installed_caskfile
+      before do
+        allow(Formulary).to receive(:loader_for).and_call_original
+        setup_test_formula "testball", tab_attributes: { installed_on_request: true }
 
-      brewfile = mktmpdir/"Brewfile"
-      brewfile.write <<~RUBY
-        brew "testball", link: false
-        cask "local-caffeine"
-      RUBY
+        installed_caskfile = Cask::Caskroom.path/
+                             "local-caffeine/.metadata/1.2.3/20250101000000.000/Casks/local-caffeine.rb"
+        installed_caskfile.dirname.mkpath
+        FileUtils.cp cask_path("local-caffeine"), installed_caskfile
 
-      brew_env = {
-        "HOMEBREW_SORBET_RECURSIVE" => nil,
-        "HOMEBREW_SORBET_RUNTIME"   => nil,
-      }
+        brewfile.write <<~RUBY
+          brew "testball", link: false
+          cask "local-caffeine"
+        RUBY
+      end
 
-      expect { brew "bundle", "check", "--no-upgrade", "--verbose", "--file=#{brewfile}", brew_env }
-        .to output("The Brewfile's dependencies are satisfied.\n").to_stdout
-        .and not_to_output.to_stderr
-        .and be_a_success
+      it "recognises the installed casks", :cask, :integration_test do
+        brew_env = {
+          "HOMEBREW_SORBET_RECURSIVE" => nil,
+          "HOMEBREW_SORBET_RUNTIME"   => nil,
+        }
+
+        expect { brew "bundle", "check", "--no-upgrade", "--verbose", "--file=#{brewfile}", brew_env }
+          .to output("The Brewfile's dependencies are satisfied.\n").to_stdout
+          .and not_to_output.to_stderr.and be_a_success
+      end
     end
   end
 
@@ -82,22 +86,32 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
   context "when formulae are not installed" do
     let(:verbose) { true }
 
-    it "raises an error and outputs to stderr" do
-      allow(Homebrew::Bundle::Cask).to receive(:casks).and_return([])
-      allow(Homebrew::Bundle::Brew).to receive(:upgradable_formulae).and_return([])
-      allow_any_instance_of(Pathname).to receive(:read).and_return("brew 'abc'")
-      expect { do_check }.to raise_error(SystemExit).and \
-        output(/brew bundle can't satisfy your Brewfile's dependencies/).to_stderr.and \
-          not_to_output(/brew bundle can't satisfy your Brewfile's dependencies/).to_stdout
+    describe "failure reporting" do
+      before do
+        allow(Homebrew::Bundle::Cask).to receive(:casks).and_return([])
+        allow(Homebrew::Bundle::Brew).to receive(:upgradable_formulae).and_return([])
+        allow_any_instance_of(Pathname).to receive(:read).and_return("brew 'abc'")
+      end
+
+      it "raises an error and outputs to stderr" do
+        expect { do_check }.to raise_error(SystemExit).and \
+          output(/brew bundle can't satisfy your Brewfile's dependencies/).to_stderr.and \
+            not_to_output(/brew bundle can't satisfy your Brewfile's dependencies/).to_stdout
+      end
     end
 
-    it "partially outputs when HOMEBREW_BUNDLE_CHECK_ALREADY_OUTPUT_FORMULAE_ERRORS is set" do
-      allow(Homebrew::Bundle::Cask).to receive(:casks).and_return([])
-      allow(Homebrew::Bundle::Brew).to receive(:upgradable_formulae).and_return([])
-      allow_any_instance_of(Pathname).to receive(:read).and_return("brew 'abc'")
-      ENV["HOMEBREW_BUNDLE_CHECK_ALREADY_OUTPUT_FORMULAE_ERRORS"] = "abc"
-      expect { do_check }.to raise_error(SystemExit).and \
-        output("Satisfy missing dependencies with `brew bundle install`.\n").to_stderr
+    context "when HOMEBREW_BUNDLE_CHECK_ALREADY_OUTPUT_FORMULAE_ERRORS is set" do
+      before do
+        allow(Homebrew::Bundle::Cask).to receive(:casks).and_return([])
+        allow(Homebrew::Bundle::Brew).to receive(:upgradable_formulae).and_return([])
+        allow_any_instance_of(Pathname).to receive(:read).and_return("brew 'abc'")
+        ENV["HOMEBREW_BUNDLE_CHECK_ALREADY_OUTPUT_FORMULAE_ERRORS"] = "abc"
+      end
+
+      it "prints the install hint without repeating the formula errors" do
+        expect { do_check }.to raise_error(SystemExit).and \
+          output("Satisfy missing dependencies with `brew bundle install`.\n").to_stderr
+      end
     end
 
     it "does not raise error on skippable formula" do
@@ -166,14 +180,19 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
     end
 
     context "with install mode enabled" do
-      it "raises an error after install leaves a formula with the wrong link status" do
-        args = args_for_subcommand(:check, install?: true, global?: false, verbose?: false, upgrade_formulae: nil,
+      let!(:args) do
+        args_for_subcommand(:check, install?: true, global?: false, verbose?: false, upgrade_formulae: nil,
                                            file: nil)
+      end
+
+      before do
         allow(Utils::Output).to receive(:redirect_stdout).and_yield
         allow(Homebrew::Bundle::Brew).to receive(:install!).and_return(true)
         allow_any_instance_of(Pathname).to receive(:read).and_return("brew 'abc', link: true")
         allow(Formula["abc"]).to receive_messages(linked?: false, keg_only?: false)
+      end
 
+      it "raises an error after install leaves a formula with the wrong link status" do
         expect { Homebrew::Cmd::Bundle.dispatch(args, extensions: Homebrew::Bundle.extensions) }
           .to raise_error(SystemExit).and \
             output(/Run `brew bundle check --verbose` to list unmet dependencies\./).to_stderr
@@ -220,15 +239,19 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
       allow(Homebrew::Bundle::Brew::Services).to receive(:started?).with("def").and_return(false)
     end
 
-    it "does not raise error when no service needs to be started" do
-      Homebrew::Bundle::Checker.reset!
-      allow_any_instance_of(Pathname).to receive(:read).and_return("brew 'abc'")
+    context "when no service needs to be started" do
+      before do
+        Homebrew::Bundle::Checker.reset!
+        allow_any_instance_of(Pathname).to receive(:read).and_return("brew 'abc'")
+      end
 
-      expect(Homebrew::Bundle::Brew.installed_formulae).to include("abc")
-      expect(Homebrew::Bundle::Cask.installed_casks).not_to include("abc")
-      expect(Homebrew::Bundle::Brew::Services.started?("abc")).to be(true)
+      it "does not raise error", :aggregate_failures do
+        expect(Homebrew::Bundle::Brew.installed_formulae).to include("abc")
+        expect(Homebrew::Bundle::Cask.installed_casks).not_to include("abc")
+        expect(Homebrew::Bundle::Brew::Services.started?("abc")).to be(true)
 
-      expect { do_check }.not_to raise_error
+        expect { do_check }.not_to raise_error
+      end
     end
 
     context "when restart_service is true" do
@@ -306,17 +329,17 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
       allow(Homebrew::Bundle::Checker).to receive(:taps_to_tap).and_return(["asdf"])
     end
 
-    it "does not check for casks" do
+    it "does not check for casks", :aggregate_failures do
       expect(Homebrew::Bundle::Checker).not_to receive(:casks_to_install)
       expect { do_check }.to raise_error(SystemExit)
     end
 
-    it "does not check for formulae" do
+    it "does not check for formulae", :aggregate_failures do
       expect(Homebrew::Bundle::Checker).not_to receive(:formulae_to_install)
       expect { do_check }.to raise_error(SystemExit)
     end
 
-    it "does not check for apps" do
+    it "does not check for apps", :aggregate_failures do
       expect(Homebrew::Bundle::Checker).not_to receive(:apps_to_install)
       expect { do_check }.to raise_error(SystemExit)
     end
@@ -328,12 +351,12 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
       allow(Homebrew::Bundle::Checker).to receive(:registered_extensions_to_install).and_return(["asdf"])
     end
 
-    it "does not check for formulae" do
+    it "does not check for formulae", :aggregate_failures do
       expect(Homebrew::Bundle::Checker).not_to receive(:formulae_to_install)
       expect { do_check }.to raise_error(SystemExit)
     end
 
-    it "does not check for apps" do
+    it "does not check for apps", :aggregate_failures do
       expect(Homebrew::Bundle::Checker).not_to receive(:apps_to_install)
       expect { do_check }.to raise_error(SystemExit)
     end
@@ -349,24 +372,28 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
                          formulae_to_install: ["one"])
     end
 
-    it "does not start formulae" do
+    it "does not start formulae", :aggregate_failures do
       expect(Homebrew::Bundle::Checker).not_to receive(:formulae_to_start)
       expect { do_check }.to raise_error(SystemExit)
     end
   end
 
   context "when verbose mode is not enabled" do
-    it "stops checking after the first missing formula" do
-      allow(Homebrew::Bundle::Cask).to receive(:casks).and_return([])
-      allow(Homebrew::Bundle::Brew).to receive(:upgradable_formulae).and_return([])
-      allow_any_instance_of(Pathname).to receive(:read).and_return("brew 'abc'\nbrew 'def'")
+    context "with a missing formula" do
+      before do
+        allow(Homebrew::Bundle::Cask).to receive(:casks).and_return([])
+        allow(Homebrew::Bundle::Brew).to receive(:upgradable_formulae).and_return([])
+        allow_any_instance_of(Pathname).to receive(:read).and_return("brew 'abc'\nbrew 'def'")
+      end
 
-      expect_any_instance_of(Homebrew::Bundle::Brew).to \
-        receive(:exit_early_check).once.and_call_original
-      expect { do_check }.to raise_error(SystemExit)
+      it "stops checking after the first missing formula", :aggregate_failures do
+        expect_any_instance_of(Homebrew::Bundle::Brew).to \
+          receive(:exit_early_check).once.and_call_original
+        expect { do_check }.to raise_error(SystemExit)
+      end
     end
 
-    it "stops checking after the first missing cask", :needs_macos do
+    it "stops checking after the first missing cask", :aggregate_failures, :needs_macos do
       allow_any_instance_of(Pathname).to receive(:read).and_return("cask 'abc'\ncask 'def'")
 
       expect_any_instance_of(Homebrew::Bundle::Cask).to \
@@ -374,7 +401,7 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
       expect { do_check }.to raise_error(SystemExit)
     end
 
-    it "stops checking after the first missing mac app", :needs_macos do
+    it "stops checking after the first missing mac app", :aggregate_failures, :needs_macos do
       allow_any_instance_of(Pathname).to receive(:read).and_return("mas 'foo', id: 123\nmas 'bar', id: 456")
 
       expect_any_instance_of(Homebrew::Bundle::MacAppStore).to \
@@ -382,8 +409,9 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
       expect { do_check }.to raise_error(SystemExit)
     end
 
-    it "stops checking after the first VSCode extension" do
+    it "stops checking after the first VSCode extension", :aggregate_failures do
       allow_any_instance_of(Pathname).to receive(:read).and_return("vscode 'abc'\nvscode 'def'")
+      allow(Homebrew::Bundle::VscodeExtension).to receive(:installed_extensions).and_return([])
 
       expect_any_instance_of(Homebrew::Bundle::VscodeExtension).to \
         receive(:exit_early_check).once.and_call_original
@@ -392,34 +420,20 @@ RSpec.describe Homebrew::Cmd::Bundle::CheckSubcommand, :no_api do
   end
 
   context "when a new checker fails to implement installed_and_up_to_date" do
-    it "raises an exception" do
+    before do
       stub_const("TestChecker", Class.new(Homebrew::Bundle::PackageType) do
         def self.type = :test
         def self.check_label = "Test"
 
         def self.reset!; end
 
-        def self.preinstall!(name, no_upgrade: false, verbose: false, **options)
-          _ = name
-          _ = no_upgrade
-          _ = verbose
-          _ = options
-        end
-
-        def self.install!(name, preinstall: true, no_upgrade: false, verbose: false, force: false, **options)
-          _ = name
-          _ = preinstall
-          _ = no_upgrade
-          _ = verbose
-          _ = force
-          _ = options
-        end
-
-        def self.dump
-          ""
-        end
+        def self.preinstall!(*, **); end
+        def self.install!(*, **); end
+        def self.dump = ""
       end.freeze)
+    end
 
+    it "raises an exception" do
       test_entry = Homebrew::Bundle::Dsl::Entry.new(:test, "test")
       expect { TestChecker.new.find_actionable([test_entry]) }.to raise_error(NotImplementedError)
     end

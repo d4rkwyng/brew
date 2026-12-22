@@ -2,15 +2,14 @@
 # frozen_string_literal: true
 
 RSpec.describe Cask::Utils do
-  let(:command) { NeverSudoSystemCommand }
+  def command = NeverSudoSystemCommand
   let(:dir) { mktmpdir }
   let(:path) { dir/"a/b/c" }
   let(:link) { dir/"link" }
   let(:file) { dir/"file" }
-  let(:foreign_uid) { Process.euid + 1 }
 
   describe "::gain_permissions_mkpath" do
-    it "creates a directory" do
+    def expect_directory_creation
       expect(path).not_to exist
       described_class.gain_permissions_mkpath(path, command:)
       expect(path).to be_a_directory
@@ -18,75 +17,70 @@ RSpec.describe Cask::Utils do
       expect(path).to be_a_directory
     end
 
-    context "when parent directory is not writable" do
-      it "creates a directory with `sudo`" do
-        FileUtils.chmod "-w", dir
-        expect(dir).not_to be_writable
+    it "creates a directory" do
+      expect_directory_creation
+    end
 
-        expect(command).to receive(:run!).exactly(:once).and_wrap_original do |original, *args, **options|
+    context "when parent directory is not writable" do
+      let(:sudo_command) do
+        receive(:run!).exactly(:once).and_wrap_original do |original, *args, **options|
           FileUtils.chmod "+w", dir
           original.call(*args, **options)
           FileUtils.chmod "-w", dir
         end
+      end
 
-        expect(path).not_to exist
-        described_class.gain_permissions_mkpath(path, command:)
-        expect(path).to be_a_directory
-        described_class.gain_permissions_mkpath(path, command:)
-        expect(path).to be_a_directory
+      before { FileUtils.chmod "-w", dir }
 
+      after { FileUtils.chmod "+w", dir }
+
+      it "creates a directory with `sudo`", :aggregate_failures do
+        expect(command).to sudo_command
         expect(dir).not_to be_writable
-        FileUtils.chmod "+w", dir
+        expect_directory_creation
+        expect(dir).not_to be_writable
       end
     end
   end
 
   describe "::gain_permissions_remove" do
-    it "removes the symlink, not the file it points to" do
-      path.dirname.mkpath
-      FileUtils.touch path
-      FileUtils.ln_s path, link
-
-      expect(path).to be_a_file
+    def expect_link_removal
       expect(link).to be_a_symlink
       expect(link.readlink).to eq path
-
       described_class.gain_permissions_remove(link, command:)
-
-      expect(path).to be_a_file
       expect(link).not_to exist
+    end
 
+    def expect_target_removal
       described_class.gain_permissions_remove(path, command:)
-
       expect(path).not_to exist
     end
 
-    it "removes the symlink, not the directory it points to" do
+    it "removes a symlink to a file independently" do
+      path.dirname.mkpath
+      FileUtils.touch path
+      FileUtils.ln_s path, link
+      expect { expect_link_removal }.not_to change(path, :file?).from(true)
+      expect_target_removal
+    end
+
+    it "removes a symlink to a directory independently" do
       path.mkpath
       FileUtils.ln_s path, link
-
-      expect(path).to be_a_directory
-      expect(link).to be_a_symlink
-      expect(link.readlink).to eq path
-
-      described_class.gain_permissions_remove(link, command:)
-
-      expect(path).to be_a_directory
-      expect(link).not_to exist
-
-      described_class.gain_permissions_remove(path, command:)
-
-      expect(path).not_to exist
+      expect { expect_link_removal }.not_to change(path, :directory?).from(true)
+      expect_target_removal
     end
   end
 
   describe "::gain_permissions_rmdir" do
-    it "changes the permissions of the symlink, not the directory it points to" do
+    before do
       path.mkpath
       (path/"sub").mkpath
       path.chmod(0500)
       FileUtils.ln_s path, link
+    end
 
+    it "changes the permissions of the symlink, not the directory it points to", :aggregate_failures do
       expect { described_class.gain_permissions_rmdir(link, command:) }.to raise_error(Errno::ENOTDIR)
 
       expect(path.stat.mode & 0777).to eq 0500
@@ -97,6 +91,8 @@ RSpec.describe Cask::Utils do
   end
 
   describe "::ownership_problem?" do
+    let(:foreign_uid) { Process.euid + 1 }
+
     it "is false when the path is owned by the current user" do
       FileUtils.touch file
 
@@ -147,24 +143,28 @@ RSpec.describe Cask::Utils do
   end
 
   describe "::gain_permissions" do
-    it "does not gain ownership when the current user already owns the path" do
+    it "does not gain ownership when the current user already owns the path", :aggregate_failures do
       FileUtils.touch file
       allow(command).to receive(:run)
       expect(command).not_to receive(:run).with("chown", any_args)
 
-      expect do
-        described_class.gain_permissions(file, [], command) { raise Errno::EACCES, file.to_s }
-      end.to raise_error(Errno::EACCES)
+      expect { described_class.gain_permissions(file, [], command) { raise Errno::EACCES, file.to_s } }
+        .to raise_error(Errno::EACCES)
     end
 
-    it "does not follow a symlink given with a trailing slash" do
-      link.make_symlink(path.tap(&:mkpath))
-      allow(command).to receive(:run)
-      expect(command).to receive(:run).with("chmod", hash_including(args: ["-h", "--", "u+rwx", link]))
+    context "with a trailing slash" do
+      before do
+        link.make_symlink(path.tap(&:mkpath))
+        allow(command).to receive(:run)
+      end
 
-      expect do
-        described_class.gain_permissions(Pathname("#{link}/"), ["-R"], command) { raise Errno::EACCES, link.to_s }
-      end.to raise_error(Errno::EACCES)
+      it "does not follow a symlink given", :aggregate_failures do
+        expect(command).to receive(:run).with("chmod", hash_including(args: ["-h", "--", "u+rwx", link]))
+
+        expect do
+          described_class.gain_permissions(Pathname("#{link}/"), ["-R"], command) { raise Errno::EACCES, link.to_s }
+        end.to raise_error(Errno::EACCES)
+      end
     end
   end
 end

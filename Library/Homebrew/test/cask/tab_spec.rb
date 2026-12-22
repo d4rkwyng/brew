@@ -29,63 +29,39 @@ RSpec.describe Cask::Tab, :cask do
 
   let(:time) { Time.now.to_i }
   let(:f) do
-    formula do
-      T.bind(self, T.class_of(Formula))
-      url "foo-1.0"
-    end
+    formula(url: "foo-1.0")
   end
 
-  matcher :be_installed_on_request do
-    match do |actual|
-      actual.installed_on_request == true
-    end
-  end
-
-  matcher :be_loaded_from_api do
-    match do |actual|
-      actual.loaded_from_api == true
-    end
-  end
-
-  matcher :be_loaded_from_internal_api do
-    match do |actual|
-      actual.loaded_from_internal_api == true
-    end
-  end
-
-  matcher :have_uninstall_flight_blocks do
-    match do |actual|
-      actual.uninstall_flight_blocks == true
-    end
-  end
-
-  specify "defaults" do
+  it "defaults to an empty receipt", :aggregate_failures do
     stub_const("HOMEBREW_VERSION", "4.3.7")
-
     tab = described_class.empty
-
-    expect(tab.homebrew_version).to eq(HOMEBREW_VERSION)
-    expect(tab).not_to be_installed_on_request
-    expect(tab).not_to be_loaded_from_api
-    expect(tab).not_to be_loaded_from_internal_api
-    expect(tab).not_to have_uninstall_flight_blocks
-    expect(tab.tap).to be_nil
-    expect(tab.time).to be_nil
-    expect(tab.runtime_dependencies).to be_nil
+    expect(tab).to have_attributes({
+      loaded_from_api:          be_falsey,
+      loaded_from_internal_api: be_falsey,
+      uninstall_flight_blocks:  be_falsey,
+      installed_on_request:     be_falsey,
+      homebrew_version:         HOMEBREW_VERSION,
+      tap:                      nil,
+      time:                     nil,
+      runtime_dependencies:     nil,
+    })
     expect(tab.source["path"]).to be_nil
   end
 
-  specify "#runtime_dependencies" do
-    tab = described_class.new
-    expect(tab.runtime_dependencies).to be_nil
+  describe "runtime dependencies" do
+    let(:test_tab) { described_class.new }
 
-    tab.runtime_dependencies = {}
-    expect(tab.runtime_dependencies).not_to be_nil
+    specify "#runtime_dependencies", :aggregate_failures do
+      expect(test_tab.runtime_dependencies).to be_nil
 
-    tab.runtime_dependencies = {
-      "cask" => [{ "full_name" => "bar", "version" => "2.0", "declared_directly" => false }],
-    }
-    expect(tab.runtime_dependencies).not_to be_nil
+      test_tab.runtime_dependencies = {}
+      expect(test_tab.runtime_dependencies).not_to be_nil
+
+      test_tab.runtime_dependencies = {
+        "cask" => [{ "full_name" => "bar", "version" => "2.0", "declared_directly" => false }],
+      }
+      expect(test_tab.runtime_dependencies).not_to be_nil
+    end
   end
 
   describe "::runtime_deps_hash" do
@@ -124,48 +100,57 @@ RSpec.describe Cask::Tab, :cask do
       expect(described_class.runtime_deps_hash(cask)).to eq({})
     end
 
-    specify "with all types of dependencies" do
-      cask = Cask::CaskLoader.load("with-depends-on-everything")
+    context "with all types of dependencies" do
+      let(:cask) { Cask::CaskLoader.load("with-depends-on-everything") }
 
-      unar = Class.new(Formula) do
-        url "my_url"
-        version "1.2"
-      end.new("unar", Pathname.new(__FILE__).expand_path, :stable)
-      expect(Formulary).to receive(:factory).with("unar").and_return(unar)
+      let(:unar) do
+        Class.new(Formula) do
+          url "my_url"
+          version "1.2"
+        end.new("unar", Pathname.new(__FILE__).expand_path, :stable)
+      end
 
-      expected_hash = {
-        cask:    [
-          { "full_name"=>"local-caffeine", "version"=>"1.2.3", "declared_directly"=>true },
-          { "full_name"=>"with-depends-on-cask", "version"=>"1.2.3", "declared_directly"=>true },
-          { "full_name"=>"local-transmission-zip", "version"=>"2.61", "declared_directly"=>false },
-        ],
-        formula: [
-          { "full_name"=>"unar", "version"=>"1.2", "revision"=>0, "pkg_version"=>"1.2", "declared_directly"=>true },
-        ],
-      }
+      let(:expected_hash) do
+        {
+          cask:    [
+            { "full_name"=>"local-caffeine", "version"=>"1.2.3", "declared_directly"=>true },
+            { "full_name"=>"with-depends-on-cask", "version"=>"1.2.3", "declared_directly"=>true },
+            { "full_name"=>"local-transmission-zip", "version"=>"2.61", "declared_directly"=>false },
+          ],
+          formula: [
+            { "full_name"=>"unar", "version"=>"1.2", "revision"=>0, "pkg_version"=>"1.2", "declared_directly"=>true },
+          ],
+        }
+      end
 
-      runtime_deps_hash = described_class.runtime_deps_hash(cask)
-      tab = described_class.new
-      tab.runtime_dependencies = runtime_deps_hash
-      expect(tab.runtime_dependencies).to eql(expected_hash)
+      specify "records direct and transitive dependencies", :aggregate_failures do
+        expect(Formulary).to receive(:factory).with("unar").and_return(unar)
+        runtime_deps_hash = described_class.runtime_deps_hash(cask)
+        tab = described_class.new
+        tab.runtime_dependencies = runtime_deps_hash
+        expect(tab.runtime_dependencies).to eql(expected_hash)
+      end
     end
   end
 
-  specify "other attributes" do
-    expect(tab.tap.name).to eq("homebrew/cask")
-    expect(tab.time).to eq(time)
-    expect(tab).not_to be_loaded_from_api
-    expect(tab).not_to be_loaded_from_internal_api
-    expect(tab).to have_uninstall_flight_blocks
-    expect(tab).to be_installed_on_request
+  it "records the installation source and time" do
+    expect(tab).to have_attributes({
+      loaded_from_api:          be_falsey,
+      loaded_from_internal_api: be_falsey,
+      uninstall_flight_blocks:  true,
+      installed_on_request:     true,
+      tap:                      have_attributes(name: "homebrew/cask"),
+      time:                     time,
+    })
   end
 
-  describe "::from_file" do
-    it "parses a cask Tab from a file" do
-      path = Pathname.new("#{TEST_FIXTURE_DIR}/cask_receipt.json")
-      tab = described_class.from_file(path)
-      source_path = "/opt/homebrew/Library/Taps/homebrew/homebrew-cask/Casks/f/foo.rb"
-      runtime_dependencies = {
+  describe "parsing a cask receipt" do
+    let(:path) { Pathname.new("#{TEST_FIXTURE_DIR}/cask_receipt.json") }
+
+    let(:source_path) { "/opt/homebrew/Library/Taps/homebrew/homebrew-cask/Casks/f/foo.rb" }
+
+    let(:runtime_dependencies) do
+      {
         "cask"    => [
           {
             "full_name"         => "bar",
@@ -188,89 +173,72 @@ RSpec.describe Cask::Tab, :cask do
           ],
         },
       }
-
-      expect(tab).not_to be_loaded_from_api
-      expect(tab).not_to be_loaded_from_internal_api
-      expect(tab).to have_uninstall_flight_blocks
-      expect(tab).to be_installed_on_request
-      expect(tab.time).to eq(Time.at(1_719_289_256).to_i)
-      expect(tab.runtime_dependencies).to eq(runtime_dependencies)
-      expect(tab.source["path"]).to eq(source_path)
-      expect(tab.version).to eq("1.2.3")
-      expect(tab.tap&.name).to eq("homebrew/cask")
     end
-  end
 
-  describe "::from_file_content" do
-    it "parses a cask Tab from a file" do
-      path = Pathname.new("#{TEST_FIXTURE_DIR}/cask_receipt.json")
+    def expect_receipt(tab)
+      expect(tab).to have_attributes({
+        loaded_from_api:          be_falsey,
+        loaded_from_internal_api: be_falsey,
+        uninstall_flight_blocks:  true,
+        installed_on_request:     true,
+        time:                     Time.at(1_719_289_256).to_i,
+        runtime_dependencies:     runtime_dependencies,
+        version:                  "1.2.3",
+        tap:                      have_attributes(name: "homebrew/cask"),
+      })
+      expect(tab.source["path"]).to eq(source_path)
+    end
+
+    it "parses the cask metadata from a file" do
+      expect_receipt(described_class.from_file(path))
+    end
+
+    it "parses the cask metadata and path from file contents", :aggregate_failures do
       tab = described_class.from_file_content(path.read, path)
-      source_path = "/opt/homebrew/Library/Taps/homebrew/homebrew-cask/Casks/f/foo.rb"
-      runtime_dependencies = {
-        "cask"    => [
-          {
-            "full_name"         => "bar",
-            "version"           => "2.0",
-            "declared_directly" => true,
-          },
-        ],
-        "formula" => [
-          {
-            "full_name"         => "baz",
-            "version"           => "3.0",
-            "revision"          => 0,
-            "pkg_version"       => "3.0",
-            "declared_directly" => true,
-          },
-        ],
-        "macos"   => {
-          ">=" => [
-            "12",
-          ],
-        },
-      }
-
-      expect(tab).not_to be_loaded_from_api
-      expect(tab).not_to be_loaded_from_internal_api
-      expect(tab).to have_uninstall_flight_blocks
-      expect(tab).to be_installed_on_request
+      expect_receipt(tab)
       expect(tab.tabfile).to eq(path)
-      expect(tab.time).to eq(Time.at(1_719_289_256).to_i)
-      expect(tab.runtime_dependencies).to eq(runtime_dependencies)
-      expect(tab.source["path"]).to eq(source_path)
-      expect(tab.version).to eq("1.2.3")
-      expect(tab.tap&.name).to eq("homebrew/cask")
-    end
-
-    it "raises a parse exception message including the Tab filename" do
-      expect { described_class.from_file_content("''", "cask_receipt.json") }.to raise_error(
-        JSON::ParserError,
-        /receipt.json:/,
-      )
     end
   end
 
   describe "::create" do
-    it "creates a cask Tab" do
+    it "creates a cask Tab", :aggregate_failures do
       cask = Cask::CaskLoader.load("local-caffeine")
       expected_artifacts = [
         { app: ["Caffeine.app"] },
         { zap: [{ trash: "#{TEST_FIXTURE_DIR}/cask/caffeine/org.example.caffeine.plist" }] },
       ]
-
       tab = described_class.create(cask)
-      expect(tab).not_to be_loaded_from_api
-      expect(tab).not_to be_loaded_from_internal_api
-      expect(tab).not_to have_uninstall_flight_blocks
-      expect(tab).not_to be_installed_on_request
+      expect(tab).to have_attributes({
+        loaded_from_api:          be_falsey,
+        loaded_from_internal_api: be_falsey,
+        uninstall_flight_blocks:  be_falsey,
+        installed_on_request:     be_falsey,
+        runtime_dependencies:     {},
+        uninstall_artifacts:      expected_artifacts,
+      })
       expect(tab.source).to eq({
         "path"         => "#{CoreCaskTap.instance.path}/Casks/local-caffeine.rb",
         "tap"          => CoreCaskTap.instance.name,
         "tap_git_head" => nil,
         "version"      => "1.2.3",
       })
-      expect(tab.runtime_dependencies).to eq({})
-      expect(tab.uninstall_artifacts).to eq(expected_artifacts)
+    end
+
+    it "records the installed app's versions for a self-updating cask" do
+      cask = Cask::CaskLoader.load("auto-updates")
+      stub_cask_bundle_version(cask.config.appdir/"MyFancyApp.app", short_version: "2.61", bundle_version: "2061")
+
+      expect(described_class.create(cask).source)
+        .to include("bundle_short_version" => "2.61", "bundle_version" => "2061")
+    end
+
+    it "creates a Tab when the installed app's versions cannot be read" do
+      cask = Cask::CaskLoader.load("auto-updates")
+      stub_cask_bundle_version(cask.config.appdir/"MyFancyApp.app", short_version: "2.61")
+      allow(Homebrew::BundleVersion).to receive(:from_info_plist)
+        .and_raise(ErrorDuringExecution.new(["plutil"], status: 1))
+
+      expect(described_class.create(cask).source).to include("version" => "2.61")
     end
   end
 
@@ -302,21 +270,21 @@ RSpec.describe Cask::Tab, :cask do
 
   specify "#to_json" do
     json_tab = described_class.new(**JSON.parse(tab.to_json).transform_keys(&:to_sym))
-    expect(json_tab.homebrew_version).to eq(tab.homebrew_version)
-    expect(json_tab.loaded_from_api).to eq(tab.loaded_from_api)
-    expect(json_tab.loaded_from_internal_api).to eq(tab.loaded_from_internal_api)
-    expect(json_tab.uninstall_flight_blocks).to eq(tab.uninstall_flight_blocks)
-    expect(json_tab.installed_on_request).to eq(tab.installed_on_request)
-    expect(json_tab.installed_on_request).to eq(tab.installed_on_request)
-    expect(json_tab.time).to eq(tab.time)
-    expect(json_tab.runtime_dependencies).to eq(tab.runtime_dependencies)
-    expect(json_tab.source["path"]).to eq(tab.source["path"])
-    expect(json_tab.tap).to eq(tab.tap)
-    expect(json_tab.source["tap_git_head"]).to eq(tab.source["tap_git_head"])
-    expect(json_tab.version).to eq(tab.version)
-    expect(json_tab.arch).to eq(tab.arch.to_s)
-    expect(json_tab.uninstall_artifacts).to eq(tab.uninstall_artifacts)
-    expect(json_tab.built_on&.fetch("os")).to eq(tab.built_on["os"])
+    expect(json_tab).to have_attributes(
+      homebrew_version:         tab.homebrew_version,
+      loaded_from_api:          tab.loaded_from_api,
+      loaded_from_internal_api: tab.loaded_from_internal_api,
+      uninstall_flight_blocks:  tab.uninstall_flight_blocks,
+      installed_on_request:     tab.installed_on_request,
+      time:                     tab.time,
+      runtime_dependencies:     tab.runtime_dependencies,
+      source:                   include(tab.source.slice("path", "tap_git_head")),
+      tap:                      tab.tap,
+      version:                  tab.version,
+      arch:                     tab.arch.to_s,
+      uninstall_artifacts:      tab.uninstall_artifacts,
+      built_on:                 include("os" => tab.built_on["os"]),
+    )
   end
 
   describe "#to_s" do

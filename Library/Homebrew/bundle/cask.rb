@@ -309,6 +309,26 @@ module Homebrew
           end.compact
         end
 
+        # Return installed tokens for the requested casks and their recursive dependencies,
+        # keeping unresolved references as given.
+        sig { params(cask_list: T::Array[String]).returns(T::Array[String]) }
+        def casks_with_dependencies(cask_list)
+          return [] if cask_list.empty?
+
+          require "cask/caskroom"
+
+          installed = ::Cask::Caskroom.casks_by_name(casks)
+          tokens = T.let(Set.new, T::Set[String])
+          queue = cask_list.dup
+          while (ref = queue.shift)
+            cask = installed[ref.downcase]
+            next unless tokens.add?(cask&.token || ref)
+
+            queue.concat(cask.depends_on.cask) if cask
+          end
+          tokens.to_a
+        end
+
         private
 
         sig { params(no_upgrade: T::Boolean, name: String, options: Homebrew::Bundle::EntryOptions).returns(T::Boolean) }

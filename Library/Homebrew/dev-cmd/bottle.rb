@@ -35,7 +35,7 @@ module Homebrew
   bottle do
     <% if [HOMEBREW_BOTTLE_DEFAULT_DOMAIN.to_s,
            "#{HOMEBREW_BOTTLE_DEFAULT_DOMAIN}/bottles"].exclude?(root_url) %>
-    root_url "<%= root_url %>"<% if root_url_using.present? %>,
+    root_url <%= root_url.inspect %><% if root_url_using.present? %>,
       using: <%= root_url_using %>
     <% end %>
     <% end %>
@@ -133,7 +133,7 @@ module Homebrew
         if cellar.is_a?(Symbol)
           line += "cellar: :#{cellar},"
         elsif cellar_parameter_needed?(cellar)
-          line += %Q(cellar: "#{cellar}",)
+          line += "cellar: #{cellar.inspect},"
         end
         line += " " * (tag_column - line.length)
         line += "#{tag}:"
@@ -149,7 +149,7 @@ module Homebrew
 
           case cellar
           when String
-            %Q("#{cellar}")
+            cellar.inspect
           when Symbol
             ":#{cellar}"
           end
@@ -322,20 +322,16 @@ module Homebrew
               end
               if is_usr_local_prefix
                 relocatable = false if keg_contain_absolute_symlink_starting_with?(prefix, keg)
-                if tap.disabled_new_usr_local_relocation_formulae.exclude?(formula.name)
-                  keg.new_usr_local_replacement_pairs.each_value do |value|
-                    relocatable = false if keg_contain?(
-                      value.fetch(:old), keg, ignores,
-                      binary_relocation_files:, binary_relocation_diagnostics:
-                    )
-                  end
+                paths = if tap.disabled_new_usr_local_relocation_formulae.exclude?(formula.name)
+                  keg.new_usr_local_replacement_pairs.values.map { it.fetch(:old) }
                 else
-                  ["#{prefix}/etc", "#{prefix}/var", "#{prefix}/share/vim"].each do |path|
-                    relocatable = false if keg_contain?(
-                      path, keg, ignores,
-                      binary_relocation_files:, binary_relocation_diagnostics:
-                    )
-                  end
+                  ["#{prefix}/etc", "#{prefix}/var", "#{prefix}/share/vim"]
+                end
+                paths.each do |path|
+                  relocatable = false if keg_contain?(
+                    path, keg, ignores,
+                    binary_relocation_files:, binary_relocation_diagnostics:
+                  )
                 end
               end
               skip_relocation = relocatable && !keg.require_relocation?
@@ -397,9 +393,8 @@ module Homebrew
       sig { params(filename: String, contents: String).void }
       def write_bottle_json(filename, contents)
         puts "Writing #{filename}" if args.verbose?
-        json_path = Pathname(filename)
-        json_path.unlink if json_path.exist?
-        json_path.write(contents)
+        FileUtils.rm_f filename
+        File.write(filename, contents, mode: "wx")
       end
 
       sig { params(formula_name: String, tag_hashes: T::Array[T::Hash[String, T.anything]]).void }
@@ -839,12 +834,10 @@ module Homebrew
           path = formula.path
 
           old_bottle_spec = formula.bottle_specification
-          old_pkg_version = formula.pkg_version
-          if formula.tap
-            FormulaVersions.new(formula).formula_at_revision("origin/HEAD") do |upstream_formula|
-              old_pkg_version = upstream_formula.pkg_version
-            end
+          old_pkg_version = if formula.tap
+            FormulaVersions.new(formula).formula_at_revision("origin/HEAD", &:pkg_version)
           end
+          old_pkg_version ||= formula.pkg_version
 
           old_bottle_spec_matches = bottle_hash["formula"]["pkg_version"] == old_pkg_version.to_s &&
                                     bottle.root_url == old_bottle_spec.root_url &&
@@ -880,15 +873,10 @@ module Homebrew
           no_bottle_changes = if !args.no_all_checks? && old_bottle_spec_matches &&
                                  bottle.rebuild != old_bottle_spec.rebuild
             bottle.collector.tags.all? do |tag|
-              tag_spec = bottle.collector.specification_for(tag)
-              next false if tag_spec.blank?
-
-              old_tag_spec = old_bottle_spec.collector.specification_for(tag)
-              next false if old_tag_spec.blank?
-
-              next false if tag_spec.cellar != old_tag_spec.cellar
-
-              tag_spec.checksum.hexdigest == old_tag_spec.checksum.hexdigest
+              tag_spec = bottle.tag_specification_for(tag)
+              old_tag_spec = old_bottle_spec.tag_specification_for(tag)
+              tag_spec && old_tag_spec && tag_spec.cellar == old_tag_spec.cellar &&
+                tag_spec.checksum.hexdigest == old_tag_spec.checksum.hexdigest
             end
           end
 
@@ -906,20 +894,18 @@ module Homebrew
 
               all_bottle_tag_hash["filename"] = all_filename.url_encode
               all_bottle_tag_hash["local_filename"] = all_filename.to_s
-              cellar = all_bottle_tag_hash.delete("cellar")
               sbom_tags = bottle_hash["bottle"]["tags"].filter_map do |tag, tag_hash|
                 [tag, tag_hash["sbom"]] if tag_hash["sbom"].present?
               end.to_h
               all_bottle_tag_hash["sbom"] = { "tags" => sbom_tags } if sbom_tags.present?
 
-              all_bottle_formula_hash = bottle_hash.dup
-              all_bottle_formula_hash["bottle"]["cellar"] = cellar
-              all_bottle_formula_hash["bottle"]["tags"] = { all: all_bottle_tag_hash }
-
-              all_bottle_hash = { formula_name => all_bottle_formula_hash }
+              bottle_hash["bottle"]["cellar"] = all_bottle_tag_hash.delete("cellar")
+              bottle_hash["bottle"]["tags"] = { all: all_bottle_tag_hash }
+              all_bottle_hash = { formula_name => bottle_hash }
 
               puts "Copying #{filename} to #{all_filename}" if args.verbose?
-              FileUtils.cp filename.to_s, all_filename.to_s
+              FileUtils.rm_f all_filename.to_s
+              File.open(all_filename.to_s, "wx") { |file| IO.copy_stream(filename.to_s, file) }
 
               write_bottle_json(all_filename.json, JSON.pretty_generate(all_bottle_hash))
             end

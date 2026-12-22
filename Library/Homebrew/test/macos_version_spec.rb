@@ -11,7 +11,7 @@ RSpec.describe MacOSVersion do
   let(:frozen_version) { described_class.new("11").freeze }
 
   describe "::kernel_major_version" do
-    it "returns the kernel major version" do
+    it "returns the kernel major version", :aggregate_failures do
       expect(described_class.kernel_major_version(version)).to eq "20"
       expect(described_class.kernel_major_version(tahoe_major)).to eq "25"
       expect(described_class.kernel_major_version(big_sur_major)).to eq "20"
@@ -61,39 +61,52 @@ RSpec.describe MacOSVersion do
     expect({ version => :installed }[big_sur_major]).to eq(:installed)
   end
 
-  specify "comparisons" do
-    expect(version).to be >= :big_sur
-    expect(version).to eq :big_sur
-    # We're explicitly testing the `===` operator results here.
-    expect(version).to be === :big_sur # rubocop:disable Style/CaseEquality
-    expect(version).to be < :tahoe
+  test_each([:big_sur, "11", Version.new("11")]) do |other|
+    it "compares equal to #{other.inspect}" do
+      expect(version).to eq(other)
+    end
 
-    # This should work like a normal comparison but the result won't be added
-    # to the `@comparison_cache` hash because the object is frozen.
-    expect(frozen_version).to eq :big_sur
-    expect(frozen_version.comparison_cache).to eq({})
+    it "matches #{other.inspect} in a case expression" do
+      # We're explicitly testing the `===` operator results here.
+      expect(version).to be === other # rubocop:disable Style/CaseEquality
+    end
+  end
 
-    expect(version).to be > 10
-    expect(version).to be < 12
-    expect(version).to be > "10"
-    expect(version).to eq "11"
-    # We're explicitly testing the `===` operator results here.
-    expect(version).to be === "11" # rubocop:disable Style/CaseEquality
-    expect(version).to be < "12"
-    expect(version).to be > Version.new("10")
-    expect(version).to eq Version.new("11")
-    # We're explicitly testing the `===` operator results here.
-    expect(version).to be === Version.new("11") # rubocop:disable Style/CaseEquality
-    expect(version).to be < Version.new("12")
-    expect(described_class.new("11").inspect).to eq("#<MacOSVersion: \"11\">")
-    expect(described_class.new(MacOSVersion::SYMBOLS.values.first).outdated_release?).to be false
-    expect(described_class.new("13").outdated_release?).to be true
-    expect(described_class.new("1000").prerelease?).to be true
-    expect(described_class.new("13").unsupported_release?).to be true
-    expect(described_class.new("1000").unsupported_release?).to be true
+  it "compares releases by name" do
+    expect(version).to (be >= :big_sur).and(be < :tahoe)
+  end
+
+  context "when the version is frozen" do
+    it "compares releases without caching the result" do
+      expect(frozen_version).to eq(:big_sur).and have_attributes(comparison_cache: {})
+    end
+  end
+
+  test_each([[10, 12], ["10", "12"], [Version.new("10"), Version.new("12")]]) do |older, newer|
+    it "falls between #{older.inspect} and #{newer.inspect}" do
+      expect(version).to be_between(older, newer).exclusive
+    end
+  end
+
+  describe "#inspect" do
+    it "includes the class and version" do
+      expect(version.inspect).to eq("#<MacOSVersion: \"11\">")
+    end
   end
 
   describe "release support" do
+    it "does not consider the latest release outdated" do
+      expect(described_class.new(MacOSVersion::SYMBOLS.values.first).outdated_release?).to be false
+    end
+
+    it "classifies Ventura as outdated and unsupported" do
+      expect(described_class.new("13")).to have_attributes(outdated_release?: true, unsupported_release?: true)
+    end
+
+    it "classifies future versions as unsupported prereleases" do
+      expect(described_class.new("1000")).to have_attributes(prerelease?: true, unsupported_release?: true)
+    end
+
     it "supports Sequoia, Tahoe and Golden Gate" do
       expect(%w[15 26 27].map { |release| described_class.new(release).unsupported_release? }).to all(be false)
     end
@@ -111,19 +124,11 @@ RSpec.describe MacOSVersion do
     end
   end
 
-  describe "after Big Sur" do
-    specify "comparison with :big_sur" do
-      expect(big_sur_major).to eq :big_sur
-      expect(big_sur_major).to be <= :big_sur
-      expect(big_sur_major).to be >= :big_sur
-      expect(big_sur_major).not_to be > :big_sur
-      expect(big_sur_major).not_to be < :big_sur
-
-      expect(big_sur_update).to eq :big_sur
-      expect(big_sur_update).to be <= :big_sur
-      expect(big_sur_update).to be >= :big_sur
-      expect(big_sur_update).not_to be > :big_sur
-      expect(big_sur_update).not_to be < :big_sur
+  test_each(%w[11.0 11.1]) do |version|
+    it "compares #{version} with :big_sur" do
+      macos = described_class.new(version)
+      expect([macos == :big_sur, macos <= :big_sur, macos >= :big_sur, macos > :big_sur, macos < :big_sur])
+        .to eq([true, true, true, false, false])
     end
   end
 
@@ -187,37 +192,41 @@ RSpec.describe MacOSVersion do
     end
   end
 
-  specify "#to_sym" do
-    version_symbol = :big_sur
+  describe "symbol conversion" do
+    def version_symbol = :big_sur
 
-    # We call this more than once to exercise the caching logic
-    expect(version.to_sym).to eq(version_symbol)
-    expect(version.to_sym).to eq(version_symbol)
+    specify "#to_sym", :aggregate_failures do
+      # We call this more than once to exercise the caching logic
+      expect(version.to_sym).to eq(version_symbol)
+      expect(version.to_sym).to eq(version_symbol)
 
-    # This should work like a normal but the symbol won't be stored as the
-    # `@sym` instance variable because the object is frozen.
-    expect(frozen_version.to_sym).to eq(version_symbol)
-    expect(frozen_version.sym).to be_nil
+      # This should work like a normal but the symbol won't be stored as the
+      # `@sym` instance variable because the object is frozen.
+      expect(frozen_version.to_sym).to eq(version_symbol)
+      expect(frozen_version.sym).to be_nil
 
-    expect(MacOSVersion::NULL.to_sym).to eq(:dunno)
+      expect(MacOSVersion::NULL.to_sym).to eq(:dunno)
+    end
   end
 
-  specify "#pretty_name" do
-    version_pretty_name = "Big Sur"
+  describe "display names" do
+    def version_pretty_name = "Big Sur"
 
-    expect(described_class.new("11").pretty_name).to eq("Big Sur")
+    specify "#pretty_name", :aggregate_failures do
+      expect(described_class.new("11").pretty_name).to eq("Big Sur")
 
-    # We call this more than once to exercise the caching logic
-    expect(version.pretty_name).to eq(version_pretty_name)
-    expect(version.pretty_name).to eq(version_pretty_name)
+      # We call this more than once to exercise the caching logic
+      expect(version.pretty_name).to eq(version_pretty_name)
+      expect(version.pretty_name).to eq(version_pretty_name)
 
-    # This should work like a normal but the computed name won't be stored as
-    # the `@pretty_name` instance variable because the object is frozen.
-    expect(frozen_version.pretty_name).to eq(version_pretty_name)
-    # Read the raw ivar: a reader would collide with the memoising `pretty_name`.
-    # rubocop:disable Homebrew/NoInstanceVariableAccessInTests
-    expect(frozen_version.instance_variable_get(:@pretty_name)).to be_nil
-    # rubocop:enable Homebrew/NoInstanceVariableAccessInTests
+      # This should work like a normal but the computed name won't be stored as
+      # the `@pretty_name` instance variable because the object is frozen.
+      expect(frozen_version.pretty_name).to eq(version_pretty_name)
+      # Read the raw ivar: a reader would collide with the memoising `pretty_name`.
+      # rubocop:disable Homebrew/NoInstanceVariableAccessInTests
+      expect(frozen_version.instance_variable_get(:@pretty_name)).to be_nil
+      # rubocop:enable Homebrew/NoInstanceVariableAccessInTests
+    end
   end
 
   describe "#pretty_name with a retired release" do

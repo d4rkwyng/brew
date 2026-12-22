@@ -58,16 +58,16 @@ module Homebrew
       targets = @symlink_targets.fetch(download_key)
       targets << downloadable
 
+      queued = @downloads_by_location.key?(download_key)
       download = @downloads_by_location[download_key] ||= Concurrent::Promises.future_on(
         pool, RetryableDownload.new(downloadable, tries:),
-        @cancelled, force, quiet, check_attestation
-      ) do |download, cancelled, force, quiet, check_attestation|
+        @cancelled, force, quiet
+      ) do |download, cancelled, force, quiet|
         with_active_thread do
           raise CancelledDownloadError if cancelled.true?
 
           download.clear_cache if force
           if !force && downloadable.downloaded_and_valid?
-            check_bottle_attestation(downloadable, check_attestation:)
             downloaded_path = downloadable.cached_download
             create_symlinks_for_shared_download(download_key, downloaded_path)
             next downloaded_path
@@ -76,10 +76,49 @@ module Homebrew
           downloaded_path = download.fetch(quiet:)
           raise CancelledDownloadError if cancelled.true?
 
-          check_bottle_attestation(downloadable, check_attestation:)
           create_symlinks_for_shared_download(download_key, downloaded_path)
           downloaded_path
         end
+      end
+      if check_attestation && !queued && downloadable.is_a?(Bottle)
+        # The bottle is verified once it and the manifest that holds its attestation are both
+        # downloaded. The manifest is fetched beside the bottle.
+        bottle = downloadable
+        manifest = bottle.github_packages_manifest_resource
+        manifest_download = if manifest && !manifest.downloaded_and_valid?
+          enqueue(manifest, stage: false)
+          @downloads_by_location.fetch(manifest.download_key)
+        else
+          Concurrent::Promises.fulfilled_future(nil)
+        end
+        attestation_manifest = manifest_download.then_on(pool) do
+          with_active_thread do
+            raise CancelledDownloadError if @cancelled.true?
+
+            # An index only lists the bottle's own manifest; the JSON API names it, so it is already there.
+            platform_manifest = bottle.github_packages_platform_manifest_resource
+            if platform_manifest && !platform_manifest.downloaded_and_valid?
+              RetryableDownload.new(platform_manifest, tries:).fetch(quiet:)
+            end
+          end
+        end
+        # Reported as the manifest's failure and not the bottle's, whose download is left alone.
+        attestation_manifest = attestation_manifest.rescue_on(pool) do |error|
+          raise(error.is_a?(ChecksumMismatchError) ? Resource::BottleManifest::Error.new(error.message) : error)
+        end
+        verified_download = download.then_on(pool) do |downloaded_path|
+          attestation_manifest.then_on(pool) do
+            with_active_thread do
+              raise CancelledDownloadError if @cancelled.true?
+
+              bottle.verifying!
+              Utils::Attestation.check_attestation(bottle, quiet: true)
+              bottle.verified!
+              downloaded_path
+            end
+          end
+        end
+        download = @downloads_by_location[download_key] = verified_download.flat
       end
 
       downloads[downloadable] = if stage
@@ -371,6 +410,12 @@ module Homebrew
 
     sig { void }
     def shutdown
+      # `fetch` is what waits for downloads. Callers get here from `ensure`, so an
+      # exception raised between `enqueue` and `fetch` (e.g. `Interrupt`) arrives with
+      # downloads still running: stop them rather than letting the pool finish them first.
+      # Ask the pool rather than `downloads`: an interrupted `enqueue` may have scheduled
+      # a download without recording it anywhere yet.
+      cancel if pool.completed_task_count < pool.scheduled_task_count
       pool.shutdown
       pool.wait_for_termination
     end
@@ -380,15 +425,25 @@ module Homebrew
       @downloads ||= T.let({}, T.nilable(T::Hash[Downloadable, Concurrent::Promises::Future]))
     end
 
-    private
-
-    sig { params(downloadable: Downloadable, check_attestation: T::Boolean).void }
-    def check_bottle_attestation(downloadable, check_attestation:)
-      return unless check_attestation
-      return unless downloadable.is_a?(Bottle)
-
-      Utils::Attestation.check_attestation(downloadable, quiet: true)
+    sig { returns(DownloadQueue) }
+    def self.default
+      @default ||= T.let(DownloadQueue.new, T.nilable(DownloadQueue))
     end
+
+    sig { void }
+    def self.reset_default
+      # Skip `shutdown` for a leaked RSpec double, which cannot receive
+      # messages outside the per-example rspec-mocks lifecycle.
+      @default.shutdown if @default.is_a?(DownloadQueue)
+      @default = nil
+    end
+
+    sig { void }
+    def self.shutdown_default
+      @default&.shutdown
+    end
+
+    private
 
     sig { params(download_key: Pathname, downloaded_path: Pathname).void }
     def create_symlinks_for_shared_download(download_key, downloaded_path)
@@ -440,7 +495,10 @@ module Homebrew
       # Signal cooperative cancellation and interrupt any active worker threads.
       # Raising Interrupt on the thread triggers the existing rescue Interrupt in
       # system_command.rb which sends SIGINT to the curl subprocess directly.
-      @cancelled.make_true
+      # Only do this once: `shutdown` can follow a cancelled `fetch`, and a second
+      # `Interrupt` would cut short the workers' cleanup (e.g. stopping curl).
+      return unless @cancelled.make_true
+
       @active_threads.each { |thread| thread.raise(Interrupt) }
     end
 
@@ -602,26 +660,6 @@ module Homebrew
         end
 
         FRAMES.fetch(@i)
-      end
-    end
-
-    class << self
-      sig { returns(DownloadQueue) }
-      def default
-        @default ||= T.let(DownloadQueue.new, T.nilable(DownloadQueue))
-      end
-
-      sig { void }
-      def reset_default
-        # Skip `shutdown` for a leaked RSpec double, which cannot receive
-        # messages outside the per-example rspec-mocks lifecycle.
-        @default.shutdown if @default.is_a?(DownloadQueue)
-        @default = nil
-      end
-
-      sig { void }
-      def shutdown_default
-        @default&.shutdown
       end
     end
 

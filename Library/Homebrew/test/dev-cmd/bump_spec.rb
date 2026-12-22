@@ -15,54 +15,6 @@ RSpec.describe Homebrew::DevCmd::Bump do
       url "https://brew.sh/test-1.2.3.tgz"
     end
   end
-  let(:f_disabled) do
-    formula("disabled_formula") do
-      T.bind(self, T.class_of(Formula))
-      desc "Disabled formula"
-      url "https://brew.sh/test-1.2.3.tgz"
-
-      disable! date: "2020-01-01", because: "Testing"
-    end
-  end
-  let(:f_partially_disabled_arch) do
-    path = mktmpdir/"partially_disabled_arch_formula.rb"
-    architecture = Hardware::CPU.arm? ? "arm" : "intel"
-    path.write <<~RUBY
-      class PartiallyDisabledArchFormula < Formula
-        desc "Partially disabled (arch) formula"
-        url "https://brew.sh/test-1.2.3.tgz"
-
-        on_#{architecture} do
-          disable! date: "2020-01-01", because: "Testing"
-        end
-      end
-    RUBY
-
-    Formulary.from_path(path)
-  end
-  let(:f_partially_disabled_os) do
-    path = mktmpdir/"partially_disabled_os_formula.rb"
-    platform = OS.mac? ? "macos" : "linux"
-    path.write <<~RUBY
-      class PartiallyDisabledOsFormula < Formula
-        desc "Partially disabled (OS) formula"
-        url "https://brew.sh/test-1.2.3.tgz"
-
-        on_#{platform} do
-          disable! date: "2020-01-01", because: "Testing"
-        end
-      end
-    RUBY
-
-    Formulary.from_path(path)
-  end
-  let(:f_head_only) do
-    formula("head_only_formula") do
-      T.bind(self, T.class_of(Formula))
-      desc "HEAD-only formula"
-      head "https://github.com/Homebrew/brew.git", branch: "main"
-    end
-  end
 
   let(:c_basic) do
     Cask::CaskLoader.from_content(+<<-RUBY)
@@ -71,61 +23,6 @@ RSpec.describe Homebrew::DevCmd::Bump do
 
         name "Basic Cask"
         desc "Basic cask"
-      end
-    RUBY
-  end
-  let(:c_disabled) do
-    Cask::CaskLoader.from_content(+<<-RUBY)
-      cask "disabled_cask" do
-        version "1.2.3"
-
-        name "Disabled Cask"
-        desc "Disabled cask"
-
-        disable! date: "2020-01-01", because: "Testing"
-      end
-    RUBY
-  end
-  let(:c_partially_disabled_arch) do
-    architecture = Hardware::CPU.arm? ? "arm" : "intel"
-    Cask::CaskLoader.from_content(<<~RUBY)
-      cask "partially_disabled_arch_cask" do
-        version "1.2.3"
-
-        name "Partially Disabled Arch Cask"
-        desc "Partially disabled (arch) cask"
-
-        on_#{architecture} do
-          disable! date: "2020-01-01", because: "Testing"
-        end
-      end
-    RUBY
-  end
-  let(:c_partially_disabled_os) do
-    platform = OS.mac? ? "macos" : "linux"
-    Cask::CaskLoader.from_content(<<~RUBY)
-      cask "partially_disabled_os_cask" do
-        version "1.2.3"
-
-        name "Partially Disabled OS Cask"
-        desc "Partially disabled (OS) cask"
-
-        on_#{platform} do
-          disable! date: "2020-01-01", because: "Testing"
-        end
-      end
-    RUBY
-  end
-  let(:c_latest) do
-    Cask::CaskLoader.from_content(+<<-RUBY)
-      cask "latest_cask" do
-        version :latest
-        sha256 :no_check
-
-        url "https://brew.sh/test.dmg"
-        name "Latest Cask"
-        desc "Latest cask"
-        homepage "https://brew.sh"
       end
     RUBY
   end
@@ -175,134 +72,47 @@ RSpec.describe Homebrew::DevCmd::Bump do
       .to raise_error(UsageError, /`--write-pr-to` requires `--formula` or `--cask`/)
   end
 
-  it "collects completed scheduled bumps when another formula fails" do
-    dir = mktmpdir
-    (dir/"event").write("{}")
-    ENV["GITHUB_EVENT_PATH"] = (dir/"event").to_s
-    ENV["GITHUB_OUTPUT"] = (dir/"output").to_s
-    allow(Homebrew::Bump).to receive(:system)
-      .with(HOMEBREW_BREW_FILE, "bump", "--formulae", "--bump-synced", start_with("--write-pr-to="),
-            "--auto", "--tap=homebrew/core") do |_, _, _, _, flag|
-      (Pathname(flag.delete_prefix("--write-pr-to="))/"testball.json").write('{"version":"2.0"}')
-      false
-    end
-    described_class.new(["--prepare-prs=#{dir}/bumps.json"]).run
-    expect([(dir/"output").read.chomp, JSON.parse((dir/"bumps.json").read), Homebrew.failed?])
-      .to eq(['formulae=["testball"]', { "testball" => { "version" => "2.0" } }, true])
-  ensure
-    Homebrew.failed = false
-  end
+  context "when another formula fails" do
+    let(:dir) { mktmpdir }
 
-  it "removes downloads made while writing pull request proposals" do
-    downloads = HOMEBREW_CACHE/"downloads"
-    downloads.mkpath
-    FileUtils.touch downloads/"existing"
-    command = described_class.new(["--formula", "--installed", "--write-pr-to=#{mktmpdir}"])
-    allow(Formula).to receive(:installed).and_return([f_basic])
-    allow(CoreTap.instance).to receive(:allow_bump?).and_return(true)
-    allow(command).to receive(:retrieve_and_display_info_and_open_pr) { FileUtils.touch downloads/"bumped" }
-    command.run
-    expect(downloads.children).to eq([downloads/"existing"])
-  end
-
-  it "commits a prepared formula and its versioned alias on the local bump branch" do
-    ENV["HOMEBREW_NO_INSTALL_FROM_API"] = "1"
-    tap = CoreTap.instance
-    path = tap.new_formula_path("testball")
-    path.dirname.mkpath
-    path.write("class Testball < Formula\n  url \"https://example.org/testball-1.0.tar.gz\"\nend\n")
-    peer = tap.new_formula_path("peer")
-    peer.dirname.mkpath
-    peer.write(path.read.sub("Testball", "Peer"))
-    tap.alias_dir.mkpath
-    (tap.alias_dir/"testball@0").make_symlink(peer.relative_path_from(tap.alias_dir))
-    (tap.alias_dir/"testball@1").make_symlink(path.relative_path_from(tap.alias_dir))
-    tap.path.cd do
-      system("git", "init", "--initial-branch=main", exception: true)
-      system("git", "config", "user.name", "Homebrew Tests", exception: true)
-      system("git", "config", "user.email", "tests@brew.sh", exception: true)
-      system("git", "add", ".", exception: true)
-      system("git", "commit", "-m", "Initial", exception: true)
-    end
-    versioned = path.read.sub("1.0", "2.0")
-    proposal = mktmpdir/"proposal.json"
-    event = mktmpdir/"event.json"
-    event.write(JSON.generate(inputs: { formulae: "homebrew/core/testball@1" }))
-    ENV["GITHUB_EVENT_PATH"] = event.to_s
-    ENV["GITHUB_SHA"] = tap.git_head
-    output = mktmpdir/"output"
-    ENV["GITHUB_OUTPUT"] = output.to_s
-    allow(GitHub::API).to receive(:open_rest).and_return([])
-    pr = { "title" => "testball 2.0", "body" => "One\nTwo" }
-    proposal.write(JSON.generate(testball: pr.merge(base: tap.git_head, version: "3.0",
-                                                    formulae: { testball: versioned })))
-    expect { described_class.new(["--commit-pr-from=#{proposal}", "--", "testball"]).run }
-      .to raise_error(SystemExit).and output(/Unexpected .*prepared bump for testball/).to_stderr
-    expect([tap.git_repository.branch_name, (tap.alias_dir/"testball@1").realpath, output.exist?])
-      .to eq(["main", path, false])
-
-    allow(tap).to receive(:synced_versions_formulae).and_return([%w[testball peer]])
-    formulae = { testball: versioned, peer: peer.read.sub("1.0", "2.0") }
-    proposal.write(JSON.generate(testball: pr.merge(base: tap.git_head, version: "2.0", formulae:)))
-    expect { described_class.new(["--commit-pr-from=#{proposal}", "--", "testball"]).run }
-      .to raise_error(SystemExit).and output(/Alias testball@2/).to_stderr
-    expect([tap.git_repository.branch_name, (tap.alias_dir/"testball@0").realpath,
-            (tap.alias_dir/"testball@1").realpath]).to eq(["main", peer, path])
-
-    proposal.write(JSON.generate(testball: pr.merge(base: tap.git_head, version: "2.0",
-                                                    formulae: { testball: versioned })))
-    described_class.new(["--commit-pr-from=#{proposal}", "--", "testball"]).run
-    expect([tap.git_repository.commit_message, path.read, (tap.alias_dir/"testball@2").realpath,
-            output.read.lines.map(&:chomp)])
-      .to eq(["testball 2.0", versioned, path, ["branch=bump-testball-2.0", "pr=#{pr.to_json}"]])
-  end
-
-  it "collects scheduled cask bumps from the cask tap" do
-    dir = mktmpdir
-    (dir/"event").write("{}")
-    ENV["GITHUB_EVENT_PATH"] = (dir/"event").to_s
-    ENV["GITHUB_OUTPUT"] = (dir/"output").to_s
-    allow(Homebrew::Bump).to receive(:system)
-      .with(HOMEBREW_BREW_FILE, "bump", "--casks", start_with("--write-pr-to="),
-            "--auto", "--tap=homebrew/cask") do |_, _, _, flag|
-      (Pathname(flag.delete_prefix("--write-pr-to="))/"test-cask.json").write('{"version":"2.0"}')
-      true
-    end
-    described_class.new(["--casks", "--prepare-prs=#{dir}/bumps.json"]).run
-    expect([(dir/"output").read.chomp, JSON.parse((dir/"bumps.json").read)])
-      .to eq(['casks=["test-cask"]', { "test-cask" => { "version" => "2.0" } }])
-  end
-
-  it "collects requested cask bumps from the given tap" do
-    dir = mktmpdir
-    (dir/"event").write(JSON.generate(inputs: { casks: "user/repo/foo bar" }))
-    ENV["GITHUB_EVENT_PATH"] = (dir/"event").to_s
-    expect(Homebrew::Bump).to receive(:system)
-      .with(HOMEBREW_BREW_FILE, "bump", "--casks", start_with("--write-pr-to="),
-            "--", "user/repo/foo", "user/repo/bar")
-      .and_return(true)
-    described_class.new(["--casks", "--tap=user/repo", "--prepare-prs=#{dir}/bumps.json"]).run
-  end
-
-  it "commits a prepared cask on the local bump branch" do
-    ENV["HOMEBREW_NO_INSTALL_FROM_API"] = "1"
-    tap = CoreCaskTap.instance
-    path = tap.new_cask_path("test-cask")
-    path.dirname.mkpath
-    path.write <<~RUBY
-      cask "test-cask" do
-        on_arm do
-          version "1.0,10"
-          sha256 "#{"a" * 64}"
-        end
-        on_intel do
-          version "1.0,10"
-          sha256 "#{"b" * 64}"
-        end
-
-        url "https://brew.sh/test-cask-\#{version.csv.first}.dmg"
+    before do
+      (dir/"event").write("{}")
+      ENV["GITHUB_EVENT_PATH"] = (dir/"event").to_s
+      ENV["GITHUB_OUTPUT"] = (dir/"output").to_s
+      allow(Homebrew::Bump).to receive(:system)
+        .with(HOMEBREW_BREW_FILE, "bump", "--formulae", "--bump-synced", start_with("--write-pr-to="),
+              "--auto", "--tap=homebrew/core") do |_, _, _, _, flag|
+        (Pathname(flag.delete_prefix("--write-pr-to="))/"testball.json").write('{"version":"2.0"}')
+        false
       end
-    RUBY
+      described_class.new(["--prepare-prs=#{dir}/bumps.json"]).run
+    end
+
+    it "collects completed scheduled bumps" do
+      expect([(dir/"output").read.chomp, JSON.parse((dir/"bumps.json").read), Homebrew.failed?])
+        .to eq(['formulae=["testball"]', { "testball" => { "version" => "2.0" } }, true])
+    end
+  end
+
+  context "with pull request proposals" do
+    let(:downloads) { HOMEBREW_CACHE/"downloads" }
+
+    before do
+      downloads.mkpath
+      FileUtils.touch downloads/"existing"
+      command = described_class.new(["--formula", "--installed", "--write-pr-to=#{mktmpdir}"])
+      allow(Formula).to receive(:installed).and_return([f_basic])
+      allow(CoreTap.instance).to receive(:allow_bump?).and_return(true)
+      allow(command).to receive(:retrieve_and_display_info_and_open_pr) { FileUtils.touch downloads/"bumped" }
+      command.run
+    end
+
+    it "removes downloads made while writing the proposals" do
+      expect(downloads.children).to eq([downloads/"existing"])
+    end
+  end
+
+  def commit_tap_files(tap)
     tap.path.cd do
       system("git", "init", "--initial-branch=main", exception: true)
       system("git", "config", "user.name", "Homebrew Tests", exception: true)
@@ -310,40 +120,173 @@ RSpec.describe Homebrew::DevCmd::Bump do
       system("git", "add", ".", exception: true)
       system("git", "commit", "-m", "Initial", exception: true)
     end
-    updated = path.read.sub("1.0,10", "1.1,20").sub("a" * 64, "c" * 64)
-    proposal = mktmpdir/"proposal.json"
-    event = mktmpdir/"event.json"
-    event.write(JSON.generate(inputs: { casks: "homebrew/cask/test-cask" }))
+  end
+
+  def setup_bump_event(tap, directory, **inputs)
+    event = directory/"event.json"
+    event.write(JSON.generate(inputs:))
     ENV["GITHUB_EVENT_PATH"] = event.to_s
     ENV["GITHUB_SHA"] = tap.git_head
-    output = mktmpdir/"output"
-    ENV["GITHUB_OUTPUT"] = output.to_s
+    ENV["GITHUB_OUTPUT"] = (directory/"output").to_s
     allow(GitHub::API).to receive(:open_rest).and_return([])
-    pr = { "title" => "test-cask 1.1 (arm only)", "body" => "One\nTwo" }
-    command = described_class.new(["--casks", "--commit-pr-from=#{proposal}", "--", "test-cask"])
-    proposal.write(JSON.generate("test-cask" => pr.merge(base: tap.git_head, version: "1.1,20",
-                                                         casks: { "test-cask" => updated.sub("brew.sh", "x.org") })))
-    expect { command.run }
-      .to raise_error(SystemExit).and output(/Unexpected changes in the prepared bump for test-cask/).to_stderr
-    expect([tap.git_repository.branch_name, output.exist?]).to eq(["main", false])
+  end
 
-    proposal.write(JSON.generate("test-cask" => pr.merge("title" => "Merge me", base: tap.git_head, version: "1.1,20",
-                                                         casks: { "test-cask" => updated })))
-    expect { command.run }
-      .to raise_error(SystemExit).and output(/Unexpected title in the prepared bump/).to_stderr
+  context "with a prepared formula bump" do
+    let(:tap) { CoreTap.instance }
+    let(:directory) { mktmpdir }
+    let(:versioned) { path.read.sub("1.0", "2.0") }
 
-    proposal.write(JSON.generate("test-cask" => pr.merge(base: tap.git_head, version: "1.1,20",
-                                                         casks: { "test-cask" => updated })))
-    command.run
-    expect([tap.git_repository.commit_message, path.read, output.read.lines.map(&:chomp)])
-      .to eq(["test-cask 1.1 (arm only)", updated, ["branch=bump-test-cask-1.1-20-arm-only", "pr=#{pr.to_json}"]])
+    def path = tap.new_formula_path("testball")
+    def peer = tap.new_formula_path("peer")
+    def output_path = directory/"output"
+    def pr = { "title" => "testball 2.0", "body" => "One\nTwo" }
+
+    before do
+      ENV["HOMEBREW_NO_INSTALL_FROM_API"] = "1"
+      path.dirname.mkpath
+      path.write("class Testball < Formula\n  url \"https://example.org/testball-1.0.tar.gz\"\nend\n")
+      peer.dirname.mkpath
+      peer.write(path.read.sub("Testball", "Peer"))
+      tap.alias_dir.mkpath
+      (tap.alias_dir/"testball@0").make_symlink(peer.relative_path_from(tap.alias_dir))
+      (tap.alias_dir/"testball@1").make_symlink(path.relative_path_from(tap.alias_dir))
+      commit_tap_files(tap)
+      setup_bump_event(tap, directory, formulae: "homebrew/core/testball@1")
+    end
+
+    def commit_proposal(version: "2.0", formulae: { testball: versioned })
+      proposal = directory/"proposal.json"
+      proposal.write(JSON.generate(testball: pr.merge(base: tap.git_head, version:, formulae:)))
+      described_class.new(["--commit-pr-from=#{proposal}", "--", "testball"]).run
+    end
+
+    it "rejects a mismatched version without changing the branch or alias", :aggregate_failures do
+      expect { commit_proposal(version: "3.0") }
+        .to raise_error(SystemExit).and output(/Unexpected .*prepared bump for testball/).to_stderr
+      expect([tap.git_repository.branch_name, (tap.alias_dir/"testball@1").realpath, output_path.exist?])
+        .to eq(["main", path, false])
+    end
+
+    context "with synchronised versions" do
+      before do
+        allow(tap).to receive(:synced_versions_formulae).and_return([%w[testball peer]])
+      end
+
+      it "leaves both aliases intact on conflict", :aggregate_failures do
+        expect { commit_proposal(formulae: { testball: versioned, peer: peer.read.sub("1.0", "2.0") }) }
+          .to raise_error(SystemExit).and output(/Alias testball@2/).to_stderr
+        expect([tap.git_repository.branch_name, (tap.alias_dir/"testball@0").realpath,
+                (tap.alias_dir/"testball@1").realpath]).to eq(["main", peer, path])
+      end
+
+      it "commits the formula and its versioned alias on the local bump branch" do
+        commit_proposal
+        expect([tap.git_repository.commit_message, path.read, (tap.alias_dir/"testball@2").realpath,
+                output_path.read.lines.map(&:chomp)])
+          .to eq(["testball 2.0", versioned, path, ["branch=bump-testball-2.0", "pr=#{pr.to_json}"]])
+      end
+    end
+  end
+
+  context "with scheduled cask bumps" do
+    let(:dir) { mktmpdir }
+
+    before do
+      (dir/"event").write("{}")
+      ENV["GITHUB_EVENT_PATH"] = (dir/"event").to_s
+      ENV["GITHUB_OUTPUT"] = (dir/"output").to_s
+      allow(Homebrew::Bump).to receive(:system)
+        .with(HOMEBREW_BREW_FILE, "bump", "--casks", start_with("--write-pr-to="),
+              "--auto", "--tap=homebrew/cask") do |_, _, _, flag|
+        (Pathname(flag.delete_prefix("--write-pr-to="))/"test-cask.json").write('{"version":"2.0"}')
+        true
+      end
+      described_class.new(["--casks", "--prepare-prs=#{dir}/bumps.json"]).run
+    end
+
+    it "collects bumps from the cask tap" do
+      expect([(dir/"output").read.chomp, JSON.parse((dir/"bumps.json").read)])
+        .to eq(['casks=["test-cask"]', { "test-cask" => { "version" => "2.0" } }])
+    end
+  end
+
+  context "with requested cask bumps" do
+    let(:dir) { mktmpdir }
+
+    before do
+      (dir/"event").write(JSON.generate(inputs: { casks: "user/repo/foo bar" }))
+      ENV["GITHUB_EVENT_PATH"] = (dir/"event").to_s
+    end
+
+    it "collects bumps from the given tap" do
+      expect(Homebrew::Bump).to receive(:system)
+        .with(HOMEBREW_BREW_FILE, "bump", "--casks", start_with("--write-pr-to="),
+              "--", "user/repo/foo", "user/repo/bar")
+        .and_return(true)
+      described_class.new(["--casks", "--tap=user/repo", "--prepare-prs=#{dir}/bumps.json"]).run
+    end
+  end
+
+  context "with a prepared cask bump" do
+    let(:tap) { CoreCaskTap.instance }
+    let(:directory) { mktmpdir }
+    let(:updated) { path.read.sub("1.0,10", "1.1,20").sub("a" * 64, "c" * 64) }
+
+    def path = tap.new_cask_path("test-cask")
+    def output_path = directory/"output"
+    def pr = { "title" => "test-cask 1.1 (arm only)", "body" => "One\nTwo" }
+
+    before do
+      ENV["HOMEBREW_NO_INSTALL_FROM_API"] = "1"
+      write_test_file(path, <<~RUBY)
+        cask "test-cask" do
+          on_arm do
+            version "1.0,10"
+            sha256 "#{"a" * 64}"
+          end
+          on_intel do
+            version "1.0,10"
+            sha256 "#{"b" * 64}"
+          end
+
+          url "https://brew.sh/test-cask-\#{version.csv.first}.dmg"
+        end
+      RUBY
+      commit_tap_files(tap)
+      setup_bump_event(tap, directory, casks: "homebrew/cask/test-cask")
+    end
+
+    def commit_proposal(contents: updated, title: pr.fetch("title"))
+      proposal = directory/"proposal.json"
+      bump = pr.merge("title" => title, base: tap.git_head, version: "1.1,20", casks: { "test-cask" => contents })
+      proposal.write(JSON.generate("test-cask" => bump))
+      described_class.new(["--casks", "--commit-pr-from=#{proposal}", "--", "test-cask"]).run
+    end
+
+    it "rejects unexpected changes without changing the branch", :aggregate_failures do
+      expect { commit_proposal(contents: updated.sub("brew.sh", "x.org")) }
+        .to raise_error(SystemExit).and output(/Unexpected changes in the prepared bump for test-cask/).to_stderr
+      expect([tap.git_repository.branch_name, output_path.exist?]).to eq(["main", false])
+    end
+
+    it "rejects an unexpected title" do
+      expect { commit_proposal(title: "Merge me") }
+        .to raise_error(SystemExit).and output(/Unexpected title in the prepared bump/).to_stderr
+    end
+
+    it "commits a prepared cask on the local bump branch" do
+      commit_proposal
+      expect([tap.git_repository.commit_message, path.read, output_path.read.lines.map(&:chomp)])
+        .to eq(["test-cask 1.1 (arm only)", updated, ["branch=bump-test-cask-1.1-20-arm-only", "pr=#{pr.to_json}"]])
+    end
   end
 
   describe "--sign-pr" do
     let(:tap) { CoreTap.instance }
     let(:formula_path) { tap.new_formula_path("testball") }
     let(:github_output) { mktmpdir/"output" }
-    let(:branch) { "bump-testball-2.0" }
+
+    def branch = "bump-testball-2.0"
 
     def git(*args)
       tap.path.cd { system("git", *args, exception: true) }
@@ -425,8 +368,7 @@ RSpec.describe Homebrew::DevCmd::Bump do
 
       expect { brew "bump", "--no-pull-requests", "headonly", "version-latest" }
         .to output(/Formula is HEAD-only.*Cask uses `version :latest`/m).to_stdout
-        .and not_to_output.to_stderr
-        .and be_a_success
+        .and not_to_output.to_stderr.and be_a_success
     end
   end
 
@@ -438,44 +380,89 @@ RSpec.describe Homebrew::DevCmd::Bump do
   end
 
   describe "::skip_ineligible_package!" do
-    it "prints a message for disabled formulae" do
+    let(:f_disabled) do
+      formula("disabled_formula") do
+        T.bind(self, T.class_of(Formula))
+        desc "Disabled formula"
+        url "https://brew.sh/test-1.2.3.tgz"
+
+        disable! date: "2020-01-01", because: "Testing"
+      end
+    end
+
+    it "prints a message for disabled formulae", :aggregate_failures do
       expect { expect(bump.skip_ineligible_package!(f_disabled)).to be(true) }
         .to output(/Formula is disabled so not accepting updates\./).to_stdout
         .and not_to_output.to_stderr
     end
 
-    it "prints a message for HEAD-only formulae" do
-      expect { expect(bump.skip_ineligible_package!(f_head_only)).to be(true) }
-        .to output(/Formula is HEAD-only so not accepting updates\./).to_stdout
-        .and not_to_output.to_stderr
+    context "for HEAD-only formulae" do
+      let(:f_head_only) do
+        formula("head_only_formula") do
+          T.bind(self, T.class_of(Formula))
+          desc "HEAD-only formula"
+          head "https://github.com/Homebrew/brew.git", branch: "main"
+        end
+      end
+
+      it "prints a message", :aggregate_failures do
+        expect { expect(bump.skip_ineligible_package!(f_head_only)).to be(true) }
+          .to output(/Formula is HEAD-only so not accepting updates\./).to_stdout
+          .and not_to_output.to_stderr
+      end
     end
 
-    it "prints a message for disabled casks" do
+    it "prints a message for disabled casks", :aggregate_failures do
+      c_disabled = Cask::CaskLoader.from_content(+<<-RUBY)
+        cask "disabled_cask" do
+          version "1.2.3"
+
+          name "Disabled Cask"
+          desc "Disabled cask"
+
+          disable! date: "2020-01-01", because: "Testing"
+        end
+      RUBY
+
       expect { expect(bump.skip_ineligible_package!(c_disabled)).to be(true) }
         .to output(/Cask is disabled so not accepting updates\./).to_stdout
         .and not_to_output.to_stderr
     end
 
-    it "prints a message for casks using `version :latest`" do
+    it "prints a message for casks using `version :latest`", :aggregate_failures do
+      c_latest = Cask::CaskLoader.from_content(+<<-RUBY)
+        cask "latest_cask" do
+          version :latest
+          sha256 :no_check
+
+          url "https://brew.sh/test.dmg"
+          name "Latest Cask"
+          desc "Latest cask"
+          homepage "https://brew.sh"
+        end
+      RUBY
+
       expect { expect(bump.skip_ineligible_package!(c_latest)).to be(true) }
         .to output(/Cask uses `version :latest` so `brew bump` cannot check it\./).to_stdout
         .and not_to_output.to_stderr
     end
 
-    it "skips casks with no version for the current platform" do
-      cask = Homebrew::SimulateSystem.with(os: :linux) do
-        Cask::Cask.new("macos-only") do
-          on_macos do
-            version "1.2.3"
+    context "with no version for the current platform" do
+      let(:cask) do
+        Homebrew::SimulateSystem.with(os: :linux) do
+          Cask::Cask.new("macos-only") do
+            on_macos { version "1.2.3" }
           end
         end
       end
 
-      expect { bump.skip_ineligible_package!(cask) }
-        .to output(/Cask has no version for the current platform so `brew bump` cannot check it\./).to_stdout
+      it "skips casks" do
+        expect { bump.skip_ineligible_package!(cask) }
+          .to output(/Cask has no version for the current platform so `brew bump` cannot check it\./).to_stdout
+      end
     end
 
-    it "prints a message for autobumped packages" do
+    it "prints a message for autobumped packages", :aggregate_failures do
       allow(f_basic).to receive(:tap).and_return(instance_double(Tap, allow_bump?: false))
 
       expect { expect(bump.skip_ineligible_package!(f_basic)).to be(true) }
@@ -483,7 +470,7 @@ RSpec.describe Homebrew::DevCmd::Bump do
         .and not_to_output.to_stderr
     end
 
-    it "doesn't overwrite an existing skip message with the autobump message" do
+    it "doesn't overwrite an existing skip message with the autobump message", :aggregate_failures do
       allow(f_disabled).to receive(:tap).and_return(instance_double(Tap, allow_bump?: false))
 
       expect { expect(bump.skip_ineligible_package!(f_disabled)).to be(true) }
@@ -491,7 +478,7 @@ RSpec.describe Homebrew::DevCmd::Bump do
         .and not_to_output.to_stderr
     end
 
-    it "returns false for an eligible package" do
+    it "returns false for an eligible package", :aggregate_failures do
       allow(f_basic).to receive(:tap).and_return(instance_double(Tap, allow_bump?: true))
 
       expect { expect(bump.skip_ineligible_package!(f_basic)).to be(false) }
@@ -499,25 +486,87 @@ RSpec.describe Homebrew::DevCmd::Bump do
         .and not_to_output.to_stderr
     end
 
-    it "returns false for a formula disabled only on the current arch" do
-      expect { expect(bump.skip_ineligible_package!(f_partially_disabled_arch)).to be(false) }
-        .to not_to_output.to_stdout
-        .and not_to_output.to_stderr
+    context "for a formula disabled only on the current arch" do
+      let!(:path) { mktmpdir/"partially_disabled_arch_formula.rb" }
+
+      it "returns false", :aggregate_failures do
+        architecture = Hardware::CPU.arm? ? "arm" : "intel"
+        path.write <<~RUBY
+          class PartiallyDisabledArchFormula < Formula
+            desc "Partially disabled (arch) formula"
+            url "https://brew.sh/test-1.2.3.tgz"
+
+            on_#{architecture} do
+              disable! date: "2020-01-01", because: "Testing"
+            end
+          end
+        RUBY
+
+        f_partially_disabled_arch = Formulary.from_path(path)
+
+        expect { expect(bump.skip_ineligible_package!(f_partially_disabled_arch)).to be(false) }
+          .to not_to_output.to_stdout.and not_to_output.to_stderr
+      end
     end
 
-    it "returns false for a formula disabled only on the current os" do
-      expect { expect(bump.skip_ineligible_package!(f_partially_disabled_os)).to be(false) }
-        .to not_to_output.to_stdout
-        .and not_to_output.to_stderr
+    context "for a formula disabled only on the current os" do
+      let!(:path) { mktmpdir/"partially_disabled_os_formula.rb" }
+
+      it "returns false", :aggregate_failures do
+        platform = OS.mac? ? "macos" : "linux"
+        path.write <<~RUBY
+          class PartiallyDisabledOsFormula < Formula
+            desc "Partially disabled (OS) formula"
+            url "https://brew.sh/test-1.2.3.tgz"
+
+            on_#{platform} do
+              disable! date: "2020-01-01", because: "Testing"
+            end
+          end
+        RUBY
+
+        f_partially_disabled_os = Formulary.from_path(path)
+
+        expect { expect(bump.skip_ineligible_package!(f_partially_disabled_os)).to be(false) }
+          .to not_to_output.to_stdout.and not_to_output.to_stderr
+      end
     end
 
-    it "returns false for a cask disabled only on the current arch" do
+    it "returns false for a cask disabled only on the current arch", :aggregate_failures do
+      architecture = Hardware::CPU.arm? ? "arm" : "intel"
+      c_partially_disabled_arch = Cask::CaskLoader.from_content(<<~RUBY)
+        cask "partially_disabled_arch_cask" do
+          version "1.2.3"
+
+          name "Partially Disabled Arch Cask"
+          desc "Partially disabled (arch) cask"
+
+          on_#{architecture} do
+            disable! date: "2020-01-01", because: "Testing"
+          end
+        end
+      RUBY
+
       expect { expect(bump.skip_ineligible_package!(c_partially_disabled_arch)).to be(false) }
         .to not_to_output.to_stdout
         .and not_to_output.to_stderr
     end
 
-    it "returns false for a cask disabled only on the current os" do
+    it "returns false for a cask disabled only on the current os", :aggregate_failures do
+      platform = OS.mac? ? "macos" : "linux"
+      c_partially_disabled_os = Cask::CaskLoader.from_content(<<~RUBY)
+        cask "partially_disabled_os_cask" do
+          version "1.2.3"
+
+          name "Partially Disabled OS Cask"
+          desc "Partially disabled (OS) cask"
+
+          on_#{platform} do
+            disable! date: "2020-01-01", because: "Testing"
+          end
+        end
+      RUBY
+
       expect { expect(bump.skip_ineligible_package!(c_partially_disabled_os)).to be(false) }
         .to not_to_output.to_stdout
         .and not_to_output.to_stderr
@@ -525,83 +574,73 @@ RSpec.describe Homebrew::DevCmd::Bump do
   end
 
   describe "::compare_versions" do
-    it "returns a hash with `:multiple_versions` and `:newer_than_upstream` values" do
-      general_version = Homebrew::BumpVersionParser.new(general: Version.new("1.2.3"))
-      arm_intel_version = Homebrew::BumpVersionParser.new(
-        arm:   Version.new("1.2.3"),
-        intel: Version.new("1.2.2"),
-      )
-      arm_intel_version_higher = Homebrew::BumpVersionParser.new(
-        arm:   Version.new("1.2.4"),
-        intel: Version.new("1.2.2"),
-      )
+    context "with both general and architecture-specific versions" do
+      let(:general_version) { Homebrew::BumpVersionParser.new(general: Version.new("1.2.3")) }
+
+      let(:arm_intel_version) do
+        Homebrew::BumpVersionParser.new(
+          arm:   Version.new("1.2.3"),
+          intel: Version.new("1.2.2"),
+        )
+      end
+
+      let(:arm_intel_version_higher) do
+        Homebrew::BumpVersionParser.new(
+          arm:   Version.new("1.2.4"),
+          intel: Version.new("1.2.2"),
+        )
+      end
+
+      it "reports a single version for the formula and cask", :aggregate_failures do
+        # Compare the same version types when shared by current/new versions
+        expect(bump.compare_versions(general_version, general_version, f_basic))
+          .to eq({ multiple_versions: { current: false, new: false }, newer_than_upstream: { general: false } })
+        expect(bump.compare_versions(general_version, general_version, c_basic))
+          .to eq({ multiple_versions: { current: false, new: false }, newer_than_upstream: { general: false } })
+      end
+
+      it "reports separate versions on each architecture", :aggregate_failures do
+        expect(bump.compare_versions(arm_intel_version, arm_intel_version, c_basic)).to eq({
+          multiple_versions:   { current: true, new: true },
+          newer_than_upstream: { arm: false, intel: false },
+        })
+        # Compare current versions to new version when the current version differs
+        # by arch but the new version does not
+        expect(bump.compare_versions(arm_intel_version, general_version, c_basic)).to eq({
+          multiple_versions:   { current: true, new: false },
+          newer_than_upstream: { arm: false, intel: false },
+        })
+      end
+
+      it "compares a general version to architecture-specific versions", :aggregate_failures do
+        # Compare current version to the highest new version when the
+        # current version does not differ by arch but the new version does
+        expect(bump.compare_versions(general_version, arm_intel_version, c_basic))
+          .to eq({ multiple_versions: { current: false, new: true }, newer_than_upstream: { general: false } })
+        expect(bump.compare_versions(general_version, arm_intel_version_higher, c_basic))
+          .to eq({ multiple_versions: { current: false, new: true }, newer_than_upstream: { general: false } })
+      end
+
+      it "recognises architecture-specific versions even if one was skipped" do
+        arm_version_intel_skipped = Homebrew::BumpVersionParser.new(
+          arm:   Version.new("1.2.3"),
+          intel: Cask::DSL::Version.new("skipped"),
+        )
+        expect(bump.compare_versions(general_version, arm_version_intel_skipped, c_basic))
+          .to eq({ multiple_versions: { current: false, new: true }, newer_than_upstream: { general: false } })
+      end
 
       # Message strings are naively parsed as cask versions but this should be
       # reworked so we can easily distinguish messages from real cask versions
-      skipped = Homebrew::BumpVersionParser.new(
-        general: Cask::DSL::Version.new("skipped"),
-      )
-      arm_version_intel_skipped = Homebrew::BumpVersionParser.new(
-        arm:   Version.new("1.2.3"),
-        intel: Cask::DSL::Version.new("skipped"),
-      )
-      unable_to_get_versions = Homebrew::BumpVersionParser.new(
-        general: Cask::DSL::Version.new("unable to get versions"),
-      )
-      unable_to_get_throttled_versions = Homebrew::BumpVersionParser.new(
-        general: Cask::DSL::Version.new("unable to get throttled versions"),
-      )
-
-      # Compare the same version types when shared by current/new versions
-      expect(bump.compare_versions(general_version, general_version, f_basic)).to eq({
-        multiple_versions:   { current: false, new: false },
-        newer_than_upstream: { general: false },
-      })
-      expect(bump.compare_versions(general_version, general_version, c_basic)).to eq({
-        multiple_versions:   { current: false, new: false },
-        newer_than_upstream: { general: false },
-      })
-      expect(bump.compare_versions(arm_intel_version, arm_intel_version, c_basic)).to eq({
-        multiple_versions:   { current: true, new: true },
-        newer_than_upstream: { arm: false, intel: false },
-      })
-
-      # Compare current versions to new version when the current version differs
-      # by arch but the new version does not
-      expect(bump.compare_versions(arm_intel_version, general_version, c_basic)).to eq({
-        multiple_versions:   { current: true, new: false },
-        newer_than_upstream: { arm: false, intel: false },
-      })
-
-      # Compare current version to the highest new version when the
-      # current version does not differ by arch but the new version does
-      expect(bump.compare_versions(general_version, arm_intel_version, c_basic)).to eq({
-        multiple_versions:   { current: false, new: true },
-        newer_than_upstream: { general: false },
-      })
-      expect(bump.compare_versions(general_version, arm_intel_version_higher, c_basic)).to eq({
-        multiple_versions:   { current: false, new: true },
-        newer_than_upstream: { general: false },
-      })
-      expect(bump.compare_versions(general_version, arm_version_intel_skipped, c_basic)).to eq({
-        multiple_versions:   { current: false, new: true },
-        newer_than_upstream: { general: false },
-      })
-
-      # Default to `false` when the new version is a message rather than a
-      # version
-      expect(bump.compare_versions(general_version, skipped, c_basic)).to eq({
-        multiple_versions:   { current: false, new: false },
-        newer_than_upstream: { general: false },
-      })
-      expect(bump.compare_versions(general_version, unable_to_get_versions, c_basic)).to eq({
-        multiple_versions:   { current: false, new: false },
-        newer_than_upstream: { general: false },
-      })
-      expect(bump.compare_versions(general_version, unable_to_get_throttled_versions, c_basic)).to eq({
-        multiple_versions:   { current: false, new: false },
-        newer_than_upstream: { general: false },
-      })
+      test_each(["skipped", "unable to get versions", "unable to get throttled versions"]) do |message|
+        it "reports a single version for #{message}" do
+          unavailable = Homebrew::BumpVersionParser.new(general: Cask::DSL::Version.new(message))
+          # Default to `false` when the new version is a message rather than a
+          # version
+          expect(bump.compare_versions(general_version, unavailable, c_basic))
+            .to eq({ multiple_versions: { current: false, new: false }, newer_than_upstream: { general: false } })
+        end
+      end
     end
   end
 
@@ -613,164 +652,193 @@ RSpec.describe Homebrew::DevCmd::Bump do
       allow(GitHub).to receive(:too_many_open_prs?).and_return(false)
     end
 
-    it "shows resource livecheck errors under the resource" do
-      command = described_class.new(["test"])
-      resource_version = Homebrew::DevCmd::Bump::ResourceVersionInfo.new(
-        name:                "foo",
-        current_version:     "1.0",
-        latest_version:      nil,
-        outdated:            false,
-        newer_than_upstream: false,
-        error:               "First error\e]0;changed-title\a\n::warning::Second error\n##[warning]Third error",
-      )
-      version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
-        type:                    :formula,
-        version_name:            "formula version:",
-        current_version:         Homebrew::BumpVersionParser.new(general: Version.new("1.2.3")),
-        new_version:             Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")),
-        resource_versions:       [resource_version],
-        repology_latest:         "not found",
-        duplicate_pull_requests: nil,
-        open_bump_pull_requests: nil,
-      )
-      allow(command).to receive(:retrieve_versions_by_arch).and_return(version_info)
-      allow(GitHub::Actions).to receive(:env_set?).and_return(true)
+    context "with a resource livecheck error" do
+      let!(:command) { described_class.new(["test"]) }
 
-      expect { command.retrieve_and_display_info_and_open_pr(f_basic, "basic_formula", []) }
-        .to output(Regexp.new(<<~'EOS')).to_stdout
-          foo: .*unable to get versions.*
-          ::stop-commands::(\h{32})
-              First error
-              ::warning::Second error
-              ##\[warning\]Third error
-          ::\1::
-        EOS
-    end
-
-    it "passes arch-specific version arguments when a cask moves from one version to arch-specific versions" do
-      version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
-        type:                    :cask,
-        deprecated:              { general: false },
-        multiple_versions:       { current: false, new: true },
-        version_name:            "cask version:   ",
-        current_version:         Homebrew::BumpVersionParser.new(general: Version.new("1.2.3")),
-        new_version:             Homebrew::BumpVersionParser.new(
-          arm:   Version.new("1.2.5"),
-          intel: Version.new("1.2.4"),
-        ),
-        repology_latest:         "not found",
-        newer_than_upstream:     { general: false },
-        duplicate_pull_requests: nil,
-        open_bump_pull_requests: nil,
-      )
-      allow(bump).to receive(:retrieve_versions_by_arch).and_return(version_info)
-
-      expect(bump).to receive(:system).with(
-        HOMEBREW_BREW_FILE,
-        "bump-cask-pr",
-        "basic_cask",
-        "--version-arm=1.2.5",
-        "--version-intel=1.2.4",
-        "--no-browse",
-        "--message=Created by `brew bump`",
-      ).and_return(true)
-
-      bump.retrieve_and_display_info_and_open_pr(c_basic, "basic-cask", [], ambiguous_cask: false)
-    end
-
-    it "passes arch-specific version arguments when an arch-specific cask moves to one version" do
-      version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
-        type:                    :cask,
-        deprecated:              { arm: false, intel: false },
-        multiple_versions:       { current: true, new: false },
-        version_name:            "cask version:   ",
-        current_version:         Homebrew::BumpVersionParser.new(
-          arm:   Version.new("1.2.3"),
-          intel: Version.new("1.2.2"),
-        ),
-        new_version:             Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")),
-        repology_latest:         "not found",
-        newer_than_upstream:     { arm: false, intel: false },
-        duplicate_pull_requests: nil,
-        open_bump_pull_requests: nil,
-      )
-      allow(bump).to receive(:retrieve_versions_by_arch).and_return(version_info)
-
-      expect(bump).to receive(:system).with(
-        HOMEBREW_BREW_FILE,
-        "bump-cask-pr",
-        "basic_cask",
-        "--version-arm=1.2.4",
-        "--version-intel=1.2.4",
-        "--no-browse",
-        "--message=Created by `brew bump`",
-      ).and_return(true)
-
-      bump.retrieve_and_display_info_and_open_pr(c_basic, "basic-cask", [], ambiguous_cask: false)
-    end
-
-    it "passes platform-specific versions to bump-cask-pr" do
-      version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
-        type:                    :cask,
-        deprecated:              { arm: false, intel: false, linux_intel: false },
-        multiple_versions:       { current: true, new: true },
-        version_name:            "cask version:   ",
-        current_version:         Homebrew::BumpVersionParser.new(
-          arm:         Version.new("1.0"),
-          intel:       Version.new("1.0"),
-          linux_intel: Version.new("1.5"),
-        ),
-        new_version:             Homebrew::BumpVersionParser.new(
-          arm:         Version.new("2.0"),
-          intel:       Version.new("2.0"),
-          linux_intel: Version.new("1.6"),
-        ),
-        repology_latest:         "not found",
-        newer_than_upstream:     { arm: false, intel: false, linux_intel: false },
-        duplicate_pull_requests: nil,
-        open_bump_pull_requests: nil,
-      )
-      allow(bump).to receive(:retrieve_versions_by_arch).and_return(version_info)
-
-      expect(bump).to receive(:system).with(
-        HOMEBREW_BREW_FILE,
-        "bump-cask-pr",
-        "basic_cask",
-        "--version-arm=2.0",
-        "--version-intel=2.0",
-        "--version-linux-intel=1.6",
-        "--no-browse",
-        "--message=Created by `brew bump`",
-      ).and_return(true)
-
-      bump.retrieve_and_display_info_and_open_pr(c_basic, "basic-cask", [], ambiguous_cask: false)
-    end
-
-    it "passes the full name of a formula in a third-party tap to bump-formula-pr" do
-      tapped_formula = formula("basic_formula", tap: Tap.fetch("user", "repo")) do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/test-1.2.3.tgz"
+      before do
+        resource_version = Homebrew::DevCmd::Bump::ResourceVersionInfo.new(
+          name:                "foo",
+          current_version:     "1.0",
+          latest_version:      nil,
+          outdated:            false,
+          newer_than_upstream: false,
+          error:               "First error\e]0;changed-title\a\n::warning::Second error\n##[warning]Third error",
+        )
+        version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
+          type:                    :formula,
+          version_name:            "formula version:",
+          current_version:         Homebrew::BumpVersionParser.new(general: Version.new("1.2.3")),
+          new_version:             Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")),
+          resource_versions:       [resource_version],
+          repology_latest:         "not found",
+          duplicate_pull_requests: nil,
+          open_bump_pull_requests: nil,
+        )
+        allow(command).to receive(:retrieve_versions_by_arch).and_return(version_info)
+        allow(GitHub::Actions).to receive(:env_set?).and_return(true)
       end
-      version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
-        type:                    :formula,
-        deprecated:              { general: false },
-        multiple_versions:       { current: false, new: false },
-        version_name:            "formula version:",
-        current_version:         Homebrew::BumpVersionParser.new(general: Version.new("1.2.3")),
-        new_version:             Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")),
-        repology_latest:         "not found",
-        newer_than_upstream:     { general: false },
-        duplicate_pull_requests: nil,
-        open_bump_pull_requests: nil,
-      )
-      allow(bump).to receive(:retrieve_versions_by_arch).and_return(version_info)
 
-      expect(bump).to receive(:system)
-        .with(HOMEBREW_BREW_FILE, "bump-formula-pr", "user/repo/basic_formula", "--version=1.2.4",
-              "--no-browse", "--message=Created by `brew bump`")
-        .and_return(true)
+      it "shows the error under the resource" do
+        expect { command.retrieve_and_display_info_and_open_pr(f_basic, "basic_formula", []) }
+          .to output(Regexp.new(<<~'EOS')).to_stdout
+            foo: .*unable to get versions.*
+            ::stop-commands::(\h{32})
+                First error
+                ::warning::Second error
+                ##\[warning\]Third error
+            ::\1::
+          EOS
+      end
+    end
 
-      bump.retrieve_and_display_info_and_open_pr(tapped_formula, "basic_formula", [], ambiguous_cask: false)
+    context "when a cask moves from one version to arch-specific versions" do
+      before do
+        version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
+          type:                    :cask,
+          deprecated:              { general: false },
+          multiple_versions:       { current: false, new: true },
+          version_name:            "cask version:   ",
+          current_version:         Homebrew::BumpVersionParser.new(general: Version.new("1.2.3")),
+          new_version:             Homebrew::BumpVersionParser.new(arm:   Version.new("1.2.5"),
+                                                                   intel: Version.new("1.2.4")),
+          repology_latest:         "not found",
+          newer_than_upstream:     { general: false },
+          duplicate_pull_requests: nil,
+          open_bump_pull_requests: nil,
+        )
+        allow(bump).to receive(:retrieve_versions_by_arch).and_return(version_info)
+      end
+
+      let(:system_call) do
+        receive(:system).with(
+          HOMEBREW_BREW_FILE,
+          "bump-cask-pr",
+          "basic_cask",
+          "--version-arm=1.2.5",
+          "--version-intel=1.2.4",
+          "--no-browse",
+          "--message=Created by `brew bump`",
+        ).and_return(true)
+      end
+
+      it "passes arch-specific version arguments" do
+        expect(bump).to system_call
+
+        bump.retrieve_and_display_info_and_open_pr(c_basic, "basic-cask", [], ambiguous_cask: false)
+      end
+    end
+
+    context "when an arch-specific cask moves to one version" do
+      before do
+        version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
+          type:                    :cask,
+          deprecated:              { arm: false, intel: false },
+          multiple_versions:       { current: true, new: false },
+          version_name:            "cask version:   ",
+          current_version:         Homebrew::BumpVersionParser.new(arm:   Version.new("1.2.3"),
+                                                                   intel: Version.new("1.2.2")),
+          new_version:             Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")),
+          repology_latest:         "not found",
+          newer_than_upstream:     { arm: false, intel: false },
+          duplicate_pull_requests: nil,
+          open_bump_pull_requests: nil,
+        )
+        allow(bump).to receive(:retrieve_versions_by_arch).and_return(version_info)
+      end
+
+      let(:system_call) do
+        receive(:system).with(
+          HOMEBREW_BREW_FILE,
+          "bump-cask-pr",
+          "basic_cask",
+          "--version-arm=1.2.4",
+          "--version-intel=1.2.4",
+          "--no-browse",
+          "--message=Created by `brew bump`",
+        ).and_return(true)
+      end
+
+      it "passes arch-specific version arguments" do
+        expect(bump).to system_call
+
+        bump.retrieve_and_display_info_and_open_pr(c_basic, "basic-cask", [], ambiguous_cask: false)
+      end
+    end
+
+    context "with platform-specific versions" do
+      before do
+        version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
+          type:                    :cask,
+          deprecated:              { arm: false, intel: false, linux_intel: false },
+          multiple_versions:       { current: true, new: true },
+          version_name:            "cask version:   ",
+          current_version:         Homebrew::BumpVersionParser.new(
+            arm:         Version.new("1.0"),
+            intel:       Version.new("1.0"),
+            linux_intel: Version.new("1.5"),
+          ),
+          new_version:             Homebrew::BumpVersionParser.new(
+            arm:         Version.new("2.0"),
+            intel:       Version.new("2.0"),
+            linux_intel: Version.new("1.6"),
+          ),
+          repology_latest:         "not found",
+          newer_than_upstream:     { arm: false, intel: false, linux_intel: false },
+          duplicate_pull_requests: nil,
+          open_bump_pull_requests: nil,
+        )
+        allow(bump).to receive(:retrieve_versions_by_arch).and_return(version_info)
+      end
+
+      let(:system_call) do
+        receive(:system).with(
+          HOMEBREW_BREW_FILE,
+          "bump-cask-pr",
+          "basic_cask",
+          "--version-arm=2.0",
+          "--version-intel=2.0",
+          "--version-linux-intel=1.6",
+          "--no-browse",
+          "--message=Created by `brew bump`",
+        ).and_return(true)
+      end
+
+      it "passes each version to bump-cask-pr" do
+        expect(bump).to system_call
+
+        bump.retrieve_and_display_info_and_open_pr(c_basic, "basic-cask", [], ambiguous_cask: false)
+      end
+    end
+
+    context "with a formula in a third-party tap" do
+      let!(:tapped_formula) do
+        formula("basic_formula", tap: Tap.fetch("user", "repo"), url: "https://brew.sh/test-1.2.3.tgz")
+      end
+
+      before do
+        version_info = Homebrew::DevCmd::Bump::VersionBumpInfo.new(
+          type:                    :formula,
+          deprecated:              { general: false },
+          multiple_versions:       { current: false, new: false },
+          version_name:            "formula version:",
+          current_version:         Homebrew::BumpVersionParser.new(general: Version.new("1.2.3")),
+          new_version:             Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")),
+          repology_latest:         "not found",
+          newer_than_upstream:     { general: false },
+          duplicate_pull_requests: nil,
+          open_bump_pull_requests: nil,
+        )
+        allow(bump).to receive(:retrieve_versions_by_arch).and_return(version_info)
+      end
+
+      it "passes the full name to bump-formula-pr" do
+        expect(bump).to receive(:system)
+          .with(HOMEBREW_BREW_FILE, "bump-formula-pr", "user/repo/basic_formula", "--version=1.2.4",
+                "--no-browse", "--message=Created by `brew bump`")
+          .and_return(true)
+
+        bump.retrieve_and_display_info_and_open_pr(tapped_formula, "basic_formula", [], ambiguous_cask: false)
+      end
     end
 
     it "notes when a newer upstream version was skipped due to release cooldown" do
@@ -804,58 +872,27 @@ RSpec.describe Homebrew::DevCmd::Bump do
       allow(bump).to receive(:retrieve_pull_requests)
     end
 
-    let(:c_arm_only) do
-      Cask::CaskLoader.from_content(+<<-RUBY)
-        cask "arm_only_cask" do
-          arch arm: "arm64", intel: "x64"
-
-          version "1.2.3"
-          sha256 :no_check
-
-          url "https://brew.sh/test-\#{arch}.dmg"
-          name "Arm Only Cask"
-          desc "Arm only cask"
-          homepage "https://brew.sh"
-
-          depends_on arch: :arm64
-        end
-      RUBY
-    end
-    let(:c_intel_only) do
-      Cask::CaskLoader.from_content(+<<-RUBY)
-        cask "intel_only_cask" do
-          arch arm: "arm64", intel: "x64"
-
-          version "1.2.3"
-          sha256 :no_check
-
-          url "https://brew.sh/test-\#{arch}.dmg"
-          name "Intel Only Cask"
-          desc "Intel only cask"
-          homepage "https://brew.sh"
-
-          depends_on arch: :x86_64
-        end
-      RUBY
-    end
-    let(:c_multi_arch) do
-      Cask::CaskLoader.from_content(+<<-RUBY)
-        cask "multi_arch_cask" do
-          arch arm: "arm64", intel: "x64"
-
-          version "1.2.3"
-          sha256 :no_check
-
-          url "https://brew.sh/test-\#{arch}.dmg"
-          name "Multi Arch Cask"
-          desc "Multi arch cask"
-          homepage "https://brew.sh"
-        end
-      RUBY
-    end
-
     let(:newest_macos) { MacOSVersion.new(HOMEBREW_MACOS_NEWEST_SUPPORTED).to_sym }
-    let(:c_per_os) do
+    let(:c_macos_versions) do
+      path = mktmpdir/"macos_versions_cask.rb"
+      path.write <<~RUBY
+        cask "macos_versions_cask" do
+          on_monterey :or_newer do
+            version "1.2.3"
+            sha256 :no_check
+          end
+
+          url "https://brew.sh/foo-\#{version.dots_to_underscores}.zip"
+          name "Foo"
+          depends_on :macos
+
+          app "Foo.app"
+        end
+      RUBY
+      Homebrew::SimulateSystem.with(os: newest_macos, arch: :arm) { Cask::CaskLoader.from_path(path) }
+    end
+
+    def c_per_os
       path = mktmpdir/"per_os_cask.rb"
       path.write <<~RUBY
         cask "per_os_cask" do
@@ -884,66 +921,54 @@ RSpec.describe Homebrew::DevCmd::Bump do
       Homebrew::SimulateSystem.with(os: newest_macos, arch: :arm) { Cask::CaskLoader.from_path(path) }
     end
 
-    let(:c_macos_versions) do
-      path = mktmpdir/"macos_versions_cask.rb"
-      path.write <<~RUBY
-        cask "macos_versions_cask" do
-          on_monterey :or_newer do
-            version "1.2.3"
-            sha256 :no_check
-          end
-
-          url "https://brew.sh/foo-\#{version.dots_to_underscores}.zip"
-          name "Foo"
-          depends_on :macos
-
-          app "Foo.app"
-        end
-      RUBY
-      Homebrew::SimulateSystem.with(os: newest_macos, arch: :arm) { Cask::CaskLoader.from_path(path) }
-    end
-
-    it "bumps the available version when the other architecture has no version" do
-      version_args = [:arm, :intel].map do |arch|
-        cask = Homebrew::SimulateSystem.with(arch:) do
-          Cask::CaskLoader.from_content(<<~RUBY)
-            cask "single_arch_cask" do
-              on_#{arch} do
-                version "1.2.3"
+    context "when the other architecture has no version" do
+      let(:version_args) do
+        [:arm, :intel].map do |arch|
+          cask = Homebrew::SimulateSystem.with(arch:) do
+            Cask::CaskLoader.from_content(<<~RUBY)
+              cask "single_arch_cask" do
+                on_#{arch} do
+                  version "1.2.3"
+                end
               end
-            end
-          RUBY
-        end
-        allow(bump).to receive(:livecheck_result).and_return([Version.new("1.2.4"), nil])
+            RUBY
+          end
+          allow(bump).to receive(:livecheck_result).and_return([Version.new("1.2.4"), nil])
 
-        version_info = bump.retrieve_versions_by_arch(formula_or_cask: cask, repositories: [])
-        bump.version_args_for_bump(
-          current_version:   version_info.current_version,
-          new_version:       version_info.new_version,
-          multiple_versions: version_info.multiple_versions,
-          name:              "single_arch_cask",
-        )
+          version_info = bump.retrieve_versions_by_arch(formula_or_cask: cask, repositories: [])
+          bump.version_args_for_bump(
+            current_version:   version_info.current_version,
+            new_version:       version_info.new_version,
+            multiple_versions: version_info.multiple_versions,
+            name:              "single_arch_cask",
+          )
+        end
       end
-      expect(version_args).to eq([["--version=1.2.4"], ["--version=1.2.4"]])
+
+      it "bumps the available version" do
+        expect(version_args).to eq([["--version=1.2.4"], ["--version=1.2.4"]])
+      end
     end
 
-    it "resolves existing per-OS versions for each supported platform" do
-      allow(bump).to receive(:livecheck_result) do
-        if Homebrew::SimulateSystem.simulating_or_running_on_linux?
-          [Version.new("1.6"), nil]
-        else
-          [Version.new("2.0"), nil]
+    context "for each supported platform" do
+      before do
+        allow(bump).to receive(:livecheck_result) do
+          if Homebrew::SimulateSystem.simulating_or_running_on_linux?
+            [Version.new("1.6"), nil]
+          else
+            [Version.new("2.0"), nil]
+          end
         end
       end
 
-      version_info = bump.retrieve_versions_by_arch(
-        formula_or_cask: c_per_os, repositories: [],
-      )
-      expect(version_info.new_version).to eq(Homebrew::BumpVersionParser.new(
-                                               arm:         Version.new("2.0"),
-                                               intel:       Version.new("2.0"),
-                                               linux_intel: Version.new("1.6"),
-                                             ))
+      it "resolves existing per-OS versions" do
+        version_info = bump.retrieve_versions_by_arch(formula_or_cask: c_per_os, repositories: [])
+        expect(version_info.new_version).to eq(Homebrew::BumpVersionParser.new(
+                                                 arm:         Version.new("2.0"),
+                                                 intel:       Version.new("2.0"),
+                                                 linux_intel: Version.new("1.6"),
+                                               ))
+      end
     end
 
     it "reuses the loaded cask source when checking platform versions" do
@@ -954,44 +979,45 @@ RSpec.describe Homebrew::DevCmd::Bump do
       bump.retrieve_versions_by_arch(formula_or_cask: cask, repositories: [])
     end
 
-    it "does not emit a Linux bump when Linux livecheck returns no version" do
-      allow(bump).to receive(:livecheck_result) do
-        if Homebrew::SimulateSystem.simulating_or_running_on_linux?
-          [nil, nil]
-        else
-          [Version.new("2.0"), nil]
+    context "when Linux livecheck returns no version" do
+      before do
+        allow(bump).to receive(:livecheck_result) do
+          if Homebrew::SimulateSystem.simulating_or_running_on_linux?
+            [nil, nil]
+          else
+            [Version.new("2.0"), nil]
+          end
         end
       end
 
-      version_info = bump.retrieve_versions_by_arch(
-        formula_or_cask: c_per_os, repositories: [],
-      )
-      expect(
-        bump.version_args_for_bump(
-          current_version:   version_info.current_version,
-          new_version:       version_info.new_version,
-          multiple_versions: version_info.multiple_versions,
-          name:              "per-os-cask",
-        ),
-      ).to eq(["--version-arm=2.0", "--version-intel=2.0"])
+      it "does not emit a Linux bump" do
+        version_info = bump.retrieve_versions_by_arch(formula_or_cask: c_per_os, repositories: [])
+        expect(
+          bump.version_args_for_bump(
+            current_version:   version_info.current_version,
+            new_version:       version_info.new_version,
+            multiple_versions: version_info.multiple_versions,
+            name:              "per-os-cask",
+          ),
+        ).to eq(["--version-arm=2.0", "--version-intel=2.0"])
+      end
     end
 
-    it "keeps an incomplete cooldown result platform-specific" do
-      allow(bump).to receive(:livecheck_result) do
-        if Homebrew::SimulateSystem.simulating_or_running_on_linux?
-          [Version.new("1.6"), nil]
-        else
-          [Version.new("2.0"), Version.new("2.1")]
+    context "with an incomplete cooldown result" do
+      before do
+        allow(bump).to receive(:livecheck_result) do
+          if Homebrew::SimulateSystem.simulating_or_running_on_linux?
+            [Version.new("1.6"), nil]
+          else
+            [Version.new("2.0"), Version.new("2.1")]
+          end
         end
       end
 
-      version_info = bump.retrieve_versions_by_arch(
-        formula_or_cask: c_per_os, repositories: [],
-      )
-      expect(version_info.cooldown_skipped_versions).to eq({
-        arm:   Version.new("2.1"),
-        intel: Version.new("2.1"),
-      })
+      it "keeps the result platform-specific" do
+        version_info = bump.retrieve_versions_by_arch(formula_or_cask: c_per_os, repositories: [])
+        expect(version_info.cooldown_skipped_versions).to eq({ arm: Version.new("2.1"), intel: Version.new("2.1") })
+      end
     end
 
     it "resolves versions by architecture when a cask cannot be evaluated on Linux" do
@@ -1005,29 +1031,67 @@ RSpec.describe Homebrew::DevCmd::Bump do
       expect(version_info.new_version).to eq(Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")))
     end
 
-    it "simulates only arm and consolidates to a general version when `depends_on arch:` restricts to arm-only" do
-      allow(c_arm_only).to receive(:sourcefile_path).and_return(Pathname("arm_only_cask.rb"))
-      allow(Cask::CaskLoader).to receive(:from_path).and_return(c_arm_only)
-      expect(bump).to receive(:livecheck_result).once.and_return([Version.new("1.2.4"), nil])
+    context "when `depends_on arch:` restricts to arm-only" do
+      let(:c_arm_only) do
+        Cask::CaskLoader.from_content(+<<-RUBY)
+        cask "arm_only_cask" do
+          arch arm: "arm64", intel: "x64"
 
-      version_info = bump.retrieve_versions_by_arch(
-        formula_or_cask: c_arm_only, repositories: [],
-      )
-      expect(version_info.new_version).to eq(Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")))
+          version "1.2.3"
+          sha256 :no_check
+
+          url "https://brew.sh/test-\#{arch}.dmg"
+          name "Arm Only Cask"
+          desc "Arm only cask"
+          homepage "https://brew.sh"
+
+          depends_on arch: :arm64
+        end
+        RUBY
+      end
+
+      it "simulates only arm and consolidates to a general version",
+         :aggregate_failures do
+        allow(c_arm_only).to receive(:sourcefile_path).and_return(Pathname("arm_only_cask.rb"))
+        allow(Cask::CaskLoader).to receive(:from_path).and_return(c_arm_only)
+        expect(bump).to receive(:livecheck_result).once.and_return([Version.new("1.2.4"), nil])
+
+        version_info = bump.retrieve_versions_by_arch(formula_or_cask: c_arm_only, repositories: [])
+        expect(version_info.new_version).to eq(Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")))
+      end
     end
 
-    it "simulates only intel and consolidates to a general version when `depends_on arch:` restricts to intel-only" do
-      allow(c_intel_only).to receive(:sourcefile_path).and_return(Pathname("intel_only_cask.rb"))
-      allow(Cask::CaskLoader).to receive(:from_path).and_return(c_intel_only)
-      expect(bump).to receive(:livecheck_result).once.and_return([Version.new("1.2.4"), nil])
+    context "when `depends_on arch:` restricts to intel-only" do
+      let(:c_intel_only) do
+        Cask::CaskLoader.from_content(+<<-RUBY)
+        cask "intel_only_cask" do
+          arch arm: "arm64", intel: "x64"
 
-      version_info = bump.retrieve_versions_by_arch(
-        formula_or_cask: c_intel_only, repositories: [],
-      )
-      expect(version_info.new_version).to eq(Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")))
+          version "1.2.3"
+          sha256 :no_check
+
+          url "https://brew.sh/test-\#{arch}.dmg"
+          name "Intel Only Cask"
+          desc "Intel only cask"
+          homepage "https://brew.sh"
+
+          depends_on arch: :x86_64
+        end
+        RUBY
+      end
+
+      it "simulates only intel and consolidates to a general version",
+         :aggregate_failures do
+        allow(c_intel_only).to receive(:sourcefile_path).and_return(Pathname("intel_only_cask.rb"))
+        allow(Cask::CaskLoader).to receive(:from_path).and_return(c_intel_only)
+        expect(bump).to receive(:livecheck_result).once.and_return([Version.new("1.2.4"), nil])
+
+        version_info = bump.retrieve_versions_by_arch(formula_or_cask: c_intel_only, repositories: [])
+        expect(version_info.new_version).to eq(Homebrew::BumpVersionParser.new(general: Version.new("1.2.4")))
+      end
     end
 
-    it "records the upstream version skipped due to release cooldown" do
+    it "records the upstream version skipped due to release cooldown", :aggregate_failures do
       expect(bump).to receive(:livecheck_result).once.and_return([Version.new("1.2.3"), Version.new("1.2.4")])
 
       version_info = bump.retrieve_versions_by_arch(
@@ -1036,41 +1100,64 @@ RSpec.describe Homebrew::DevCmd::Bump do
       expect(version_info.cooldown_skipped_versions).to eq({ general: Version.new("1.2.4") })
     end
 
-    it "records the npm release skipped due to cooldown when a prerelease is chosen" do
-      f_prerelease = formula("prerelease_formula") do
-        T.bind(self, T.class_of(Formula))
-        desc "Prerelease formula"
-        url "https://brew.sh/test-1.2.3-next.1.tgz"
-        version "1.2.3-next.1"
+    context "when a prerelease is chosen" do
+      let!(:f_prerelease) do
+        formula("prerelease_formula") do
+          T.bind(self, T.class_of(Formula))
+          desc "Prerelease formula"
+          url "https://brew.sh/test-1.2.3-next.1.tgz"
+          version "1.2.3-next.1"
+        end
       end
-      allow(Homebrew::Livecheck::SkipConditions).to receive(:skip_information).and_return({})
-      allow(Homebrew::Livecheck).to receive(:latest_version).and_return(npm_version_info("1.2.4"))
-      allow(DateTime).to receive(:now).and_return(DateTime.parse("2026-04-04T12:00:00Z"))
-      stub_npm_registry(
-        "1.2.3-next.1" => "2026-02-01T00:00:00.000Z",
-        "1.2.4-next.2" => "2026-03-01T00:00:00.000Z",
-        "1.2.4"        => "2026-04-04T00:00:00.000Z",
-      )
 
-      version_info = bump.retrieve_versions_by_arch(
-        formula_or_cask: f_prerelease, repositories: [],
-      )
-      expect(version_info.cooldown_skipped_versions).to eq({ general: Version.new("1.2.4") })
+      before do
+        allow(Homebrew::Livecheck::SkipConditions).to receive(:skip_information).and_return(nil)
+        allow(Homebrew::Livecheck).to receive(:latest_version).and_return(npm_version_info("1.2.4"))
+        allow(DateTime).to receive(:now).and_return(DateTime.parse("2026-04-04T12:00:00Z"))
+        stub_npm_registry(
+          "1.2.3-next.1" => "2026-02-01T00:00:00.000Z",
+          "1.2.4-next.2" => "2026-03-01T00:00:00.000Z",
+          "1.2.4"        => "2026-04-04T00:00:00.000Z",
+        )
+      end
+
+      it "records the npm release skipped due to cooldown" do
+        version_info = bump.retrieve_versions_by_arch(formula_or_cask: f_prerelease, repositories: [])
+        expect(version_info.cooldown_skipped_versions).to eq({ general: Version.new("1.2.4") })
+      end
     end
 
-    it "records cooldown-skipped versions per architecture" do
-      allow(c_multi_arch).to receive(:sourcefile_path).and_return(Pathname("multi_arch_cask.rb"))
-      allow(Cask::CaskLoader).to receive(:from_path).and_return(c_multi_arch)
-      expect(bump).to receive(:livecheck_result).twice.and_return(
-        [Version.new("1.2.3"), Version.new("1.2.4")],
-        [Version.new("1.2.3"), Version.new("1.2.5")],
-      )
+    context "with multiple architectures" do
+      let(:c_multi_arch) do
+        Cask::CaskLoader.from_content(+<<-RUBY)
+        cask "multi_arch_cask" do
+          arch arm: "arm64", intel: "x64"
 
-      version_info = bump.retrieve_versions_by_arch(
-        formula_or_cask: c_multi_arch, repositories: [],
-      )
-      expect(version_info.cooldown_skipped_versions).to eq({ arm:   Version.new("1.2.5"),
-                                                             intel: Version.new("1.2.4") })
+          version "1.2.3"
+          sha256 :no_check
+
+          url "https://brew.sh/test-\#{arch}.dmg"
+          name "Multi Arch Cask"
+          desc "Multi arch cask"
+          homepage "https://brew.sh"
+        end
+        RUBY
+      end
+
+      before do
+        allow(c_multi_arch).to receive(:sourcefile_path).and_return(Pathname("multi_arch_cask.rb"))
+        allow(Cask::CaskLoader).to receive(:from_path).and_return(c_multi_arch)
+      end
+
+      it "records cooldown-skipped versions per architecture", :aggregate_failures do
+        expect(bump).to receive(:livecheck_result).twice
+                                                  .and_return([Version.new("1.2.3"), Version.new("1.2.4")],
+                                                              [Version.new("1.2.3"), Version.new("1.2.5")])
+
+        version_info = bump.retrieve_versions_by_arch(formula_or_cask: c_multi_arch, repositories: [])
+        expect(version_info.cooldown_skipped_versions).to eq({ arm:   Version.new("1.2.5"),
+                                                               intel: Version.new("1.2.4") })
+      end
     end
 
     it "collects resource versions when the new version is higher" do
@@ -1080,26 +1167,33 @@ RSpec.describe Homebrew::DevCmd::Bump do
       bump.retrieve_versions_by_arch(formula_or_cask: f_basic, repositories: [])
     end
 
-    it "records resource livecheck errors" do
-      f = formula("resource_formula") do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/test-1.2.3.tgz"
+    context "with a formula containing a resource" do
+      let(:f) do
+        formula("resource_formula") do
+          T.bind(self, T.class_of(Formula))
+          url "https://brew.sh/test-1.2.3.tgz"
 
-        resource "foo" do
-          url "https://brew.sh/foo-1.0.tar.gz"
+          resource "foo" do
+            url "https://brew.sh/foo-1.0.tar.gz"
 
-          livecheck do
-            url "https://brew.sh/foo/"
+            livecheck do
+              url "https://brew.sh/foo/"
+            end
           end
         end
       end
-      allow(bump).to receive(:livecheck_result).and_return([Version.new("1.2.4"), nil])
-      allow(Homebrew::Livecheck).to receive(:resource_version).and_return(
-        { status: "error", messages: ["First error\nMore detail\n\n", "Second error"] },
-      )
 
-      version_info = bump.retrieve_versions_by_arch(formula_or_cask: f, repositories: [])
-      expect(version_info.resource_versions.first&.error).to eq("First error\nMore detail\nSecond error")
+      before do
+        allow(bump).to receive(:livecheck_result).and_return([Version.new("1.2.4"), nil])
+        allow(Homebrew::Livecheck).to receive(:resource_version).and_return(
+          { status: "error", messages: ["First error\nMore detail\n\n", "Second error"] },
+        )
+      end
+
+      it "records resource livecheck errors" do
+        version_info = bump.retrieve_versions_by_arch(formula_or_cask: f, repositories: [])
+        expect(version_info.resource_versions.first&.error).to eq("First error\nMore detail\nSecond error")
+      end
     end
 
     it "does not collect resource versions when the new version is equal" do
@@ -1118,51 +1212,47 @@ RSpec.describe Homebrew::DevCmd::Bump do
   end
 
   describe "::message?" do
-    let(:version) { Version.new("1.2.3") }
-    let(:cask_version) { Cask::DSL::Version.new("1.2.3,4") }
-    let(:message_strings) do
-      [
+    it "returns false when value is not a `Cask::DSL::Version` or string" do
+      expect([bump.message?(Version.new("1.2.3")), bump.message?(nil)]).to all(be(false))
+    end
+
+    it "returns false when `Cask::DSL::Version` or string is not a message" do
+      expect([bump.message?(Cask::DSL::Version.new("1.2.3,4")), bump.message?("Not a message string")])
+        .to all(be(false))
+    end
+
+    it "returns true when `Cask::DSL::Version` or string is a message" do
+      message_strings = [
         "error: message",
         "skipped",
         "skipped - deprecated",
         "unable to get versions",
         "unable to get throttled versions",
       ]
-    end
-
-    it "returns false when value is not a `Cask::DSL::Version` or string" do
-      expect(bump.message?(version)).to be(false)
-      expect(bump.message?(nil)).to be(false)
-    end
-
-    it "returns false when `Cask::DSL::Version` or string is not a message" do
-      expect(bump.message?(cask_version)).to be(false)
-      expect(bump.message?("Not a message string")).to be(false)
-    end
-
-    it "returns true when `Cask::DSL::Version` or string is a message" do
       message_strings.each do |message_string|
-        expect(bump.message?(Cask::DSL::Version.new(message_string))).to be(true)
-        expect(bump.message?(message_string)).to be(true)
+        expect([bump.message?(Cask::DSL::Version.new(message_string)), bump.message?(message_string)])
+          .to all(be(true))
       end
     end
   end
 
   describe "::version_args_for_bump" do
-    let(:current_general) { Homebrew::BumpVersionParser.new(general: "1.2.5") }
+    def current_general = Homebrew::BumpVersionParser.new(general: "1.2.5")
     let(:new_split) do
       Homebrew::BumpVersionParser.new(
         arm:   "1.2.6",
         intel: "1.2.5",
       )
     end
-    let(:current_split) do
+
+    def current_split
       Homebrew::BumpVersionParser.new(
         arm:   "1.2.3",
         intel: "1.2.2",
       )
     end
-    let(:new_general) { Homebrew::BumpVersionParser.new(general: "1.2.4") }
+
+    def new_general = Homebrew::BumpVersionParser.new(general: "1.2.4")
 
     it "emits only changed arch arguments when a general cask version becomes arch-specific" do
       expect(
@@ -1239,6 +1329,27 @@ RSpec.describe Homebrew::DevCmd::Bump do
   end
 
   describe "::version_with_cooldown" do
+    def stub_gem_versions(content)
+      allow(DateTime).to receive(:now).and_return(DateTime.parse("2026-04-04T12:00:00Z"))
+      allow(Utils::Curl).to receive(:curl_supports_fail_with_body?).and_return(true)
+      allow(Utils::Curl).to receive(:curl_output)
+        .with(
+          "--no-fail",
+          "--fail-with-body",
+          "--compressed",
+          "--location",
+          "--max-redirs",
+          "5",
+          "--silent",
+          "https://rubygems.org/api/v1/versions/example-package.json",
+          connect_timeout: 15,
+          max_time:        55,
+          retries:         0,
+          timeout:         60,
+        )
+        .and_return([content, "", instance_double(Process::Status, success?: true)])
+    end
+
     it "uses RubyGems version creation times" do
       version_info = {
         latest: "1.2.4",
@@ -1267,24 +1378,7 @@ RSpec.describe Homebrew::DevCmd::Bump do
         ]
       JSON
 
-      allow(DateTime).to receive(:now).and_return(DateTime.parse("2026-04-04T12:00:00Z"))
-      allow(Utils::Curl).to receive(:curl_supports_fail_with_body?).and_return(true)
-      allow(Utils::Curl).to receive(:curl_output)
-        .with(
-          "--no-fail",
-          "--fail-with-body",
-          "--compressed",
-          "--location",
-          "--max-redirs",
-          "5",
-          "--silent",
-          "https://rubygems.org/api/v1/versions/example-package.json",
-          connect_timeout: 15,
-          max_time:        55,
-          retries:         0,
-          timeout:         60,
-        )
-        .and_return([content, "", instance_double(Process::Status, success?: true)])
+      stub_gem_versions(content)
 
       expect(bump.version_with_cooldown(version_info, Version.new("1.2.2"))).to eq(Version.new("1.2.3"))
     end
@@ -1329,24 +1423,7 @@ RSpec.describe Homebrew::DevCmd::Bump do
         ]
       JSON
 
-      allow(DateTime).to receive(:now).and_return(DateTime.parse("2026-04-04T12:00:00Z"))
-      allow(Utils::Curl).to receive(:curl_supports_fail_with_body?).and_return(true)
-      allow(Utils::Curl).to receive(:curl_output)
-        .with(
-          "--no-fail",
-          "--fail-with-body",
-          "--compressed",
-          "--location",
-          "--max-redirs",
-          "5",
-          "--silent",
-          "https://rubygems.org/api/v1/versions/example-package.json",
-          connect_timeout: 15,
-          max_time:        55,
-          retries:         0,
-          timeout:         60,
-        )
-        .and_return([content, "", instance_double(Process::Status, success?: true)])
+      stub_gem_versions(content)
 
       expect(bump.version_with_cooldown(version_info, Version.new("1.2.2"))).to eq(Version.new("1.2.3"))
     end
@@ -1410,15 +1487,15 @@ RSpec.describe Homebrew::DevCmd::Bump do
   end
 
   describe "::retrieve_pull_requests" do
-    let(:name) { "basic_formula" }
-    let(:tap_name) { "homebrew/tap" }
-    let(:version) { "1.2.3" }
+    def name = "basic_formula"
+    def version = "1.2.3"
     let(:title) { "#{name} #{version}" }
-    let(:pull_url) { "https://github.com/Homebrew/homebrew-tap/pull" }
     let(:pull_requests) { [] }
 
+    def pull_url = "https://github.com/Homebrew/homebrew-tap/pull"
+
     before do
-      allow(f_basic).to receive(:tap).and_return(Tap.fetch(tap_name))
+      allow(f_basic).to receive(:tap).and_return(Tap.fetch("homebrew/tap"))
       allow(GitHub).to receive(:fetch_pull_requests).and_return(pull_requests)
       add_pull_request(title, 100)
     end
@@ -1446,12 +1523,11 @@ RSpec.describe Homebrew::DevCmd::Bump do
       expect(bump.retrieve_pull_requests(f_basic)).to eq("#{title} (#{pull_url}/100)")
     end
 
-    it "searches using the short name for packages in non-core taps" do
-      allow(c_basic).to receive(:tap).and_return(Tap.fetch(tap_name))
-      expect(c_basic.full_name).to eq("#{tap_name}/basic_cask")
-      expect(GitHub).to receive(:fetch_pull_requests)
-        .with("basic_cask", anything, state: "open", version: nil)
-        .and_return([])
+    it "searches using the short name for packages in non-core taps", :aggregate_failures do
+      allow(c_basic).to receive(:tap).and_return(Tap.fetch("homebrew/tap"))
+      expect(c_basic.full_name).to eq("homebrew/tap/basic_cask")
+      expect(GitHub).to receive(:fetch_pull_requests).with("basic_cask", anything, state: "open", version: nil)
+                                                     .and_return([])
       bump.retrieve_pull_requests(c_basic, state: "open")
     end
   end

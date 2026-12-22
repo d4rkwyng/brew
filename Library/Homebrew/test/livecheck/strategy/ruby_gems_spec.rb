@@ -8,7 +8,6 @@ RSpec.describe Homebrew::Livecheck::Strategy::RubyGems do
 
   let(:ruby_gems_url) { "https://rubygems.org/downloads/example-package-1.2.3.gem" }
   let(:platform_ruby_gems_url) { "https://rubygems.org/downloads/example-package-1.2.3-arm64-darwin.gem" }
-  let(:non_ruby_gems_url) { "https://brew.sh/test" }
   let(:generated) do
     {
       url: "https://rubygems.org/api/v1/versions/example-package/latest.json",
@@ -24,23 +23,23 @@ RSpec.describe Homebrew::Livecheck::Strategy::RubyGems do
 
   describe "::match?" do
     it "returns true for a RubyGems URL" do
-      expect(ruby_gems.match?(ruby_gems_url)).to be true
-      expect(ruby_gems.match?(platform_ruby_gems_url)).to be true
+      expect([ruby_gems.match?(ruby_gems_url), ruby_gems.match?(platform_ruby_gems_url)]).to all(be(true))
     end
 
     it "returns false for a non-RubyGems URL" do
-      expect(ruby_gems.match?(non_ruby_gems_url)).to be false
+      expect(ruby_gems.match?("https://brew.sh/test")).to be false
     end
   end
 
   describe "::generate_input_values" do
     it "returns a hash containing url for a RubyGems URL" do
-      expect(ruby_gems.generate_input_values(ruby_gems_url)).to eq(generated)
-      expect(ruby_gems.generate_input_values(platform_ruby_gems_url)).to eq(generated)
+      expect([ruby_gems.generate_input_values(ruby_gems_url),
+              ruby_gems.generate_input_values(platform_ruby_gems_url)])
+        .to all(eq(generated))
     end
 
     it "returns an empty hash for a non-RubyGems URL" do
-      expect(ruby_gems.generate_input_values(non_ruby_gems_url)).to eq({})
+      expect(ruby_gems.generate_input_values("https://brew.sh/test")).to eq({})
     end
   end
 

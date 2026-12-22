@@ -98,54 +98,63 @@ RSpec.describe Utils::AST::CaskAST do
   end
 
   describe "#replace_stanza_value" do
-    it "replaces matching stanza arguments" do
-      cask_ast.replace_stanza_value(:version, "1.0", "2.0")
-      cask_ast.replace_stanza_value(:sha256, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-      cask_ast.replace_stanza_value(:sha256, :no_check,
-                                    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
-
-      expect(cask_ast.process).to eq <<~RUBY
-        cask "foo" do
-          version "2.0"
-          sha256 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-
-          url "https://brew.sh/foo-\#{version}.dmg"
-          name "Foo"
-
-          on_arm do
-            version "1.1"
-            sha256 "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-          end
-        end
-      RUBY
-    end
-
-    it "replaces matching hash argument values" do
-      cask_ast = described_class.new <<~RUBY
-        cask "foo" do
-          version "1.0"
-          sha256 arm:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                 intel: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-          url "https://brew.sh/foo.dmg"
-        end
-      RUBY
-
-      expect(
+    context "with matching stanza arguments" do
+      before do
+        cask_ast.replace_stanza_value(:version, "1.0", "2.0")
         cask_ast.replace_stanza_value(:sha256, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"),
-      ).to eq(1)
-      expect(cask_ast.process).to eq <<~RUBY
-        cask "foo" do
-          version "1.0"
-          sha256 arm:   "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-                 intel: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-          url "https://brew.sh/foo.dmg"
-        end
-      RUBY
+                                      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+      end
+
+      it "replaces the arguments" do
+        cask_ast.replace_stanza_value(:sha256, :no_check,
+                                      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+
+        expect(cask_ast.process).to eq <<~RUBY
+          cask "foo" do
+            version "2.0"
+            sha256 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+            url "https://brew.sh/foo-\#{version}.dmg"
+            name "Foo"
+
+            on_arm do
+              version "1.1"
+              sha256 "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            end
+          end
+        RUBY
+      end
     end
 
-    it "replaces matching stanza arguments only inside on_arm blocks" do
+    context "with matching hash arguments" do
+      let(:test_cask_ast) do
+        described_class.new <<~RUBY
+          cask "foo" do
+            version "1.0"
+            sha256 arm:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                   intel: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            url "https://brew.sh/foo.dmg"
+          end
+        RUBY
+      end
+
+      it "replaces their values", :aggregate_failures do
+        expect(
+          test_cask_ast.replace_stanza_value(:sha256, "a" * 64,
+                                             "c" * 64),
+        ).to eq(1)
+        expect(test_cask_ast.process).to eq <<~RUBY
+          cask "foo" do
+            version "1.0"
+            sha256 arm:   "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                   intel: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            url "https://brew.sh/foo.dmg"
+          end
+        RUBY
+      end
+    end
+
+    it "replaces matching stanza arguments only inside on_arm blocks", :aggregate_failures do
       cask_ast = described_class.new <<~RUBY
         cask "foo" do
           on_arm do
@@ -170,7 +179,7 @@ RSpec.describe Utils::AST::CaskAST do
       RUBY
     end
 
-    it "replaces matching stanza arguments only inside on_intel blocks" do
+    it "replaces matching stanza arguments only inside on_intel blocks", :aggregate_failures do
       cask_ast = described_class.new <<~RUBY
         cask "foo" do
           on_arm do
@@ -195,7 +204,7 @@ RSpec.describe Utils::AST::CaskAST do
       RUBY
     end
 
-    it "keeps replacing all matching stanza arguments without a scope" do
+    it "keeps replacing all matching stanza arguments without a scope", :aggregate_failures do
       cask_ast = described_class.new <<~RUBY
         cask "foo" do
           on_arm do
@@ -220,7 +229,7 @@ RSpec.describe Utils::AST::CaskAST do
       RUBY
     end
 
-    it "replaces matching stanza values within an on-system block" do
+    it "replaces matching stanza values within an on-system block", :aggregate_failures do
       cask_ast = described_class.new <<~RUBY
         cask "foo" do
           on_arm do
@@ -236,13 +245,8 @@ RSpec.describe Utils::AST::CaskAST do
           url "https://brew.sh/foo.dmg"
         end
       RUBY
-
       expect(cask_ast.replace_stanza_value(:version, "1.0", "2.0", within: :on_arm)).to eq(1)
-      expect(
-        cask_ast.replace_stanza_value(:sha256, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                                      within: :on_arm),
-      ).to eq(1)
+      expect(cask_ast.replace_stanza_value(:sha256, "a" * 64, "b" * 64, within: :on_arm)).to eq(1)
       expect(cask_ast.process).to eq <<~RUBY
         cask "foo" do
           on_arm do

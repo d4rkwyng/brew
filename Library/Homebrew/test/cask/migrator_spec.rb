@@ -39,34 +39,30 @@ RSpec.describe Cask::Migrator do
     end
 
     it "returns old tokens even when the new cask is installed under its own token" do
-      Dir.mktmpdir do |dir|
-        allow(Cask::Caskroom).to receive(:path).and_return(Pathname(dir))
-        setup_installed_cask(Pathname(dir), "old-token")
-        setup_installed_cask(Pathname(dir), "new-token")
+      dir = mktmpdir.to_s
+      allow(Cask::Caskroom).to receive(:path).and_return(Pathname(dir))
+      setup_installed_cask(Pathname(dir), "old-token")
+      setup_installed_cask(Pathname(dir), "new-token")
 
-        expect(described_class.old_tokens_needing_migration(new_cask)).to eq(["old-token"])
-      end
+      expect(described_class.old_tokens_needing_migration(new_cask)).to eq(["old-token"])
     end
 
     it "ignores old tokens that have already been migrated" do
-      Dir.mktmpdir do |dir|
-        allow(Cask::Caskroom).to receive(:path).and_return(Pathname(dir))
-        setup_installed_cask(Pathname(dir), "new-token")
-        FileUtils.ln_s "new-token", Pathname(dir)/"old-token"
+      dir = mktmpdir.to_s
+      allow(Cask::Caskroom).to receive(:path).and_return(Pathname(dir))
+      setup_installed_cask(Pathname(dir), "new-token")
+      FileUtils.ln_s "new-token", Pathname(dir)/"old-token"
 
-        expect(described_class.old_tokens_needing_migration(new_cask)).to be_empty
-      end
+      expect(described_class.old_tokens_needing_migration(new_cask)).to be_empty
     end
 
     it "removes an empty Caskroom directory for an old token" do
-      Dir.mktmpdir do |dir|
-        allow(Cask::Caskroom).to receive(:path).and_return(Pathname(dir))
-        old_caskroom_path = Pathname(dir)/"old-token"
-        old_caskroom_path.mkpath
+      dir = mktmpdir.to_s
+      allow(Cask::Caskroom).to receive(:path).and_return(Pathname(dir))
+      old_caskroom_path = Pathname(dir)/"old-token"
+      old_caskroom_path.mkpath
 
-        expect([described_class.old_tokens_needing_migration(new_cask), old_caskroom_path.exist?])
-          .to eq([[], false])
-      end
+      expect([described_class.old_tokens_needing_migration(new_cask), old_caskroom_path.exist?]).to eq([[], false])
     end
   end
 
@@ -117,7 +113,7 @@ RSpec.describe Cask::Migrator do
         rename_old_cask_to_new_cask
       end
 
-      it "uninstalls the old cask" do
+      it "uninstalls the old cask", :aggregate_failures do
         expect { described_class.migrate_if_needed(new_cask) }
           .to output(/Uninstalling Cask local-caffeine/).to_stdout
 
@@ -129,7 +125,7 @@ RSpec.describe Cask::Migrator do
         ]).to eq([true, false, true, true])
       end
 
-      it "does not uninstall the old cask in a dry run" do
+      it "does not uninstall the old cask in a dry run", :aggregate_failures do
         expect { described_class.migrate_if_needed(new_cask, dry_run: true) }
           .to output(/local-transmission-zip is already installed, so local-caffeine would be uninstalled/)
           .to_stdout
@@ -148,7 +144,7 @@ RSpec.describe Cask::Migrator do
         rename_old_cask_to_new_cask
       end
 
-      it "keeps the shared artifact installed for the new cask" do
+      it "keeps the shared artifact installed for the new cask", :aggregate_failures do
         expect { described_class.migrate_if_needed(new_cask) }
           .to output(/Keeping Caffeine.app \(App\) as local-caffeine-clone installs it too/).to_stdout
 
@@ -162,9 +158,9 @@ RSpec.describe Cask::Migrator do
   end
 
   describe "#migrate" do
-    let(:old_caskroom_path) { Pathname("/tmp/Caskroom/old-token") }
-    let(:new_caskroom_path) { Pathname("/tmp/Caskroom/new-token") }
-    let(:old_caskfile) { old_caskroom_path/".metadata/1.0/20240101000000/Casks/old-token.rb" }
+    def old_caskroom_path = Pathname("/tmp/Caskroom/old-token")
+    def new_caskroom_path = Pathname("/tmp/Caskroom/new-token")
+    def old_caskfile = old_caskroom_path/".metadata/1.0/20240101000000/Casks/old-token.rb"
     let(:new_caskfile) { new_caskroom_path/".metadata/1.0/20240101000000/Casks/new-token.rb" }
     let(:old_pin_path) { Pathname("/tmp/pinned_casks/old-token") }
     let(:new_pin_path) { Pathname("/tmp/pinned_casks/new-token") }
@@ -198,7 +194,7 @@ RSpec.describe Cask::Migrator do
       allow(described_class).to receive(:replace_caskfile_token).with(new_caskfile, "old-token", "new-token")
     end
 
-    it "moves a cask pin to the new token" do
+    it "moves a cask pin to the new token", :aggregate_failures do
       expect(old_cask).to receive(:unpin)
       expect(new_pin_path).to receive(:make_relative_symlink).with(new_caskroom_path/"1.0")
 
@@ -211,7 +207,7 @@ RSpec.describe Cask::Migrator do
       end.to output(%r{ln -s ../Caskroom/new-token/1\.0 /tmp/pinned_casks/new-token}).to_stdout
     end
 
-    it "does not remove the old cask pin when creating the new pin fails" do
+    it "does not remove the old cask pin when creating the new pin fails", :aggregate_failures do
       allow(new_pin_path).to receive(:make_relative_symlink).and_raise(RuntimeError, "failed")
       expect(old_cask).not_to receive(:unpin)
 

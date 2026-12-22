@@ -15,7 +15,7 @@ RSpec.describe Utils::Tar do
   end
 
   describe ".available?" do
-    it "returns true if tar or gnu-tar is available" do
+    it "returns true if tar or gnu-tar is available", :aggregate_failures do
       if described_class.executable
         expect(described_class).to be_available
       else
@@ -52,8 +52,8 @@ RSpec.describe Utils::Tar do
         FileUtils.rm_f invalid_resource
       end
 
-      it "raises an error if a file with a compound extension is an invalid tar file" do
-        %w[.tar.bz2 .tar.gz .tar.lz .tar.xz .tar.Z].each do |extension|
+      test_each(%w[.tar.bz2 .tar.gz .tar.lz .tar.xz .tar.Z]) do |extension|
+        it "rejects an invalid tar file with a #{extension} extension" do
           invalid_compound_resource = "#{TEST_TMPDIR}/invalid#{extension}"
           FileUtils.touch invalid_compound_resource
           expect { described_class.validate_file invalid_compound_resource }.to raise_error SystemExit

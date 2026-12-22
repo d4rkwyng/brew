@@ -310,6 +310,12 @@ export HOMEBREW_COMMAND_DEPTH="$((${HOMEBREW_COMMAND_DEPTH:-0} + 1))"
 source "${HOMEBREW_LIBRARY}/Homebrew/utils/curl.sh"
 source "${HOMEBREW_LIBRARY}/Homebrew/utils/git.sh"
 
+# Read once here for both `setup_git` and the Xcode checks below.
+if [[ -n "${HOMEBREW_MACOS}" && -x "/usr/bin/xcode-select" ]]
+then
+  XCODE_SELECT_PATH="$('/usr/bin/xcode-select' --print-path 2>/dev/null)"
+fi
+
 setup_git
 read-homebrew-git-config
 set-homebrew-version-from-git
@@ -368,8 +374,8 @@ unset VAR
 # - docs/Installation.md
 # - https://github.com/Homebrew/install/blob/HEAD/install.sh
 # - Library/Homebrew/os/mac.rb (latest_sdk_version)
-# - Library/Homebrew/os/mac/xcode.rb (latest_version), (minimum_version)
-# - Library/Homebrew/os/mac/xcode.rb (latest_clang_version)
+# - Library/Homebrew/os/mac/xcode/versions.rb (latest_version), (minimum_version)
+# - Library/Homebrew/os/mac/clt/versions.rb (latest_clang_version)
 # and, if needed:
 # - MacOSVersion::RELEASES
 HOMEBREW_MACOS_NEWEST_UNSUPPORTED="28"
@@ -388,10 +394,6 @@ check-curl-version
 check-git-version
 
 setup_ca_certificates
-
-# Redetermine curl and git paths as we may have forced some options above.
-setup_curl
-setup_git
 
 # A bug in the auto-update process prior to 3.1.2 means $HOMEBREW_BOTTLE_DOMAIN
 # could be passed down with the default domain.
@@ -452,7 +454,6 @@ export HOMEBREW_CURL_SPEED_TIME
 
 if [[ -n "${HOMEBREW_MACOS}" && -x "/usr/bin/xcode-select" ]]
 then
-  XCODE_SELECT_PATH="$('/usr/bin/xcode-select' --print-path 2>/dev/null)"
   if [[ "${XCODE_SELECT_PATH}" == "/" ]]
   then
     odie <<EOS
@@ -522,7 +523,7 @@ case "${HOMEBREW_COMMAND}" in
   x) HOMEBREW_COMMAND="exec" ;;
 esac
 
-# Keep in sync with `Commands.valid_cmd_name?` in `commands.rb`.
+# Keep in sync with `Commands.valid_cmd_name?` in `commands/paths.rb`.
 if [[ "${HOMEBREW_COMMAND}" == */* || "${HOMEBREW_COMMAND}" == "." || "${HOMEBREW_COMMAND}" == ".." ]]
 then
   odie "Unknown command: brew ${HOMEBREW_COMMAND}"

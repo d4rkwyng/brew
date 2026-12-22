@@ -9,7 +9,7 @@ RSpec.describe CacheStoreDatabase do
   describe "self.use" do
     let(:type) { :test }
 
-    it "creates a new `DatabaseCache` instance" do
+    it "creates a new `DatabaseCache` instance", :aggregate_failures do
       cache_store = instance_double(described_class, "cache_store", write_if_dirty!: nil)
       expect(described_class).to receive(:new).with(type).and_return(cache_store)
       expect(cache_store).to receive(:write_if_dirty!)
@@ -18,16 +18,17 @@ RSpec.describe CacheStoreDatabase do
       end
     end
 
-    it "releases the refcount when the block breaks" do
-      cache_store = instance_double(described_class, "cache_store", write_if_dirty!: nil)
-      allow(described_class).to receive(:new).with(type).and_return(cache_store)
-      expect(cache_store).to receive(:write_if_dirty!).twice
+    context "when the block breaks" do
+      let(:cache_store) { instance_double(described_class, "cache_store", write_if_dirty!: nil) }
 
-      described_class.use(type) do |_db|
-        break
-      end
-      described_class.use(type) do |_db|
-        # do nothing
+      it "releases the refcount" do
+        allow(described_class).to receive(:new).with(type).and_return(cache_store)
+        expect(cache_store).to receive(:write_if_dirty!).twice
+
+        described_class.use(type) { |_db| break }
+        described_class.use(type) do |_db|
+          # do nothing
+        end
       end
     end
 
@@ -35,59 +36,69 @@ RSpec.describe CacheStoreDatabase do
       expect(described_class.use(type) { :return_value }).to eq(:return_value)
     end
 
-    it "finishes writing before opening a replacement database" do
-      events = Queue.new
-      write_started = Queue.new
-      finish_write = Queue.new
-      first_cache_store = instance_double(described_class, "first_cache_store")
-      second_cache_store = instance_double(described_class, "second_cache_store", write_if_dirty!: nil)
-      allow(first_cache_store).to receive(:write_if_dirty!) do
-        events << :write_started
-        write_started << true
-        finish_write.pop
-        events << :write_finished
-      end
-      allow(described_class).to receive(:new).with(type).and_return(first_cache_store, second_cache_store)
+    context "with a write in progress" do
+      let(:events) { Queue.new }
 
-      first_use = Thread.new { described_class.use(type) { nil } }
-      write_started.pop
-      second_use = Thread.new do
-        events << :second_use_started
-        described_class.use(type) { events << :second_database_opened }
-      end
-      Thread.pass while second_use.status == "run"
-      finish_write << true
-      [first_use, second_use].each(&:value)
+      let(:finish_write) { Queue.new }
 
-      expect(Array.new(4) { events.pop }).to eq([
-        :write_started,
-        :second_use_started,
-        :write_finished,
-        :second_database_opened,
-      ])
+      let(:first_event) { events.pop }
+
+      before do
+        first_cache_store = instance_double(described_class, "first_cache_store")
+        second_cache_store = instance_double(described_class, "second_cache_store", write_if_dirty!: nil)
+        allow(first_cache_store).to receive(:write_if_dirty!) do
+          events << :write_started
+          finish_write.pop
+          events << :write_finished
+        end
+        allow(described_class).to receive(:new).with(type).and_return(first_cache_store, second_cache_store)
+
+        first_use = Thread.new { described_class.use(type) { nil } }
+        first_event
+        second_use = Thread.new do
+          events << :second_use_started
+          described_class.use(type) { events << :second_database_opened }
+        end
+        Thread.pass while second_use.status == "run"
+        finish_write << true
+        [first_use, second_use].each(&:value)
+      end
+
+      it "finishes writing before opening a replacement database" do
+        expect([first_event, *Array.new(3) { events.pop }]).to eq([
+          :write_started,
+          :second_use_started,
+          :write_finished,
+          :second_database_opened,
+        ])
+      end
     end
 
-    it "does not raise when used concurrently, including `break`" do
-      threads = Array.new(8) do |i|
-        Thread.new do
-          25.times do |n|
-            described_class.use(:concurrent_test) do |db|
-              break if n.odd?
+    context "with concurrent access" do
+      let(:threads) do
+        Array.new(8) do |i|
+          Thread.new do
+            25.times do |n|
+              described_class.use(:concurrent_test) do |db|
+                break if n.odd?
 
-              db.delete("missing-#{i}-#{n}")
+                db.delete("missing-#{i}-#{n}")
+              end
             end
           end
         end
       end
 
-      expect { threads.each(&:value) }.not_to raise_error
+      it "allows breaking out of the block without raising" do
+        expect { threads.each(&:value) }.not_to raise_error
+      end
     end
   end
 
   describe "#set" do
     let(:db) { instance_double(Hash, "db", :[]= => nil) }
 
-    it "sets the value in the `CacheStoreDatabase`" do
+    it "sets the value in the `CacheStoreDatabase`", :aggregate_failures do
       allow(File).to receive(:write)
       allow(sample_db).to receive_messages(created?: true, db:)
 
@@ -101,7 +112,7 @@ RSpec.describe CacheStoreDatabase do
     context "with a database created" do
       let(:db) { instance_double(Hash, "db", :[] => "bar") }
 
-      it "gets value in the `CacheStoreDatabase` corresponding to the key" do
+      it "gets value in the `CacheStoreDatabase` corresponding to the key", :aggregate_failures do
         expect(db).to receive(:has_key?).with(:foo).and_return(true)
         allow(sample_db).to receive_messages(created?: true, db:)
         expect(db).to have_key(:foo)

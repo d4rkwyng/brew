@@ -20,7 +20,7 @@ RSpec.describe Homebrew::Cmd::Vulns do
   describe "#formulae" do
     let(:installed) { instance_double(Formula, full_name: "curl", recursive_dependencies: []) }
 
-    it "scans installed formulae when no arguments are given, never Formula.all" do
+    it "scans installed formulae when no arguments are given, never Formula.all", :aggregate_failures do
       rack = HOMEBREW_CELLAR/"curl"
       allow(Formula).to receive(:racks).and_return([rack])
       allow(Formulary).to receive(:from_rack).with(rack).and_return(installed)
@@ -34,35 +34,54 @@ RSpec.describe Homebrew::Cmd::Vulns do
       expect(described_class.new(["act"]).formulae).to eq [named]
     end
 
-    it "scans the union of --brewfile entries and named arguments" do
-      require "bundle/brewfile"
-      entry = instance_double(Homebrew::Bundle::Dsl::Entry, type: :brew, name: "wget")
-      dsl = instance_double(Homebrew::Bundle::Dsl, entries: [entry])
-      from_brewfile = instance_double(Formula, full_name: "wget", recursive_dependencies: [])
-      named = instance_double(Formula, full_name: "act", recursive_dependencies: [])
-      allow(Homebrew::Bundle::Brewfile).to receive(:read).with(file: nil).and_return(dsl)
-      allow(Formulary).to receive(:resolve).with("wget").and_return(from_brewfile)
-      allow_any_instance_of(Homebrew::CLI::NamedArgs).to receive(:to_resolved_formulae).and_return([named])
+    context "with --brewfile and named arguments" do
+      let(:from_brewfile) { instance_double(Formula, full_name: "wget", recursive_dependencies: []) }
 
-      expect(described_class.new(["act", "--brewfile"]).formulae).to contain_exactly(from_brewfile, named)
+      let(:named) { instance_double(Formula, full_name: "act", recursive_dependencies: []) }
+
+      before do
+        require "bundle/brewfile"
+        entry = instance_double(Homebrew::Bundle::Dsl::Entry, type: :brew, name: "wget")
+        dsl = instance_double(Homebrew::Bundle::Dsl, entries: [entry])
+        from_brewfile
+        named
+        allow(Homebrew::Bundle::Brewfile).to receive(:read).with(file: nil).and_return(dsl)
+      end
+
+      it "scans the union of both inputs" do
+        allow(Formulary).to receive(:resolve).with("wget").and_return(from_brewfile)
+        allow_any_instance_of(Homebrew::CLI::NamedArgs).to receive(:to_resolved_formulae).and_return([named])
+
+        expect(described_class.new(["act", "--brewfile"]).formulae).to contain_exactly(from_brewfile, named)
+      end
     end
   end
 
-  it "reads the default Brewfile when --brewfile is passed without a path" do
-    require "bundle/brewfile"
-    entry = instance_double(Homebrew::Bundle::Dsl::Entry, type: :brew, name: "act")
-    dsl = instance_double(Homebrew::Bundle::Dsl, entries: [entry])
-    formula = instance_double(Formula, full_name: "act")
-    allow(Formulary).to receive(:resolve).with("act").and_return(formula)
+  context "when --brewfile is passed without a path" do
+    let(:entry) { instance_double(Homebrew::Bundle::Dsl::Entry, type: :brew, name: "act") }
 
-    expect(Homebrew::Bundle::Brewfile).to receive(:read).with(file: nil).and_return(dsl)
-    expect(described_class.new(["--brewfile"]).formulae).to eq [formula]
+    let(:dsl) { instance_double(Homebrew::Bundle::Dsl, entries: [entry]) }
 
-    expect(Homebrew::Bundle::Brewfile).to receive(:read).with(file: "Brewfile.dev").and_return(dsl)
-    expect(described_class.new(["--brewfile=Brewfile.dev"]).formulae).to eq [formula]
+    let(:test_formula) { instance_double(Formula, full_name: "act") }
+
+    before do
+      require "bundle/brewfile"
+
+      dsl
+
+      allow(Formulary).to receive(:resolve).with("act").and_return(test_formula)
+    end
+
+    it "reads the default Brewfile", :aggregate_failures do
+      expect(Homebrew::Bundle::Brewfile).to receive(:read).with(file: nil).and_return(dsl)
+      expect(described_class.new(["--brewfile"]).formulae).to eq [test_formula]
+
+      expect(Homebrew::Bundle::Brewfile).to receive(:read).with(file: "Brewfile.dev").and_return(dsl)
+      expect(described_class.new(["--brewfile=Brewfile.dev"]).formulae).to eq [test_formula]
+    end
   end
 
-  it "validates --severity before enumerating formulae" do
+  it "validates --severity before enumerating formulae", :aggregate_failures do
     cmd = described_class.new(["--severity=urgent"])
     expect(cmd).not_to receive(:formulae)
     expect { cmd.run }.to raise_error(UsageError)
@@ -75,10 +94,7 @@ RSpec.describe Homebrew::Cmd::Vulns do
     end
 
     let(:act) do
-      formula("act") do
-        T.bind(self, T.class_of(Formula))
-        url "https://github.com/nektos/act/archive/refs/tags/v0.2.84.tar.gz"
-      end
+      formula("act", url: "https://github.com/nektos/act/archive/refs/tags/v0.2.84.tar.gz")
     end
 
     before do
@@ -100,19 +116,19 @@ RSpec.describe Homebrew::Cmd::Vulns do
         .to raise_error(UsageError, /`--max-summary` must be a non-negative integer/)
     end
 
-    it "validates options before constructing the scanner" do
+    it "validates options before constructing the scanner", :aggregate_failures do
       expect(Homebrew::Vulns::Scanner).not_to receive(:new)
       expect { described_class.new(["--max-summary=bad", "--json"]).run }.to raise_error(UsageError)
       expect { described_class.new(["--severity=urgent"]).run }.to raise_error(UsageError)
     end
 
-    it "prints text output and does not set Homebrew.failed when nothing is found" do
+    it "prints text output and does not set Homebrew.failed when nothing is found", :aggregate_failures do
       stub_scan([])
       expect { described_class.new([]).run }.to output(/No vulnerabilities found/).to_stdout
       expect(Homebrew.failed?).to be false
     end
 
-    it "sets Homebrew.failed when open vulnerabilities are found" do
+    it "sets Homebrew.failed when open vulnerabilities are found", :aggregate_failures do
       stub_scan([Homebrew::Vulns::Scanner::Finding.new(
         name: "act", version: "0.2.84", tag: "v0.2.84", repo_url: "https://github.com/nektos/act",
         open: [Homebrew::Vulns::Vulnerability.new("id" => "CVE-2024-1234")], patched: []
@@ -121,7 +137,7 @@ RSpec.describe Homebrew::Cmd::Vulns do
       expect(Homebrew.failed?).to be true
     end
 
-    it "does not set Homebrew.failed when only patched vulnerabilities exist" do
+    it "does not set Homebrew.failed when only patched vulnerabilities exist", :aggregate_failures do
       stub_scan([Homebrew::Vulns::Scanner::Finding.new(
         name: "act", version: "0.2.84", tag: "v0.2.84", repo_url: "https://github.com/nektos/act",
         open: [], patched: [Homebrew::Vulns::Vulnerability.new("id" => "CVE-2016-2399")]
@@ -144,83 +160,106 @@ RSpec.describe Homebrew::Cmd::Vulns do
       JSON
     end
 
-    it "warns to stderr and fails when installed versions could not be checked, even with --json" do
-      results = Homebrew::Vulns::Scanner::Results.new(
-        findings: [], checked: 1, skipped_formulae: [], outdated_without_sbom: ["openssl@3"],
-      )
-      allow_any_instance_of(Homebrew::Vulns::Scanner).to receive(:scan).and_return(results)
+    context "when installed versions could not be checked, even with --json" do
+      before do
+        results = Homebrew::Vulns::Scanner::Results.new(
+          findings: [], checked: 1, skipped_formulae: [], outdated_without_sbom: ["openssl@3"],
+        )
+        allow_any_instance_of(Homebrew::Vulns::Scanner).to receive(:scan).and_return(results)
+      end
 
-      expected_json = <<~JSON
-        {
-          "findings": [],
-          "skipped_formulae": [],
-          "checked": 1,
-          "complete": false,
-          "outdated_without_sbom": [
-            "openssl@3"
-          ],
-          "unscanned_formulae": {}
-        }
-      JSON
+      it "warns to stderr and fails",
+         :aggregate_failures do
+        expected_json = <<~JSON
+          {
+            "findings": [],
+            "skipped_formulae": [],
+            "checked": 1,
+            "complete": false,
+            "outdated_without_sbom": [
+              "openssl@3"
+            ],
+            "unscanned_formulae": {}
+          }
+        JSON
 
-      expect { described_class.new(["--json"]).run }
-        .to output(expected_json).to_stdout
-        .and output(/openssl@3.*could not be determined.*brew upgrade/m).to_stderr
-      expect(Homebrew.failed?).to be true
+        expect { described_class.new(["--json"]).run }
+          .to output(expected_json).to_stdout
+          .and output(/openssl@3.*could not be determined.*brew upgrade/m).to_stderr
+        expect(Homebrew.failed?).to be true
+      end
     end
 
-    it "passes --severity to the scanner" do
-      expect(Homebrew::Vulns::Scanner).to receive(:new)
-        .with(anything, hash_including(min_severity: :high))
-        .and_return(
-          instance_double(Homebrew::Vulns::Scanner,
-                          scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
-                                                                      skipped_formulae: [])),
-        )
-      described_class.new(["--severity=high", "--json"]).run
+    context "with --severity" do
+      let(:scanner_constructor) do
+        receive(:new).with(anything, hash_including(min_severity: :high))
+                     .and_return(
+                       instance_double(Homebrew::Vulns::Scanner,
+                                       scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
+                                                                                   skipped_formulae: [])),
+                     )
+      end
+
+      it "passes the severity to the scanner" do
+        expect(Homebrew::Vulns::Scanner).to scanner_constructor
+        described_class.new(["--severity=high", "--json"]).run
+      end
     end
 
-    it "passes --no-ignore-patches to the scanner" do
-      expect(Homebrew::Vulns::Scanner).to receive(:new)
-        .with(anything, hash_including(ignore_patches: false))
-        .and_return(
-          instance_double(Homebrew::Vulns::Scanner,
-                          scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
-                                                                      skipped_formulae: [])),
-        )
-      described_class.new(["--no-ignore-patches", "--json"]).run
+    context "with --no-ignore-patches" do
+      let(:scanner_constructor) do
+        receive(:new).with(anything, hash_including(ignore_patches: false))
+                     .and_return(
+                       instance_double(Homebrew::Vulns::Scanner,
+                                       scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
+                                                                                   skipped_formulae: [])),
+                     )
+      end
+
+      it "passes the patch setting to the scanner" do
+        expect(Homebrew::Vulns::Scanner).to scanner_constructor
+        described_class.new(["--no-ignore-patches", "--json"]).run
+      end
     end
 
-    it "passes --fix-available to the scanner as fix_type: :released" do
-      expect(Homebrew::Vulns::Scanner).to receive(:new)
-        .with(anything, hash_including(fix_type: :released))
-        .and_return(
-          instance_double(Homebrew::Vulns::Scanner,
-                          scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
-                                                                      skipped_formulae: [])),
-        )
-      described_class.new(["--fix-available", "--json"]).run
+    context "with --fix-available" do
+      let(:scanner_constructor) do
+        receive(:new).with(anything, hash_including(fix_type: :released))
+                     .and_return(
+                       instance_double(Homebrew::Vulns::Scanner,
+                                       scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
+                                                                                   skipped_formulae: [])),
+                     )
+      end
+
+      it "requests released fixes" do
+        expect(Homebrew::Vulns::Scanner).to scanner_constructor
+        described_class.new(["--fix-available", "--json"]).run
+      end
     end
 
-    it "passes --no-fix-available to the scanner as fix_type: :unreleased" do
-      expect(Homebrew::Vulns::Scanner).to receive(:new)
-        .with(anything, hash_including(fix_type: :unreleased))
-        .and_return(
-          instance_double(Homebrew::Vulns::Scanner,
-                          scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
-                                                                      skipped_formulae: [])),
-        )
-      described_class.new(["--no-fix-available", "--json"]).run
+    context "with --no-fix-available" do
+      let(:scanner_constructor) do
+        receive(:new).with(anything, hash_including(fix_type: :unreleased))
+                     .and_return(
+                       instance_double(Homebrew::Vulns::Scanner,
+                                       scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
+                                                                                   skipped_formulae: [])),
+                     )
+      end
+
+      it "requests unreleased fixes" do
+        expect(Homebrew::Vulns::Scanner).to scanner_constructor
+        described_class.new(["--no-fix-available", "--json"]).run
+      end
     end
 
     it "passes --fix-type to the scanner" do
-      expect(Homebrew::Vulns::Scanner).to receive(:new)
-        .with(anything, hash_including(fix_type: :patch))
-        .and_return(
-          instance_double(Homebrew::Vulns::Scanner,
-                          scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
-                                                                      skipped_formulae: [])),
-        )
+      expect(Homebrew::Vulns::Scanner).to receive(:new).with(anything, hash_including(fix_type: :patch)).and_return(
+        instance_double(Homebrew::Vulns::Scanner,
+                        scan: Homebrew::Vulns::Scanner::Results.new(findings: [], checked: 0,
+                                                                    skipped_formulae: [])),
+      )
       described_class.new(["--fix-type=patch", "--json"]).run
     end
 
@@ -252,20 +291,26 @@ RSpec.describe Homebrew::Cmd::Vulns do
       described_class.new(["--list-skipped"]).run
     end
 
-    it "reports unresolved installed formulae as incomplete in JSON and fails" do
-      cmd = described_class.new(["--json"])
-      allow(cmd).to receive(:formulae).and_call_original
-      allow(Formula).to receive(:racks).and_return([HOMEBREW_CELLAR/"missing"])
-      allow(Formulary).to receive(:from_rack).and_raise(FormulaUnavailableError, "missing")
-      stub_scan([])
-      out = StringIO.new
-      allow($stdout).to receive(:puts) { |text| out.puts(text) }
-      allow($stderr).to receive(:write)
-      cmd.run
+    context "with unresolved installed formulae" do
+      let(:out) { StringIO.new }
 
-      expect([JSON.parse(out.string), Homebrew.failed?]).to match([
-        hash_including("complete" => false, "unscanned_formulae" => { "missing" => "resolution_error" }), true
-      ])
+      before do
+        cmd = described_class.new(["--json"])
+        allow(cmd).to receive(:formulae).and_call_original
+        allow(Formula).to receive(:racks).and_return([HOMEBREW_CELLAR/"missing"])
+        allow(Formulary).to receive(:from_rack).and_raise(FormulaUnavailableError, "missing")
+        stub_scan([])
+
+        allow($stdout).to receive(:puts) { |text| out.puts(text) }
+        allow($stderr).to receive(:write)
+        cmd.run
+      end
+
+      it "reports an incomplete scan in JSON and fails" do
+        expect([JSON.parse(out.string), Homebrew.failed?]).to match([
+          hash_including("complete" => false, "unscanned_formulae" => { "missing" => "resolution_error" }), true
+        ])
+      end
     end
 
     context "with an installed keg from an untrusted tap" do
@@ -299,7 +344,7 @@ RSpec.describe Homebrew::Cmd::Vulns do
         described_class.new(["--json"]).run
       end
 
-      it "reports the skipped keg and fails" do
+      it "reports the skipped keg and fails", :aggregate_failures do
         expect { described_class.new(["--json"]).run }
           .to output(%r{untrusted tap.*not scanned.*someone/tap/foo.*brew trust}m).to_stderr
         expect(Homebrew.failed?).to be true

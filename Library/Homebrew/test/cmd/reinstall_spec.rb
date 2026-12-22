@@ -4,8 +4,35 @@
 require "extend/ENV"
 require "cmd/reinstall"
 require "cmd/shared_examples/args_parse"
+require "cmd/shared_examples/dependant_prefetch"
 
 RSpec.describe Homebrew::Cmd::Reinstall do
+  sig { returns(Homebrew::DownloadQueue) }
+  subject(:queue) do
+    dependants = Homebrew::Upgrade::Dependents.new(upgradeable: [], pinned: [], skipped: [])
+    allow(Homebrew::Upgrade).to receive_messages(dependants:, upgrade_dependents: [])
+    allow(Homebrew::Cleanup).to receive_messages(install_clean!: nil, periodic_clean!: nil)
+    allow(Homebrew.messages).to receive(:display_messages)
+    allow(Homebrew::Reinstall).to receive(:reinstall_formula)
+    instance_double(Homebrew::DownloadQueue, fetch: nil, shutdown: nil, failed_downloads: [])
+  end
+
+  sig { returns(Cask::Cask) }
+  let(:cask) { Cask::Cask.new("local-caffeine") }
+
+  include_context "with dependant prefetch"
+
+  sig {
+    params(cmd:   Homebrew::Cmd::Reinstall,
+           items: T::Array[T.any(Formula, Cask::Cask, FormulaOrCaskUnavailableError)]).void
+  }
+  def stub_resolved_items(cmd, items)
+    allow(Homebrew::Trust).to receive(:trust_fully_qualified_items!)
+    allow(cmd.args.named).to receive(:to_formulae_and_casks_and_unavailable)
+      .with(method: :resolve)
+      .and_return(items)
+  end
+
   it_behaves_like "parseable arguments"
 
   test_each([["--cask", "local-caffeine"], ["testball", "local-caffeine"]]) do |names|
@@ -15,52 +42,59 @@ RSpec.describe Homebrew::Cmd::Reinstall do
     end
   end
 
-  it "reports unavailable names via ofail and continues reinstalling" do
-    error = FormulaOrCaskUnavailableError.new("nonexistent")
-    formula = instance_double(Formula, full_name: "testball", pinned?: false)
-    allow(formula).to receive(:latest_formula).and_return(formula)
+  context "with unavailable names" do
+    sig { returns(Homebrew::Cmd::Reinstall) }
+    let(:cmd) { described_class.new(["testball", "nonexistent"]) }
 
-    cmd = described_class.new(["testball", "nonexistent"])
-    allow(cmd.args.named).to receive(:to_formulae_and_casks_and_unavailable)
-      .with(method: :resolve)
-      .and_return([formula, error])
-    expect(Homebrew::Trust).to receive(:trust_fully_qualified_items!)
-      .with(["testball", "nonexistent"], type: nil, ask: true)
+    before do
+      error = FormulaOrCaskUnavailableError.new("nonexistent")
+      formula = instance_double(Formula, full_name: "testball", pinned?: false)
+      allow(formula).to receive(:latest_formula).and_return(formula)
 
-    expect { cmd.run }
-      .to output(/nonexistent/).to_stderr
+      stub_resolved_items(cmd, [formula, error])
+    end
 
-    expect(Homebrew).to have_failed
+    it "reports them via ofail and continues reinstalling", :aggregate_failures do
+      expect(Homebrew::Trust).to receive(:trust_fully_qualified_items!)
+        .with(["testball", "nonexistent"], type: nil, ask: true)
+
+      expect { cmd.run }.to output(/nonexistent/).to_stderr
+
+      expect(Homebrew).to have_failed
+    end
   end
 
-  it "does not reinstall a pinned Cask" do
-    cask = Cask::Cask.new("local-caffeine")
-    allow(cask).to receive_messages(pinned?: true, full_name: "local-caffeine")
+  context "with a pinned cask" do
+    sig { returns(Homebrew::Cmd::Reinstall) }
+    let(:cmd) { described_class.new(["local-caffeine"]) }
 
-    cmd = described_class.new(["local-caffeine"])
-    allow(cmd.args.named).to receive(:to_formulae_and_casks_and_unavailable)
-      .with(method: :resolve)
-      .and_return([cask])
-    allow(Homebrew::Cleanup).to receive(:periodic_clean!)
-    allow(Homebrew.messages).to receive(:display_messages)
+    before do
+      allow(cask).to receive_messages(pinned?: true, full_name: "local-caffeine")
 
-    expect(Cask::Reinstall).not_to receive(:reinstall_casks)
-    expect { cmd.run }
-      .to output(/local-caffeine is pinned\. You must unpin it to reinstall\./).to_stderr
+      stub_resolved_items(cmd, [cask])
+      allow(Homebrew::Cleanup).to receive(:periodic_clean!)
+      allow(Homebrew.messages).to receive(:display_messages)
+    end
+
+    it "does not reinstall the cask", :aggregate_failures do
+      expect(Cask::Reinstall).not_to receive(:reinstall_casks)
+      expect { cmd.run }
+        .to output(/local-caffeine is pinned\. You must unpin it to reinstall\./).to_stderr
+    end
   end
 
-  it "cleans a reinstalled cask before displaying deferred caveats" do
-    cask = Cask::Cask.new("local-caffeine")
-    allow(cask).to receive(:pinned?).and_return(false)
-    cmd = described_class.new(["--yes", "local-caffeine"])
+  context "with a reinstalled cask" do
+    sig { returns(Homebrew::Cmd::Reinstall) }
+    subject(:cmd) { described_class.new(["--yes", "local-caffeine"]) }
 
-    allow(Homebrew::Trust).to receive(:trust_fully_qualified_items!)
-    allow(cmd.args.named).to receive(:to_formulae_and_casks_and_unavailable)
-      .with(method: :resolve)
-      .and_return([cask])
-    expect(Cask::Reinstall).to receive(:reinstall_casks)
-      .with(
-        cask,
+    before do
+      allow(cask).to receive(:pinned?).and_return(false)
+      stub_resolved_items(cmd, [cask])
+    end
+
+    sig { returns(T::Hash[Symbol, T.nilable(T::Boolean)]) }
+    let(:reinstall_options) do
+      {
         binaries:        true,
         verbose:         false,
         force:           false,
@@ -71,189 +105,158 @@ RSpec.describe Homebrew::Cmd::Reinstall do
         skip_prefetch:   false,
         download_queue:  nil,
         cask_installers: nil,
-      )
-      .ordered
-      .and_return([cask])
-    expect(Homebrew::Cleanup).to receive(:install_clean!)
-      .with(formulae: [], casks: [cask])
-      .ordered
-    expect(Homebrew::Cleanup).to receive(:periodic_clean!).ordered
-    expect(Homebrew.messages).to receive(:display_messages)
-      .with(force_caveats: true, display_times: false)
-      .ordered
+      }
+    end
 
-    cmd.run
+    it "cleans the cask before displaying deferred caveats", :aggregate_failures do
+      expect(Cask::Reinstall).to receive(:reinstall_casks).with(cask, **reinstall_options).ordered.and_return([cask])
+      expect(Homebrew::Cleanup).to receive(:install_clean!).with(formulae: [], casks: [cask]).ordered
+      expect(Homebrew::Cleanup).to receive(:periodic_clean!).ordered
+      expect(Homebrew.messages).to receive(:display_messages).with(force_caveats: true, display_times: false).ordered
+
+      cmd.run
+    end
   end
 
-  it "asks for casks before shared prefetch when reinstalling formulae and casks" do
-    cmd = described_class.new(["--adopt", "testball", "local-caffeine"])
-    formula = formula("testball") do
-      T.bind(self, T.class_of(Formula))
-      url "https://brew.sh/testball-0.1.tar.gz"
-    end
-    formula_installer = FormulaInstaller.new(formula)
-    dependants = Homebrew::Upgrade::Dependents.new(upgradeable: [], pinned: [], skipped: [])
-    cask = Cask::CaskLoader.from_path(cask_path("local-caffeine"))
-    cask_installer = instance_double(Cask::Installer)
-    download_queue = instance_double(Homebrew::DownloadQueue, fetch: nil, shutdown: nil, failed_downloads: [])
-    reinstall_context = Homebrew::Reinstall::InstallationContext.new(
-      formula_installer:,
+  sig { params(formula: Formula).returns(Homebrew::Reinstall::InstallationContext) }
+  def installation_context(formula)
+    Homebrew::Reinstall::InstallationContext.new(
+      formula_installer: FormulaInstaller.new(formula),
       formula:,
       keg:               nil,
       options:           Options.create([]),
     )
-
-    allow(cmd.args.named).to receive(:to_formulae_and_casks_and_unavailable)
-      .with(method: :resolve)
-      .and_return([formula, cask])
-    allow(formula).to receive(:latest_formula).and_return(formula)
-    allow(Migrator).to receive(:migrate_if_needed)
-    allow(Homebrew::Install).to receive(:perform_preinstall_checks_once)
-    allow(Homebrew::Reinstall).to receive(:build_install_context).and_return(reinstall_context)
-    allow(Homebrew::Install).to receive(:ask_formulae)
-    allow(Homebrew::Install).to receive_messages(enqueue_formulae:        [formula_installer],
-                                                 enqueue_cask_installers: [cask_installer])
-    allow(Homebrew::Install).to receive(:fetch_cask_dependencies)
-    expect(Cask::Installer).to receive(:new).with(cask, hash_including(adopt: true)).and_return(cask_installer)
-    allow(Homebrew::Reinstall).to receive(:reinstall_formula)
-    allow(Homebrew::Upgrade).to receive_messages(dependants: dependants, upgrade_dependents: [])
-    expect(Cask::Reinstall).to receive(:reinstall_casks) do |reinstalled_cask, cask_installers:, adopt:, **|
-      expect([reinstalled_cask, cask_installers, adopt]).to eq([cask, [cask_installer], true])
-      [cask]
-    end
-    allow(Homebrew::Cleanup).to receive_messages(install_clean!: nil, periodic_clean!: nil)
-    allow(Homebrew.messages).to receive(:display_messages)
-
-    expect(Homebrew::Install).to receive(:ask_casks)
-      .with([cask], action: "reinstallation", skip_cask_deps: false)
-      .ordered
-    expect(Homebrew::DownloadQueue).to receive(:new).ordered.and_return(download_queue)
-    expect(download_queue).to receive(:fetch)
-      .with(heading: "Fetching downloads for: testball and local-caffeine")
-      .ordered
-
-    cmd.run
   end
 
-  it "starts formula prelude fetches before dependant checks when not asking" do
-    cmd = described_class.new(["--yes", "testball"])
-    download_queue = instance_double(Homebrew::DownloadQueue, fetch: nil, shutdown: nil, failed_downloads: [])
-    formula = formula("testball") do
-      T.bind(self, T.class_of(Formula))
-      url "https://brew.sh/testball-0.1.tar.gz"
+  sig { params(cmd: Homebrew::Cmd::Reinstall, formulae: Formula, casks: T::Array[Cask::Cask]).returns(T::Array[Homebrew::Reinstall::InstallationContext]) }
+  def stub_reinstall_contexts(cmd, *formulae, casks: [])
+    stub_resolved_items(cmd, [*formulae, *casks])
+    contexts = formulae.map do |formula|
+      allow(formula).to receive(:latest_formula).and_return(formula)
+      installation_context(formula)
     end
-    formula_installer = FormulaInstaller.new(formula)
-    dependant = formula("dependant") do
-      T.bind(self, T.class_of(Formula))
-      url "https://brew.sh/dependant-0.1.tar.gz"
-    end
-    dependant_installer = FormulaInstaller.new(dependant)
-    dependants = Homebrew::Upgrade::Dependents.new(upgradeable: [dependant], pinned: [], skipped: [])
-    reinstall_context = Homebrew::Reinstall::InstallationContext.new(
-      formula_installer:,
-      formula:,
-      keg:               nil,
-      options:           Options.create([]),
-    )
-
-    allow(Homebrew::Trust).to receive(:trust_fully_qualified_items!)
-    allow(cmd.args.named).to receive(:to_formulae_and_casks_and_unavailable)
-      .with(method: :resolve)
-      .and_return([formula])
-    allow(formula).to receive_messages(latest_formula: formula, pinned?: false)
     allow(Migrator).to receive(:migrate_if_needed)
     allow(Homebrew::Install).to receive(:perform_preinstall_checks_once)
-    allow(Homebrew::Reinstall).to receive(:build_install_context).and_return(reinstall_context)
-    expect(Homebrew::DownloadQueue).to receive(:new).ordered.and_return(download_queue)
-    expect(formula_installer).to receive(:download_queue=).with(download_queue).ordered
-    expect(formula_installer).to receive(:prelude_fetch).ordered
-    expect(Homebrew::Upgrade).to receive(:dependants).ordered.and_return(dependants)
-    expect(Homebrew::Upgrade).to receive(:dependent_formula_installers)
-      .ordered
-      .and_return([dependant_installer])
-    expect(Homebrew::Install).to receive(:enqueue_formulae)
-      .with([formula_installer, dependant_installer], download_queue:)
-      .ordered
-      .and_return([formula_installer, dependant_installer])
-    expect(download_queue).to receive(:fetch).ordered
-    expect(download_queue).to receive(:shutdown).ordered
-    expect(Homebrew::Reinstall).to receive(:reinstall_formula).with(reinstall_context).ordered
-    expect(Homebrew::Upgrade).to receive(:upgrade_dependents) do |actual_dependants, _, **options|
-      expect(actual_dependants).to eq(dependants)
-      expect(options).to include(
-        cleanup:                       false,
-        prefetched_formula_installers: [dependant_installer],
-      )
-      [dependant]
-    end.ordered
-    expect(Homebrew::Cleanup).to receive(:install_clean!)
-      .with(formulae: [formula, dependant], casks: [])
-      .ordered
-    expect(Homebrew::Cleanup).to receive(:periodic_clean!).ordered
-    expect(Homebrew.messages).to receive(:display_messages)
-      .with(force_caveats: true, display_times: false)
-      .ordered
-
-    cmd.run
-  end
-
-  it "reinstalls the remaining formulae after one fails" do
-    cmd = described_class.new(["--yes", "one", "two"])
-    download_queue = instance_double(Homebrew::DownloadQueue, fetch: nil, shutdown: nil, failed_downloads: [])
-    dependants = Homebrew::Upgrade::Dependents.new(upgradeable: [], pinned: [], skipped: [])
-    contexts = %w[one two].map do |name|
-      formula = formula(name) do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/#{name}-0.1.tar.gz"
-      end
-      allow(formula).to receive_messages(latest_formula: formula, pinned?: false)
-      Homebrew::Reinstall::InstallationContext.new(
-        formula_installer: FormulaInstaller.new(formula),
-        formula:,
-        keg:               nil,
-        options:           Options.create([]),
-      )
-    end
-
-    allow(Homebrew::Trust).to receive(:trust_fully_qualified_items!)
-    allow(cmd.args.named).to receive(:to_formulae_and_casks_and_unavailable)
-      .with(method: :resolve)
-      .and_return(contexts.map(&:formula))
-    allow(Migrator).to receive(:migrate_if_needed)
-    allow(Homebrew::Install).to receive(:perform_preinstall_checks_once)
-    allow(Homebrew::DownloadQueue).to receive(:new).and_return(download_queue)
     allow(Homebrew::Reinstall).to receive(:build_install_context).and_return(*contexts)
     allow(Homebrew::Install).to receive(:enqueue_formulae).and_return(contexts.map(&:formula_installer))
-    allow(Homebrew::Reinstall).to receive(:reinstall_formula).with(contexts.fetch(0))
-                                                             .and_raise("gzip decompression failed")
-    allow(Homebrew::Cleanup).to receive_messages(install_clean!: nil, periodic_clean!: nil)
-    allow(Homebrew::Upgrade).to receive_messages(dependants:, upgrade_dependents: [])
-    allow(Homebrew.messages).to receive(:display_messages)
-
-    expect(Homebrew::Reinstall).to receive(:reinstall_formula).with(contexts.fetch(1))
-
-    expect { cmd.run }.to output(/Error: one: gzip decompression failed/).to_stderr
+    contexts
   end
 
-  it "reinstalls a Formula and Cask", :cask, :integration_test do
-    formula_name = "testball_bottle"
-    formula_prefix = HOMEBREW_CELLAR/formula_name/"0.1"
-    formula_bin = formula_prefix/"bin"
+  context "with formulae and casks to reinstall" do
+    sig { returns(Homebrew::Cmd::Reinstall) }
+    subject(:cmd) { described_class.new(["--adopt", "testball", "local-caffeine"]) }
 
-    setup_test_formula formula_name, tab_attributes: { installed_on_request: true }
-    Keg.new(formula_prefix).link
+    sig { returns(Cask::Cask) }
+    def cask = cask_installer.cask
 
-    expect(formula_bin).not_to exist
-    cask = Cask::CaskLoader.from_path(cask_path("local-caffeine"))
-    InstallHelper.stub_cask_installation(cask)
-
-    expect do
-      brew "reinstall", "--no-ask", "--appdir=#{Cask::Config::DEFAULT_DIRS_PATHNAMES[:appdir]}", formula_name,
-           "local-caffeine", "HOMEBREW_TEST_GENERIC_OS" => "1"
+    sig { returns(Cask::Installer) }
+    let(:cask_installer) do
+      instance_double(Cask::Installer, cask: Cask::CaskLoader.from_path(cask_path("local-caffeine")))
     end
-      .to output(/Reinstalling #{formula_name}/).to_stdout
-      .and output(/✔︎.*/m).to_stderr
-      .and be_a_success
-    expect(formula_bin).to exist
+
+    before do
+      formula = prefetch_formula("testball")
+      queue
+      stub_reinstall_contexts(cmd, formula, casks: [cask])
+      allow(Homebrew::Install)
+        .to receive_messages(ask_formulae: nil, enqueue_cask_installers: [cask_installer],
+                             fetch_cask_dependencies: nil)
+      allow(Cask::Installer).to receive(:new).and_return(cask_installer)
+      allow(Cask::Reinstall).to receive(:reinstall_casks).and_return([cask])
+    end
+
+    it "passes the adopting installer to the reinstall", :aggregate_failures do
+      expect(Cask::Installer).to receive(:new).with(cask, hash_including(adopt: true)).and_return(cask_installer)
+      expect(Cask::Reinstall).to receive(:reinstall_casks)
+        .with(cask, hash_including(cask_installers: [cask_installer], adopt: true))
+        .and_return([cask])
+      cmd.run
+    end
+
+    it "asks for casks before shared prefetch", :aggregate_failures do
+      expect(Homebrew::Install).to receive(:ask_casks).with([cask], action:         "reinstallation",
+                                                                    skip_cask_deps: false).ordered
+      expect(Homebrew::DownloadQueue).to receive(:new).ordered.and_return(queue)
+      expect(queue).to receive(:fetch).with(heading: "Fetching downloads for: testball and local-caffeine").ordered
+
+      cmd.run
+    end
+  end
+
+  context "without prompting" do
+    sig { returns(Homebrew::Cmd::Reinstall) }
+    subject(:cmd) { described_class.new(["--yes", "testball"]) }
+
+    sig { returns(Homebrew::Reinstall::InstallationContext) }
+    let(:reinstall_context) do
+      test_formula = prefetch_formula("testball")
+      allow(test_formula).to receive(:pinned?).and_return(false)
+      stub_reinstall_contexts(cmd, test_formula).fetch(0)
+    end
+
+    it "starts formula prelude fetches before dependant checks", :aggregate_failures do
+      dependants = Homebrew::Upgrade::Dependents.new(upgradeable: [dependant_installer.formula], pinned: [],
+                                                     skipped: [])
+      expect_dependant_prefetch(reinstall_context.formula_installer, dependant_installer, dependants)
+      expect(Homebrew::Reinstall).to receive(:reinstall_formula).with(reinstall_context).ordered
+      expect_dependant_upgrade(dependants, dependant_installer, reinstall_context.formula_installer.formula)
+
+      cmd.run
+    end
+  end
+
+  context "with a failed formula" do
+    sig { returns(Homebrew::Cmd::Reinstall) }
+    subject(:cmd) { described_class.new(["--yes", "one", "two"]) }
+
+    sig { returns(T::Array[Homebrew::Reinstall::InstallationContext]) }
+    let(:contexts) do
+      formulae = %w[one two].map { |name| prefetch_formula(name) }
+      formulae.each { |formula| allow(formula).to receive(:pinned?).and_return(false) }
+      stub_reinstall_contexts(cmd, *formulae)
+    end
+
+    before do
+      queue
+      contexts
+      allow(Homebrew::DownloadQueue).to receive(:new).and_return(queue)
+      allow(Homebrew::Reinstall).to receive(:reinstall_formula).with(contexts.fetch(0))
+                                                               .and_raise("gzip decompression failed")
+    end
+
+    it "reinstalls the remaining formulae", :aggregate_failures do
+      expect(Homebrew::Reinstall).to receive(:reinstall_formula).with(contexts.fetch(1))
+
+      expect { cmd.run }.to output(/Error: one: gzip decompression failed/).to_stderr
+    end
+  end
+
+  context "with a linked formula and an installed cask" do
+    sig { returns(String) }
+    def formula_name = "testball_bottle"
+
+    sig { returns(Pathname) }
+    def formula_prefix = HOMEBREW_CELLAR/formula_name/"0.1"
+
+    sig { returns(Pathname) }
+    def formula_bin = formula_prefix/"bin"
+
+    before do
+      setup_test_formula formula_name, tab_attributes: { installed_on_request: true }
+      Keg.new(formula_prefix).link
+      InstallHelper.stub_cask_installation(Cask::CaskLoader.from_path(cask_path("local-caffeine")))
+    end
+
+    sig { returns(T::Array[String]) }
+    let(:reinstall_args) do
+      ["--no-ask", "--appdir=#{Cask::Config::DEFAULT_DIRS_PATHNAMES[:appdir]}", formula_name, "local-caffeine"]
+    end
+
+    it "reinstalls both", :aggregate_failures, :cask, :integration_test do
+      expect(formula_bin).not_to exist
+      expect { brew "reinstall", *reinstall_args, "HOMEBREW_TEST_GENERIC_OS" => "1" }
+        .to output(/Reinstalling #{formula_name}/).to_stdout.and output(/✔︎.*/m).to_stderr.and be_a_success
+      expect(formula_bin).to exist
+    end
   end
 end

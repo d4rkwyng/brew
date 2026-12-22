@@ -22,10 +22,9 @@ RSpec.describe Cask::Artifact::Zap, :cask do
   end
 
   describe "directive dispatch when using :rmdir" do
-    subject(:artifact) { cask.artifacts.find { |a| a.is_a?(described_class) } }
+    subject(:artifact) { Cask::CaskLoader.from_path(cask_path("with-zap-rmdir")).artifacts.find { |a| a.is_a?(described_class) } }
 
     let(:fake_system_command) { NeverSudoSystemCommand }
-    let(:cask) { Cask::CaskLoader.from_path(cask_path("with-zap-rmdir")) }
     let(:empty_directory) { Pathname.new("#{TEST_TMPDIR}/empty_directory_path") }
     let(:empty_directory_tree) { empty_directory.join("nested", "empty_directory_path") }
     let(:ds_store) { empty_directory.join(".DS_Store") }
@@ -39,7 +38,7 @@ RSpec.describe Cask::Artifact::Zap, :cask do
       FileUtils.rm_rf empty_directory
     end
 
-    it "is supported" do
+    it "is supported", :aggregate_failures do
       expect(empty_directory_tree).to exist
       expect(ds_store).to exist
 
@@ -60,7 +59,7 @@ RSpec.describe Cask::Artifact::Zap, :cask do
 
       after { FileUtils.rm_rf target }
 
-      it "leaves the link and its target alone" do
+      it "leaves the link and its target alone", :aggregate_failures do
         expect do
           described_class.dispatch_directives([artifact], command: fake_system_command, deferred: true)
         end.not_to raise_error

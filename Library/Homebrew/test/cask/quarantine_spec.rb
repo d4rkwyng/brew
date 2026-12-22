@@ -57,18 +57,15 @@ RSpec.describe Cask::Quarantine do
 
     it "uses FFI quarantine support when xattr works" do
       allow(klass).to receive(:xattr).and_return(Pathname("/usr/bin/xattr"))
-      allow(klass).to receive(:system_command)
-        .with(Pathname("/usr/bin/xattr"), args: ["-h"], print_stderr: false)
-        .and_return(instance_double(SystemCommand::Result, success?: true))
+      allow(klass).to receive(:system_command).with(Pathname("/usr/bin/xattr"), args: ["-h"], print_stderr: false)
+                                              .and_return(instance_double(SystemCommand::Result, success?: true))
 
-      with_env(HOMEBREW_DEVELOPER: nil) do
-        expect(klass.available?).to be(true)
-      end
+      with_env(HOMEBREW_DEVELOPER: nil) { expect(klass.available?).to be(true) }
     end
   end
 
   describe ".cask!", :needs_macos do
-    let(:cask) do
+    subject(:cask) do
       instance_double(
         Cask::Cask,
         url:      "https://example.com/download",
@@ -76,27 +73,29 @@ RSpec.describe Cask::Quarantine do
       )
     end
 
-    it "sets the quarantine attribute on a file in a temporary directory" do
-      mktmpdir do |tmpdir|
-        download_path = tmpdir/"Test.dmg"
+    context "with a temporary download" do
+      let(:download_path) { mktmpdir/"Test.dmg" }
+
+      before do
         download_path.write("test")
+        ENV.delete("HOMEBREW_DEVELOPER")
+      end
 
+      it "sets the quarantine attribute", :aggregate_failures do
         expect(klass.status(download_path)).to eq("")
-
-        with_env(HOMEBREW_DEVELOPER: nil) do
-          klass.cask!(cask:, download_path:)
-        end
-
-        expect(klass.status(download_path)).to match(
-          /\A[0-9a-f]{4};[0-9a-f]+;(?:Homebrew\\x20Cask)?;[0-9A-F-]{36}\z/i,
-        )
+        klass.cask!(cask:, download_path:)
+        expect(klass.status(download_path))
+          .to match(/\A[0-9a-f]{4};[0-9a-f]+;(?:Homebrew\\x20Cask)?;[0-9A-F-]{36}\z/i)
       end
     end
 
-    it "raises when the quarantine properties cannot be written" do
-      mktmpdir do |tmpdir|
-        download_path = tmpdir/"missing.dmg"
+    context "when quarantine properties cannot be written" do
+      let(:download_path) do
+        tmpdir = mktmpdir
+        tmpdir/"missing.dmg"
+      end
 
+      it "raises an error" do
         expect do
           with_env(HOMEBREW_DEVELOPER: nil) do
             klass.cask!(cask:, download_path:)
@@ -105,47 +104,56 @@ RSpec.describe Cask::Quarantine do
       end
     end
 
-    it "uses FFI quarantining by default" do
-      require "os/mac/ffi"
+    context "with macOS Launch Services available" do
+      def download_path = Pathname("/tmp/Test.dmg")
 
-      download_path = Pathname("/tmp/Test.dmg")
-      path = instance_double(Fiddle::Pointer, null?: false)
-      url = instance_double(Fiddle::Pointer, null?: false)
-      agent_name = instance_double(Fiddle::Pointer, null?: false)
-      data_url = instance_double(Fiddle::Pointer, null?: false)
-      origin_url = instance_double(Fiddle::Pointer, null?: false)
-      dictionary = instance_double(Fiddle::Pointer, null?: false)
-      quarantine_properties_key = instance_double(Fiddle::Pointer)
+      let(:quarantine_properties_key) { instance_double(Fiddle::Pointer) }
 
-      allow(klass).to receive(:detect).with(download_path).and_return(false)
-      allow(MacOS::FFI::CoreFoundation).to receive(:release)
-      allow(MacOS::FFI::CoreFoundation).to receive(:string_create).with(download_path.to_s).and_return(path)
-      allow(MacOS::FFI::CoreFoundation).to receive(:url_create_with_file_system_path).with(path).and_return(url)
-      allow(MacOS::FFI::CoreFoundation).to receive(:string_create).with("Homebrew Cask").and_return(agent_name)
-      allow(MacOS::FFI::CoreFoundation).to receive(:string_create).with("https://example.com/download")
-                                                                  .and_return(data_url)
-      allow(MacOS::FFI::CoreFoundation).to receive(:string_create).with("https://example.com")
-                                                                  .and_return(origin_url)
-      allow(MacOS::FFI::LaunchServices).to receive_messages(
-        quarantine_agent_name_key:    instance_double(Fiddle::Pointer),
-        quarantine_type_key:          instance_double(Fiddle::Pointer),
-        quarantine_type_web_download: instance_double(Fiddle::Pointer),
-        quarantine_data_url_key:      instance_double(Fiddle::Pointer),
-        quarantine_origin_url_key:    instance_double(Fiddle::Pointer),
-      )
-      expect(MacOS::FFI::CoreFoundation).to receive(:dictionary_create).with({
-        MacOS::FFI::LaunchServices.quarantine_agent_name_key => agent_name,
-        MacOS::FFI::LaunchServices.quarantine_type_key       => MacOS::FFI::LaunchServices.quarantine_type_web_download,
-        MacOS::FFI::LaunchServices.quarantine_data_url_key   => data_url,
-        MacOS::FFI::LaunchServices.quarantine_origin_url_key => origin_url,
-      }).and_return(dictionary)
-      allow(MacOS::FFI::CoreFoundation).to receive(:url_quarantine_properties_key)
-        .and_return(quarantine_properties_key)
-      expect(MacOS::FFI::CoreFoundation).to receive(:url_set_resource_property_for_key)
-        .with(url, quarantine_properties_key, dictionary)
-        .and_return(true)
+      let(:url) { instance_double(Fiddle::Pointer, null?: false) }
 
-      with_env(HOMEBREW_DEVELOPER: nil) do
+      let(:dictionary) { instance_double(Fiddle::Pointer, null?: false) }
+
+      let(:properties) do
+        path, agent_name, data_url, origin_url = Array.new(4) { instance_double(Fiddle::Pointer, null?: false) }
+        {
+          download_path.to_s             => path,
+          "Homebrew Cask"                => agent_name,
+          "https://example.com/download" => data_url,
+          "https://example.com"          => origin_url,
+        }.each do |string, pointer|
+          allow(MacOS::FFI::CoreFoundation).to receive(:string_create).with(string).and_return(pointer)
+        end
+        allow(MacOS::FFI::CoreFoundation).to receive(:url_create_with_file_system_path).with(path).and_return(url)
+        {
+          MacOS::FFI::LaunchServices.quarantine_agent_name_key => agent_name,
+          MacOS::FFI::LaunchServices.quarantine_type_key       => MacOS::FFI::LaunchServices.quarantine_type_web_download,
+          MacOS::FFI::LaunchServices.quarantine_data_url_key   => data_url,
+          MacOS::FFI::LaunchServices.quarantine_origin_url_key => origin_url,
+        }
+      end
+
+      before do
+        require "os/mac/ffi"
+        allow(klass).to receive(:detect).with(download_path).and_return(false)
+        allow(MacOS::FFI::CoreFoundation).to receive_messages(
+          release: nil, url_quarantine_properties_key: quarantine_properties_key,
+        )
+        allow(MacOS::FFI::LaunchServices).to receive_messages(
+          quarantine_agent_name_key:    instance_double(Fiddle::Pointer),
+          quarantine_type_key:          instance_double(Fiddle::Pointer),
+          quarantine_type_web_download: instance_double(Fiddle::Pointer),
+          quarantine_data_url_key:      instance_double(Fiddle::Pointer),
+          quarantine_origin_url_key:    instance_double(Fiddle::Pointer),
+        )
+
+        ENV.delete("HOMEBREW_DEVELOPER")
+      end
+
+      it "uses FFI quarantining by default", :aggregate_failures do
+        expect(MacOS::FFI::CoreFoundation).to receive(:dictionary_create).with(properties).and_return(dictionary)
+        expect(MacOS::FFI::CoreFoundation).to receive(:url_set_resource_property_for_key)
+          .with(url, quarantine_properties_key, dictionary)
+          .and_return(true)
         klass.cask!(cask:, download_path:)
       end
     end
@@ -179,50 +187,62 @@ RSpec.describe Cask::Quarantine do
   end
 
   describe ".copy_xattrs", :needs_macos do
-    it "uses FFI when the destination is writable" do
-      require "os/mac/ffi"
+    context "when the destination is writable" do
+      let(:source) { Pathname("/tmp/Source.app") }
 
-      source = Pathname("/tmp/Source.app")
-      destination = Pathname("/tmp/Destination.app")
-      command = class_double(SystemCommand)
+      before { require "os/mac/ffi" }
 
-      allow(destination).to receive(:writable?).and_return(true)
-      expect(MacOS::FFI).to receive(:copy_xattrs).with(source.to_s, destination.to_s)
+      it "uses FFI" do
+        destination = Pathname("/tmp/Destination.app")
+        command = class_double(SystemCommand)
 
-      with_env(HOMEBREW_DEVELOPER: nil) do
-        klass.copy_xattrs(source, destination, command:)
+        allow(destination).to receive(:writable?).and_return(true)
+        expect(MacOS::FFI).to receive(:copy_xattrs).with(source.to_s, destination.to_s)
+
+        with_env(HOMEBREW_DEVELOPER: nil) { klass.copy_xattrs(source, destination, command:) }
       end
     end
 
-    it "starts the helper with an isolated environment and optional elevation" do
-      require "os/mac/ffi"
+    context "with an isolated environment and optional elevation" do
+      let(:source) { Pathname("/tmp/Source.app") }
 
-      source = Pathname("/tmp/Source.app")
-      destination = Pathname("/tmp/Destination.app")
-      command = class_double(SystemCommand)
-      allow(destination).to receive(:writable?).and_return(false)
-      expect(command).to receive(:run!).with(
-        "/usr/bin/env",
-        args: [
-          "-i", "HOMEBREW_BUNDLER_VERSION=#{HOMEBREW_BUNDLER_VERSION}", *HOMEBREW_RUBY_EXEC_ARGS,
-          OS::Mac::Cask::Quarantine::COPY_XATTRS_SCRIPT,
-          source,
-          destination
-        ],
-        sudo: nil,
-      )
+      let(:destination) { Pathname("/tmp/Destination.app") }
 
-      with_env(HOMEBREW_DEVELOPER: nil) do
-        klass.copy_xattrs(source, destination, command:)
+      let(:command) { class_double(SystemCommand) }
+
+      before do
+        require "os/mac/ffi"
+
+        command
+        allow(destination).to receive(:writable?).and_return(false)
+      end
+
+      it "starts the helper" do
+        expect(command).to receive(:run!).with(
+          "/usr/bin/env",
+          args: [
+            "-i", "HOMEBREW_BUNDLER_VERSION=#{HOMEBREW_BUNDLER_VERSION}", *HOMEBREW_RUBY_EXEC_ARGS,
+            OS::Mac::Cask::Quarantine::COPY_XATTRS_SCRIPT,
+            source,
+            destination
+          ],
+          sudo: nil,
+        )
+
+        with_env(HOMEBREW_DEVELOPER: nil) { klass.copy_xattrs(source, destination, command:) }
       end
     end
 
-    it "copies extended attributes without an inherited Bundler version" do
-      require "os/mac/ffi"
+    context "without an inherited Bundler version" do
+      let(:tmpdir) { mktmpdir }
 
-      mktmpdir do |tmpdir|
+      let(:destination) { tmpdir/"destination" }
+
+      before do
+        require "os/mac/ffi"
+
         source = tmpdir/"source"
-        destination = tmpdir/"destination"
+        destination
         source.write("source")
         destination.write("destination")
         MacOS::FFI.set_xattr(source.to_s, "com.homebrew.test.source", "source")
@@ -231,7 +251,9 @@ RSpec.describe Cask::Quarantine do
         ENV.delete("HOMEBREW_BUNDLER_VERSION")
         ENV["HOMEBREW_NO_SUDO"] = "1"
         klass.copy_xattrs(source, destination, command: SystemCommand)
+      end
 
+      it "copies extended attributes" do
         expect(MacOS::FFI.get_xattr(destination.to_s, "com.homebrew.test.source")).to eq("source")
       end
     end
@@ -265,46 +287,52 @@ RSpec.describe Cask::Quarantine do
   end
 
   describe ".inherit_user_approval!" do
-    let(:file) { Pathname("/tmp/Test.app") }
+    def file = Pathname("/tmp/Test.app")
     let(:xattr) { Pathname("/usr/bin/xattr") }
 
-    it "sets the user approval flag while preserving the quarantine metadata" do
-      allow(klass).to receive_messages(
-        detect: true,
-        status: "0381;6a51855d;;3C86362A-29CA-4D55-90E7-A6621B9CC78D",
-        xattr:,
-      )
-      expect(klass).to receive(:system_command).with(
-        "/usr/bin/xargs",
-        args:         [
-          "-0",
-          "--",
-          xattr,
-          "-w",
-          Cask::Quarantine::QUARANTINE_ATTRIBUTE,
-          "03c1;6a51855d;;3C86362A-29CA-4D55-90E7-A6621B9CC78D",
-        ],
-        input:        file.to_s,
-        print_stderr: false,
-      ).and_return(instance_double(SystemCommand::Result, success?: true))
+    context "with existing quarantine metadata" do
+      before do
+        allow(klass)
+          .to receive_messages(detect: true, status: "0381;6a51855d;;3C86362A-29CA-4D55-90E7-A6621B9CC78D", xattr:)
+      end
 
-      klass.inherit_user_approval!(download_path: file)
+      it "sets the user approval flag and preserves the metadata" do
+        expect(klass).to receive(:system_command).with(
+          "/usr/bin/xargs",
+          args:         [
+            "-0",
+            "--",
+            xattr,
+            "-w",
+            Cask::Quarantine::QUARANTINE_ATTRIBUTE,
+            "03c1;6a51855d;;3C86362A-29CA-4D55-90E7-A6621B9CC78D",
+          ],
+          input:        file.to_s,
+          print_stderr: false,
+        ).and_return(instance_double(SystemCommand::Result, success?: true))
+
+        klass.inherit_user_approval!(download_path: file)
+      end
     end
 
-    it "inherits approval for nested helpers only within the literal app path" do
-      mktmpdir do |tmpdir|
-        app = tmpdir/"Test?.app"
-        helper = app/"Contents/Resources/Copied Helper.app"
+    context "for nested helpers only within the literal app path" do
+      let(:tmpdir) { mktmpdir }
+
+      let(:app) { tmpdir/"Test?.app" }
+
+      let(:helper) { app/"Contents/Resources/Copied Helper.app" }
+
+      before do
         (helper/"Contents/MacOS").mkpath
         FileUtils.touch helper/"Contents/MacOS/Helper"
         (helper/"external").make_symlink(tmpdir)
         (tmpdir/"TestX.app/Contents").mkpath
 
-        allow(klass).to receive_messages(
-          detect: true,
-          status: "0381;6a51855d;;3C86362A-29CA-4D55-90E7-A6621B9CC78D",
-          xattr:,
-        )
+        allow(klass)
+          .to receive_messages(detect: true, status: "0381;6a51855d;;3C86362A-29CA-4D55-90E7-A6621B9CC78D", xattr:)
+      end
+
+      it "inherits approval" do
         expect(klass).to receive(:system_command).with(
           "/usr/bin/xargs",
           args:         [
@@ -338,7 +366,7 @@ RSpec.describe Cask::Quarantine do
       'identifier "sh.brew.test-app" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"'
     end
 
-    it "returns the validated designated requirement without invoking codesign" do
+    it "returns the validated designated requirement without invoking codesign", :aggregate_failures do
       allow(MacOS::FFI::Security).to receive(:designated_requirement).with(file.to_s).and_return(requirement)
       expect(klass).not_to receive(:system_command)
 
@@ -357,7 +385,7 @@ RSpec.describe Cask::Quarantine do
     let(:requirement) { 'identifier "sh.brew.test-app" and anchor apple' }
     let(:identity) { Cask::Quarantine::SigningIdentity.new(requirement:) }
 
-    it "checks the new app against the previous version's designated requirement" do
+    it "checks the new app against the previous version's designated requirement", :aggregate_failures do
       expect(MacOS::FFI::Security).to receive(:requirement_match).with(file.to_s, requirement).and_return(true)
 
       expect(klass.signing_identity_match(file, identity)).to be(true)

@@ -362,7 +362,6 @@ module Homebrew
              !dep.uses_from_macos? &&
              dep_f.keg_only? &&
              dep_f.keg_only_reason.provided_by_macos? &&
-             dep_f.keg_only_reason.applicable? &&
              formula.requirements.none?(LinuxRequirement) &&
              !formula.tap&.audit_exception(:provided_by_macos_depends_on_allowlist, dep.name)
             new_formula_problem(
@@ -436,10 +435,10 @@ module Homebrew
           # we want to allow uses_from_macos for aliases but not bare dependencies.
           # we also allow `pkg-config` for backwards compatibility in external taps.
           if self.class.aliases.include?(dep.name) && !dep.uses_from_macos? && (dep.name != "pkg-config" || @core_tap)
-            problem "Dependency '#{dep.name}' is an alias; use the canonical name '#{dep.to_formula.full_name}'."
+            problem "Dependency '#{dep.name}' is an alias; use the canonical name '#{dep_f.full_name}'."
           end
 
-          if dep.tags.include?(:recommended) || dep.tags.include?(:optional)
+          if dep.tags.intersect?([:recommended, :optional])
             problem "Formulae in homebrew/core should not have optional or recommended dependencies"
           end
 
@@ -466,29 +465,24 @@ module Homebrew
       # This will allow us to migrate dependents of formulae like Python or OpenSSL
       # gradually over separate PRs which target a *-staging branch. See:
       #   https://github.com/Homebrew/homebrew-core/pull/134260
-      ignore_formula_conflict, staging_formula =
-        if @tap_audit && (github_event_path = ENV.fetch("GITHUB_EVENT_PATH", nil)).present?
-          event_payload = JSON.parse(File.read(github_event_path))
-          base_info = event_payload.dig("pull_request", "base").to_h # handle `nil`
-
-          # We need to read the head ref from `GITHUB_EVENT_PATH` because
-          # `git branch --show-current` returns the default branch on PR branches.
-          staging_branch = base_info["ref"]&.end_with?("-staging")
-          homebrew_owned_repo = base_info.dig("repo", "owner", "login") == "Homebrew"
-          homebrew_core_pr = base_info.dig("repo", "name") == "homebrew-core"
+      if @tap_audit && (github_event_path = ENV.fetch("GITHUB_EVENT_PATH", nil)).present?
+        # Read the base ref from `GITHUB_EVENT_PATH` because
+        # `git branch --show-current` returns the default branch on PR branches.
+        base = JSON.parse(File.read(github_event_path)).dig("pull_request", "base").to_h
+        ref = base["ref"].to_s
+        if ref.end_with?("-staging") && base.dig("repo", "owner", "login") == "Homebrew" &&
+           base.dig("repo", "name") == "homebrew-core"
           # Support staging branches named `formula-staging` or `formula@version-staging`.
-          base_formula = base_info["ref"]&.split(/-|@/, 2)&.first
-
-          [staging_branch && homebrew_owned_repo && homebrew_core_pr, base_formula]
+          staging_formula = ref.split(/-|@/, 2).first
         end
+      end
 
-      recursive_runtime_formulae = formula.runtime_formula_dependencies(undeclared: false)
       version_hash = {}
       version_conflicts = Set.new
-      recursive_runtime_formulae.each do |f|
+      formula.runtime_formula_dependencies(undeclared: false).each do |f|
         name = f.name
-        unversioned_name = name.split("@").fetch(0)
-        next if ignore_formula_conflict && unversioned_name == staging_formula
+        unversioned_name = name.partition("@").first
+        next if unversioned_name == staging_formula
         # Allow use of the full versioned name (e.g. `python@3.99`) or an unversioned alias (`python`).
         next if formula.tap&.audit_exception :versioned_formula_dependent_conflicts_allowlist, name
         next if formula.tap&.audit_exception :versioned_formula_dependent_conflicts_allowlist, unversioned_name
@@ -931,10 +925,7 @@ module Homebrew
       if throttle_days.nil? &&
          !throttle_rate.nil? &&
          !Livecheck.throttle_allows_bump?(formula, stable.version, throttle_rate:, throttle_days:)
-        throttle_items = []
-        throttle_items << "#{throttle_rate} releases on multiples of #{throttle_rate}" if throttle_rate
-
-        problem "Should only be updated every #{throttle_items.join(" or ")}"
+        problem "Should only be updated every #{throttle_rate} releases on multiples of #{throttle_rate}"
       end
 
       case url
@@ -1051,7 +1042,7 @@ module Homebrew
       revision_increment = current_revision - previous_revision.to_i
       return if revision_increment != 1
 
-      dependency_names = formula.recursive_dependencies.map(&:name)
+      dependency_names = formula.runtime_dependencies(read_from_tab: false, undeclared: false).map(&:name)
       return if dependency_names.empty?
 
       changed_dependency_paths = changed_formulae_paths(tap, only_names: dependency_names)
@@ -1117,8 +1108,8 @@ module Homebrew
         changed_formula = Formulary.from_tap_path(path)
         next if changed_formula.name == formula.name
 
-        dependencies = changed_formula.recursive_dependencies.map(&:name)
-        # Only formulae that depend (recursively) on the audited formula can justify the bump.
+        dependencies = changed_formula.runtime_dependencies(read_from_tab: false, undeclared: false).map(&:name)
+        # Only formulae that need the audited formula at runtime (recursively) can justify the bump.
         next unless dependencies.include?(formula.name)
 
         _, base_ref_dependent_version_info = committed_version_info(formula: changed_formula)
@@ -1131,9 +1122,9 @@ module Homebrew
       return if dependent_revision_bumps.any?
 
       problem "`compatibility_version` increased from #{previous_compatibility_version} to " \
-              "#{current_compatibility_version} but no recursive dependent formulae increased " \
+              "#{current_compatibility_version} but no recursive runtime dependent formulae increased " \
               "`revision` by 1 in this PR. Only bump `compatibility_version` when at least one recursive " \
-              "dependent needs a `revision` bump. " \
+              "runtime dependent needs a `revision` bump. " \
               "See #{Formatter.url("https://docs.brew.sh/Formula-Cookbook#compatibility_version")}."
     end
 

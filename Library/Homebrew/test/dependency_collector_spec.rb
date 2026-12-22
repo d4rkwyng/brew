@@ -20,8 +20,7 @@ RSpec.describe DependencyCollector do
     specify "dependency creation" do
       collector.add "foo" => :build
       collector.add "bar" => ["--universal", :optional]
-      expect(find_dependency("foo")).to be_an_instance_of(Dependency)
-      expect(find_dependency("bar").tags.count).to eq(2)
+      expect([find_dependency("foo"), find_dependency("bar").tags.count]).to match([be_an_instance_of(Dependency), 2])
     end
 
     it "returns the created dependency" do
@@ -62,14 +61,19 @@ RSpec.describe DependencyCollector do
       expect(collector.add(resource)).to eq(Dependency.new("p7zip", [:build, :test, :implicit]))
     end
 
-    it "keeps test-only resource dependencies separate from cached build dependencies" do
-      resource = Resource.new
-      resource.url("https://brew.sh/build.7z")
-      collector.fetch(resource)
-      test_resource = Resource.new(test: true)
-      test_resource.url("https://brew.sh/test.7z")
+    context "with cached build dependencies" do
+      before do
+        resource = Resource.new
+        resource.url("https://brew.sh/build.7z")
+        collector.fetch(resource)
+      end
 
-      expect(collector.fetch(test_resource)).to eq(Dependency.new("p7zip", [:test, :implicit]))
+      it "keeps test-only resource dependencies separate" do
+        test_resource = Resource.new(test: true)
+        test_resource.url("https://brew.sh/test.7z")
+
+        expect(collector.fetch(test_resource)).to eq(Dependency.new("p7zip", [:test, :implicit]))
+      end
     end
 
     it "creates a resource dependency from a '.gz' URL" do

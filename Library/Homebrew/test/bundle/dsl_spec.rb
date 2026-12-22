@@ -38,31 +38,34 @@ RSpec.describe Homebrew::Bundle::Dsl do
         .and_return(false)
     end
 
-    it "processes input" do
+    it "keeps the global cask arguments and ordered entries with their options" do
       # Keep in sync with the README
-      expect(dsl.cask_arguments).to eql(appdir: "/Applications")
-      expect(dsl.entries[0].name).to eql("homebrew/cask")
-      expect(dsl.entries[1].name).to eql("telemachus/brew")
-      expect(dsl.entries[1].options).to eql(clone_target: "https://telemachus@bitbucket.org/telemachus/brew.git")
-      expect(dsl.entries[2].options).to eql(clone_target: "https://bitbucket.org/auto/update.git")
-      expect(dsl.entries[3].name).to eql("imagemagick")
-      expect(dsl.entries[4].name).to eql("mysql@5.6")
-      expect(dsl.entries[4].options).to eql(restart_service: true, link: true, conflicts_with: ["mysql"])
-      expect(dsl.entries[5].name).to eql("emacs")
-      expect(dsl.entries[5].options).to eql(args: ["with-cocoa", "with-gnutls"], link: :overwrite)
-      expect(dsl.entries[6].name).to eql("google-chrome")
-      expect(dsl.entries[7].name).to eql("java")
-      expect(dsl.entries[8].name).to eql("firefox")
-      expect(dsl.entries[8].options).to eql(args: { appdir: "~/my-apps/Applications" }, full_name: "firefox")
-      expect(dsl.entries[9].name).to eql("1Password")
-      expect(dsl.entries[9].options).to eql(id: 443_987_910)
-      expect(dsl.entries[10].name).to eql("GitHub.codespaces")
-      expect(dsl.entries[11].name).to eql("PowerToys")
-      expect(dsl.entries[11].options).to eql(id: "XP89DCGQ3K6VLD", source: "msstore")
-      expect(dsl.entries[12].name).to eql("github.com/charmbracelet/crush")
-      expect(dsl.entries[13].name).to eql("ripgrep")
-      expect(dsl.entries[14].name).to eql("mkdocs")
-      expect(dsl.entries[14].options).to eql(with: ["mkdocs-material<10"])
+      expect(dsl).to have_attributes(
+        cask_arguments: { appdir: "/Applications" },
+        entries:        [
+          have_attributes(name: "homebrew/cask"),
+          have_attributes(name:    "telemachus/brew",
+                          options: { clone_target: "https://telemachus@bitbucket.org/telemachus/brew.git" }),
+          have_attributes(name: "auto/update", options: { clone_target: "https://bitbucket.org/auto/update.git" }),
+          have_attributes(name: "imagemagick"),
+          have_attributes(
+            name:    "mysql@5.6",
+            options: { restart_service: true, link: true, conflicts_with: ["mysql"] },
+          ),
+          have_attributes(name: "emacs", options: { args: ["with-cocoa", "with-gnutls"], link: :overwrite }),
+          have_attributes(name: "google-chrome"),
+          have_attributes(name: "java"),
+          have_attributes(name:    "firefox",
+                          options: { args:      { appdir: "~/my-apps/Applications" },
+                                     full_name: "firefox" }),
+          have_attributes(name: "1Password", options: { id: 443_987_910 }),
+          have_attributes(name: "GitHub.codespaces"),
+          have_attributes(name: "PowerToys", options: { id: "XP89DCGQ3K6VLD", source: "msstore" }),
+          have_attributes(name: "github.com/charmbracelet/crush"),
+          have_attributes(name: "ripgrep"),
+          have_attributes(name: "mkdocs", options: { with: ["mkdocs-material<10"] }),
+        ],
+      )
     end
   end
 
@@ -90,34 +93,30 @@ RSpec.describe Homebrew::Bundle::Dsl do
   context "with flatpak entries" do
     it "processes flatpak without options" do
       dsl = dsl_from_string 'flatpak "org.gnome.Calculator"'
-      expect(dsl.entries[0].name).to eql("org.gnome.Calculator")
-      expect(dsl.entries[0].options[:remote]).to eql("flathub")
+      expect([dsl.entries[0].name, dsl.entries[0].options[:remote]]).to eql(["org.gnome.Calculator", "flathub"])
     end
 
     it "processes flatpak with remote option" do
       dsl = dsl_from_string 'flatpak "com.custom.App", remote: "custom-repo"'
-      expect(dsl.entries[0].name).to eql("com.custom.App")
-      expect(dsl.entries[0].options[:remote]).to eql("custom-repo")
+      expect([dsl.entries[0].name, dsl.entries[0].options[:remote]]).to eql(["com.custom.App", "custom-repo"])
     end
 
     it "processes flatpak with explicit flathub remote" do
       dsl = dsl_from_string 'flatpak "org.gnome.Calculator", remote: "flathub"'
-      expect(dsl.entries[0].name).to eql("org.gnome.Calculator")
-      expect(dsl.entries[0].options[:remote]).to eql("flathub")
+      expect([dsl.entries[0].name, dsl.entries[0].options[:remote]]).to eql(["org.gnome.Calculator", "flathub"])
     end
 
     it "processes flatpak with URL remote" do
       dsl = dsl_from_string 'flatpak "org.godotengine.Godot", remote: "https://dl.flathub.org/beta-repo/"'
-      expect(dsl.entries[0].name).to eql("org.godotengine.Godot")
-      expect(dsl.entries[0].options[:remote]).to eql("https://dl.flathub.org/beta-repo/")
+      expect([dsl.entries[0].name, dsl.entries[0].options[:remote]])
+        .to eql(["org.godotengine.Godot", "https://dl.flathub.org/beta-repo/"])
     end
   end
 
   context "with extension entries" do
     it "accepts positional option hashes for extensions" do
       dsl = dsl_from_string 'uv "mkdocs", { with: ["mkdocs-material<10"] }'
-      expect(dsl.entries[0].name).to eql("mkdocs")
-      expect(dsl.entries[0].options).to eql(with: ["mkdocs-material<10"])
+      expect(dsl.entries[0]).to have_attributes(name: eql("mkdocs"), options: eql({ with: ["mkdocs-material<10"] }))
     end
 
     it "accepts a uv source option" do
@@ -131,14 +130,14 @@ RSpec.describe Homebrew::Bundle::Dsl do
       expect { dsl_from_string "abcdef" }.to raise_error(RuntimeError)
     end
 
-    it "handles valid commands but with invalid options" do
+    it "handles valid commands but with invalid options", :aggregate_failures do
       expect { dsl_from_string "brew 1" }.to raise_error(RuntimeError)
       expect { dsl_from_string "cask 1" }.to raise_error(RuntimeError)
       expect { dsl_from_string "tap 1" }.to raise_error(RuntimeError)
       expect { dsl_from_string "cask_args ''" }.to raise_error(RuntimeError)
     end
 
-    it "errors on bad options" do
+    it "errors on bad options", :aggregate_failures do
       expect { dsl_from_string "brew 'foo', ['bad_option']" }.to raise_error(RuntimeError)
       expect { dsl_from_string "cask 'foo', ['bad_option']" }.to raise_error(RuntimeError)
       expect { dsl_from_string "tap 'foo', ['bad_clone_target']" }.to raise_error(RuntimeError)
@@ -151,53 +150,50 @@ RSpec.describe Homebrew::Bundle::Dsl do
       end.to raise_error(RuntimeError, /unknown options\(\[:with\]\) for go/)
     end
 
-    it "errors on invalid uv with options" do
-      expect do
-        dsl_from_string 'uv "mkdocs", with: "mkdocs-material<10"'
-      end.to raise_error(RuntimeError, /options\[:with\].*Array of String objects/)
-      expect do
-        dsl_from_string 'uv "mkdocs", with: [1]'
-      end.to raise_error(RuntimeError, /options\[:with\].*Array of String objects/)
-      expect do
-        dsl_from_string 'uv "mkdocs", with: false'
-      end.to raise_error(RuntimeError, /options\[:with\].*Array of String objects/)
+    test_each(['"mkdocs-material<10"', "[1]", "false"]) do |value|
+      it "rejects #{value} as the uv with option" do
+        expect { dsl_from_string %Q(uv "mkdocs", with: #{value}) }
+          .to raise_error(RuntimeError, /options\[:with\].*Array of String objects/)
+      end
     end
 
-    it "errors on invalid uv source options" do
-      expect do
-        dsl_from_string 'uv "ruff", source: 123'
-      end.to raise_error(RuntimeError, /options\[:source\].*String object/)
-      expect do
-        dsl_from_string 'uv "ruff", branch: "main"'
-      end.to raise_error(RuntimeError, /unknown options\(\[:branch\]\) for uv/)
+    it "errors on invalid uv source options", :aggregate_failures do
+      expect { dsl_from_string 'uv "ruff", source: 123' }
+        .to raise_error(RuntimeError, /options\[:source\].*String object/)
+      expect { dsl_from_string 'uv "ruff", branch: "main"' }
+        .to raise_error(RuntimeError, /unknown options\(\[:branch\]\) for uv/)
     end
 
-    it "errors on invalid winget options" do
-      expect do
-        dsl_from_string 'winget "PowerToys", id: 123'
-      end.to raise_error(RuntimeError, /options\[:id\].*String object/)
-      expect do
-        dsl_from_string 'winget "PowerToys", source: "chocolatey"'
-      end.to raise_error(RuntimeError, /options\[:source\].*one of/)
-      expect do
-        dsl_from_string 'winget "PowerToys", interactive: true'
-      end.to raise_error(RuntimeError, /unknown options\(\[:interactive\]\) for winget/)
-      expect do
-        dsl_from_string 'winget "PowerToys", elevated: true'
-      end.to raise_error(RuntimeError, /unknown options\(\[:elevated\]\) for winget/)
+    test_each_hash({
+      "id: 123"              => /options\[:id\].*String object/,
+      'source: "chocolatey"' => /options\[:source\].*one of/,
+      "interactive: true"    => /unknown options\(\[:interactive\]\) for winget/,
+      "elevated: true"       => /unknown options\(\[:elevated\]\) for winget/,
+    }) do |option, error|
+      it "rejects #{option} for winget" do
+        expect { dsl_from_string %Q(winget "PowerToys", #{option}) }.to raise_error(RuntimeError, error)
+      end
     end
   end
 
-  it ".sanitize_brew_name" do
-    expect(described_class.sanitize_brew_name("homebrew/homebrew/foo")).to eql("foo")
-    expect(described_class.sanitize_brew_name("homebrew/homebrew-bar/foo")).to eql("homebrew/bar/foo")
-    expect(described_class.sanitize_brew_name("homebrew/bar/foo")).to eql("homebrew/bar/foo")
-    expect(described_class.sanitize_brew_name("foo")).to eql("foo")
+  test_each([
+    ["homebrew/homebrew/foo", "foo"],
+    ["homebrew/homebrew-bar/foo", "homebrew/bar/foo"],
+    ["homebrew/bar/foo", "homebrew/bar/foo"],
+    ["foo", "foo"],
+  ]) do |input, expected|
+    it ".sanitize_brew_name for #{input.inspect}" do
+      expect(described_class.sanitize_brew_name(input)).to eql(expected)
+    end
   end
 
-  it ".sanitize_tap_name" do
-    expect(described_class.sanitize_tap_name("homebrew/homebrew-foo")).to eql("homebrew/foo")
-    expect(described_class.sanitize_tap_name("homebrew/foo")).to eql("homebrew/foo")
+  test_each([
+    ["homebrew/homebrew-foo", "homebrew/foo"],
+    ["homebrew/foo", "homebrew/foo"],
+  ]) do |input, expected|
+    it ".sanitize_tap_name for #{input.inspect}" do
+      expect(described_class.sanitize_tap_name(input)).to eql(expected)
+    end
   end
 
   test_each(["homebrew/homebrew/foo,bar", "user/homebrew-repo/foo,bar", "user/homebrew-repo/foo\nbar"]) do |name|
@@ -218,8 +214,12 @@ RSpec.describe Homebrew::Bundle::Dsl do
     expect(described_class.sanitize_brew_name("user/my-homebrew-repo/foo")).to eq("user/my-homebrew-repo/foo")
   end
 
-  it ".sanitize_cask_name" do
-    expect(described_class.sanitize_cask_name("homebrew/cask-versions/adoptopenjdk8")).to eql("adoptopenjdk8")
-    expect(described_class.sanitize_cask_name("adoptopenjdk8")).to eql("adoptopenjdk8")
+  test_each([
+    ["homebrew/cask-versions/adoptopenjdk8", "adoptopenjdk8"],
+    ["adoptopenjdk8", "adoptopenjdk8"],
+  ]) do |input, expected|
+    it ".sanitize_cask_name for #{input.inspect}" do
+      expect(described_class.sanitize_cask_name(input)).to eql(expected)
+    end
   end
 end

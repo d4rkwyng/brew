@@ -20,32 +20,30 @@ RSpec.describe Formatter do
     it "doesn't output columns if $stdout is not a TTY." do
       allow($stdout).to receive(:tty?).and_return(false)
       allow(Tty).to receive(:width).and_return(10)
-
-      expect(columns).to eq(
-        "aa\n" \
-        "bbb\n" \
-        "ccc\n" \
-        "dd\n",
-      )
+      expect(columns).to eq("aa\nbbb\nccc\ndd\n")
     end
 
     describe "$stdout is a TTY" do
-      it "outputs columns" do
-        allow($stdout).to receive(:tty?).and_return(true)
-        allow(Tty).to receive(:width).and_return(10)
-
-        expect(columns).to eq(
-          "aa    ccc\n" \
-          "bbb   dd\n",
-        )
-      end
-
       it "outputs only one line if everything fits" do
         allow($stdout).to receive(:tty?).and_return(true)
         allow(Tty).to receive(:width).and_return(20)
 
         expect(columns).to eq(
           "aa   bbb  ccc  dd\n",
+        )
+      end
+    end
+
+    describe "$stdout is a TTY with column output" do
+      before do
+        allow($stdout).to receive(:tty?).and_return(true)
+        allow(Tty).to receive(:width).and_return(10)
+      end
+
+      it "outputs columns" do
+        expect(columns).to eq(
+          "aa    ccc\n" \
+          "bbb   dd\n",
         )
       end
     end
@@ -195,21 +193,15 @@ RSpec.describe Formatter do
     end
 
     it "converts to KB for sizes >= 1000" do
-      size, unit = described_class.disk_usage_readable_size_unit(1500)
-      expect(unit).to eq("KB")
-      expect(size).to eq(1.5)
+      expect(described_class.disk_usage_readable_size_unit(1500)).to eq([1.5, "KB"])
     end
 
     it "converts to MB for sizes >= 1000000" do
-      size, unit = described_class.disk_usage_readable_size_unit(2_500_000)
-      expect(unit).to eq("MB")
-      expect(size).to eq(2.5)
+      expect(described_class.disk_usage_readable_size_unit(2_500_000)).to eq([2.5, "MB"])
     end
 
     it "converts to GB for sizes >= 1000000000" do
-      size, unit = described_class.disk_usage_readable_size_unit(3_500_000_000)
-      expect(unit).to eq("GB")
-      expect(size).to eq(3.5)
+      expect(described_class.disk_usage_readable_size_unit(3_500_000_000)).to eq([3.5, "GB"])
     end
 
     it "respects precision parameter" do
@@ -219,28 +211,33 @@ RSpec.describe Formatter do
   end
 
   describe ".disk_usage_readable" do
-    it "formats bytes as human-readable sizes" do
-      expect(described_class.disk_usage_readable(1)).to eq("1B")
-      expect(described_class.disk_usage_readable(999)).to eq("999B")
-      expect(described_class.disk_usage_readable(1000)).to eq("1KB")
-      expect(described_class.disk_usage_readable(1025)).to eq("1KB")
-      expect(described_class.disk_usage_readable(4_404_020)).to eq("4.4MB")
-      expect(described_class.disk_usage_readable(4_509_715_660)).to eq("4.5GB")
-    end
-
-    it "rounds before choosing the unit and dropping a trailing zero" do
-      expect(described_class.disk_usage_readable(1960)).to eq("2KB")
-      expect(described_class.disk_usage_readable(999_950)).to eq("1MB")
-      expect(described_class.disk_usage_readable(999_950_000)).to eq("1GB")
+    test_each([
+      [1, "1B"],
+      [999, "999B"],
+      [1000, "1KB"],
+      [1025, "1KB"],
+      [4_404_020, "4.4MB"],
+      [4_509_715_660, "4.5GB"],
+      [1960, "2KB"],
+      [999_950, "1MB"],
+      [999_950_000, "1GB"],
+    ]) do |input, expected|
+      it "formats #{input} bytes as #{expected}" do
+        expect(described_class.disk_usage_readable(input)).to eq(expected)
+      end
     end
   end
 
   describe ".number_readable" do
-    it "returns a string with thousands separators" do
-      expect(described_class.number_readable(1)).to eq("1")
-      expect(described_class.number_readable(1_000)).to eq("1,000")
-      expect(described_class.number_readable(1_000_000)).to eq("1,000,000")
-      expect(described_class.number_readable(-123_456)).to eq("-123,456")
+    test_each([
+      [1, "1"],
+      [1_000, "1,000"],
+      [1_000_000, "1,000,000"],
+      [-123_456, "-123,456"],
+    ]) do |input, expected|
+      it "returns a string with thousands separators for #{input.inspect}" do
+        expect(described_class.number_readable(input)).to eq(expected)
+      end
     end
   end
 

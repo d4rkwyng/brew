@@ -31,7 +31,7 @@ RSpec.describe UnpackStrategy::Tar do
       EOS
     end
 
-    it "preserves tar's original failure as the cause" do
+    it "preserves tar's original failure as the cause", :aggregate_failures do
       allow(strategy).to receive(:system_command!).and_raise(disk_space_error)
 
       expect { strategy.extract(to: unpack_dir) }.to raise_error(ExtractionDiskSpaceError) { |error|
@@ -52,7 +52,7 @@ RSpec.describe UnpackStrategy::Tar do
       expect { strategy.extract(to: unpack_dir) }.to raise_error(ExtractionDiskSpaceError)
     end
 
-    it "does not misreport a corrupt archive as insufficient disk space" do
+    it "does not misreport a corrupt archive as insufficient disk space", :aggregate_failures do
       error = ErrorDuringExecution.new(["tar"], status: 2,
                                                 output: [[:stderr, "tar: Unrecognized archive format\n"]])
       allow(strategy).to receive(:system_command!).and_raise(error)
@@ -69,21 +69,29 @@ RSpec.describe UnpackStrategy::Tar do
     end
   end
 
-  it "keeps decompression intermediates in the configured temporary directory" do
-    temporary_directory = mktmpdir
-    unpack_dir = mktmpdir
-    strategy = described_class.new(TEST_FIXTURE_DIR/"tarballs/testball-0.1.tbz", temporary_directory:)
-    allow(DependencyCollector).to receive(:tar_needs_bzip2_dependency?).and_return(true)
-    temporary_parents = []
-    allow(Dir).to receive(:mktmpdir).and_wrap_original do |original, *args, &block|
-      temporary_parents << Pathname(args.fetch(1)) if args.first.to_s.start_with?("homebrew-tar")
-      original.call(*args, &block)
+  context "with a configured temporary directory" do
+    let!(:temporary_directory) { mktmpdir }
+
+    let!(:unpack_dir) { mktmpdir }
+
+    let(:temporary_parents) { [] }
+
+    before do
+      strategy = described_class.new(TEST_FIXTURE_DIR/"tarballs/testball-0.1.tbz", temporary_directory:)
+      allow(DependencyCollector).to receive(:tar_needs_bzip2_dependency?).and_return(true)
+
+      allow(Dir).to receive(:mktmpdir).and_wrap_original do |original, *args, &block|
+        temporary_parents << Pathname(args.fetch(1)) if args.first.to_s.start_with?("homebrew-tar")
+        original.call(*args, &block)
+      end
+
+      strategy.extract(to: unpack_dir)
     end
 
-    strategy.extract(to: unpack_dir)
-
-    expect([temporary_parents, (unpack_dir/"test-0.1/libexec/NOOP").file?, temporary_directory.children])
-      .to eq([[temporary_directory], true, []])
+    it "keeps decompression intermediates in that directory" do
+      expect([temporary_parents, (unpack_dir/"test-0.1/libexec/NOOP").file?, temporary_directory.children])
+        .to eq([[temporary_directory], true, []])
+    end
   end
 
   context "when TAR archive is corrupted" do

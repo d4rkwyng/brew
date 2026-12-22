@@ -6,11 +6,6 @@ require "test/support/fixtures/testball"
 
 RSpec.describe TestRunnerFormula do
   let(:testball) { Testball.new }
-  let(:xcode_helper) { setup_test_runner_formula("xcode-helper", [:macos]) }
-  let(:linux_kernel_requirer) { setup_test_runner_formula("linux-kernel-requirer", [:linux]) }
-  let(:old_non_portable_software) { setup_test_runner_formula("old-non-portable-software", [{ arch: :x86_64 }]) }
-  let(:fancy_new_software) { setup_test_runner_formula("fancy-new-software", [{ arch: :arm64 }]) }
-  let(:needs_modern_compiler) { setup_test_runner_formula("needs-modern-compiler", [{ macos: :ventura }]) }
 
   describe "#initialize" do
     it "enables the Formulary factory cache" do
@@ -26,9 +21,10 @@ RSpec.describe TestRunnerFormula do
   end
 
   describe "#include_uninstalled" do
-    specify do
-      expect(described_class.new(testball).include_uninstalled).to be(false)
-      expect(described_class.new(testball, include_uninstalled: true).include_uninstalled).to be(true)
+    test_each([[{}, false], [{ include_uninstalled: true }, true]]) do |options, expected|
+      it "returns #{expected} with #{options}" do
+        expect(described_class.new(testball, **options).include_uninstalled).to be(expected)
+      end
     end
   end
 
@@ -41,22 +37,24 @@ RSpec.describe TestRunnerFormula do
   describe "#macos_only?" do
     context "when a formula requires macOS" do
       it "returns true" do
-        expect(described_class.new(xcode_helper).macos_only?).to be(true)
+        expect(runner_with(:macos).macos_only?).to be(true)
       end
     end
 
     context "when a formula does not require macOS" do
       it "returns false" do
-        expect(described_class.new(testball).macos_only?).to be(false)
-        expect(described_class.new(linux_kernel_requirer).macos_only?).to be(false)
-        expect(described_class.new(old_non_portable_software).macos_only?).to be(false)
-        expect(described_class.new(fancy_new_software).macos_only?).to be(false)
+        expect([
+          described_class.new(testball),
+          runner_with(:linux),
+          runner_with({ arch: :x86_64 }),
+          runner_with({ arch: :arm64 }),
+        ]).to all(have_attributes(macos_only?: be(false)))
       end
     end
 
     context "when a formula requires only a minimum version of macOS" do
       it "returns true" do
-        expect(described_class.new(needs_modern_compiler).macos_only?).to be(true)
+        expect(runner_with({ macos: :ventura }).macos_only?).to be(true)
       end
     end
   end
@@ -64,22 +62,24 @@ RSpec.describe TestRunnerFormula do
   describe "#macos_compatible?" do
     context "when a formula is compatible with macOS" do
       it "returns true" do
-        expect(described_class.new(testball).macos_compatible?).to be(true)
-        expect(described_class.new(xcode_helper).macos_compatible?).to be(true)
-        expect(described_class.new(old_non_portable_software).macos_compatible?).to be(true)
-        expect(described_class.new(fancy_new_software).macos_compatible?).to be(true)
+        expect([
+          described_class.new(testball),
+          runner_with(:macos),
+          runner_with({ arch: :x86_64 }),
+          runner_with({ arch: :arm64 }),
+        ]).to all(have_attributes(macos_compatible?: be(true)))
       end
     end
 
     context "when a formula requires only a minimum version of macOS" do
       it "returns false" do
-        expect(described_class.new(needs_modern_compiler).macos_compatible?).to be(true)
+        expect(runner_with({ macos: :ventura }).macos_compatible?).to be(true)
       end
     end
 
     context "when a formula is not compatible with macOS" do
       it "returns false" do
-        expect(described_class.new(linux_kernel_requirer).macos_compatible?).to be(false)
+        expect(runner_with(:linux).macos_compatible?).to be(false)
       end
     end
   end
@@ -87,17 +87,19 @@ RSpec.describe TestRunnerFormula do
   describe "#linux_only?" do
     context "when a formula requires Linux" do
       it "returns true" do
-        expect(described_class.new(linux_kernel_requirer).linux_only?).to be(true)
+        expect(runner_with(:linux).linux_only?).to be(true)
       end
     end
 
     context "when a formula does not require Linux" do
       it "returns false" do
-        expect(described_class.new(testball).linux_only?).to be(false)
-        expect(described_class.new(xcode_helper).linux_only?).to be(false)
-        expect(described_class.new(old_non_portable_software).linux_only?).to be(false)
-        expect(described_class.new(fancy_new_software).linux_only?).to be(false)
-        expect(described_class.new(needs_modern_compiler).linux_only?).to be(false)
+        expect([
+          described_class.new(testball),
+          runner_with(:macos),
+          runner_with({ arch: :x86_64 }),
+          runner_with({ arch: :arm64 }),
+          runner_with({ macos: :ventura }),
+        ]).to all(have_attributes(linux_only?: be(false)))
       end
     end
   end
@@ -105,17 +107,21 @@ RSpec.describe TestRunnerFormula do
   describe "#linux_compatible?" do
     context "when a formula is compatible with Linux" do
       it "returns true" do
-        expect(described_class.new(testball).linux_compatible?).to be(true)
-        expect(described_class.new(linux_kernel_requirer).linux_compatible?).to be(true)
-        expect(described_class.new(old_non_portable_software).linux_compatible?).to be(true)
-        expect(described_class.new(fancy_new_software).linux_compatible?).to be(true)
+        expect([
+          described_class.new(testball),
+          runner_with(:linux),
+          runner_with({ arch: :x86_64 }),
+          runner_with({ arch: :arm64 }),
+        ]).to all(have_attributes(linux_compatible?: be(true)))
       end
     end
 
     context "when a formula is not compatible with Linux" do
       it "returns false" do
-        expect(described_class.new(xcode_helper).linux_compatible?).to be(false)
-        expect(described_class.new(needs_modern_compiler).linux_compatible?).to be(false)
+        expect([
+          runner_with(:macos),
+          runner_with({ macos: :ventura }),
+        ]).to all(have_attributes(linux_compatible?: be(false)))
       end
     end
   end
@@ -123,22 +129,24 @@ RSpec.describe TestRunnerFormula do
   describe "#x86_64_only?" do
     context "when a formula requires an Intel architecture" do
       it "returns true" do
-        expect(described_class.new(old_non_portable_software).x86_64_only?).to be(true)
+        expect(runner_with({ arch: :x86_64 }).x86_64_only?).to be(true)
       end
     end
 
     context "when a formula requires a non-Intel architecture" do
       it "returns false" do
-        expect(described_class.new(fancy_new_software).x86_64_only?).to be(false)
+        expect(runner_with({ arch: :arm64 }).x86_64_only?).to be(false)
       end
     end
 
     context "when a formula does not require a specific architecture" do
       it "returns false" do
-        expect(described_class.new(testball).x86_64_only?).to be(false)
-        expect(described_class.new(xcode_helper).x86_64_only?).to be(false)
-        expect(described_class.new(linux_kernel_requirer).x86_64_only?).to be(false)
-        expect(described_class.new(needs_modern_compiler).x86_64_only?).to be(false)
+        expect([
+          described_class.new(testball),
+          runner_with(:macos),
+          runner_with(:linux),
+          runner_with({ macos: :ventura }),
+        ]).to all(have_attributes(x86_64_only?: be(false)))
       end
     end
   end
@@ -146,17 +154,19 @@ RSpec.describe TestRunnerFormula do
   describe "#x86_64_compatible?" do
     context "when a formula is compatible with the Intel architecture" do
       it "returns true" do
-        expect(described_class.new(testball).x86_64_compatible?).to be(true)
-        expect(described_class.new(xcode_helper).x86_64_compatible?).to be(true)
-        expect(described_class.new(linux_kernel_requirer).x86_64_compatible?).to be(true)
-        expect(described_class.new(old_non_portable_software).x86_64_compatible?).to be(true)
-        expect(described_class.new(needs_modern_compiler).x86_64_compatible?).to be(true)
+        expect([
+          described_class.new(testball),
+          runner_with(:macos),
+          runner_with(:linux),
+          runner_with({ arch: :x86_64 }),
+          runner_with({ macos: :ventura }),
+        ]).to all(have_attributes(x86_64_compatible?: be(true)))
       end
     end
 
     context "when a formula is not compatible with the Intel architecture" do
       it "returns false" do
-        expect(described_class.new(fancy_new_software).x86_64_compatible?).to be(false)
+        expect(runner_with({ arch: :arm64 }).x86_64_compatible?).to be(false)
       end
     end
   end
@@ -164,22 +174,24 @@ RSpec.describe TestRunnerFormula do
   describe "#arm64_only?" do
     context "when a formula requires an ARM64 architecture" do
       it "returns true" do
-        expect(described_class.new(fancy_new_software).arm64_only?).to be(true)
+        expect(runner_with({ arch: :arm64 }).arm64_only?).to be(true)
       end
     end
 
     context "when a formula requires a non-ARM64 architecture" do
       it "returns false" do
-        expect(described_class.new(old_non_portable_software).arm64_only?).to be(false)
+        expect(runner_with({ arch: :x86_64 }).arm64_only?).to be(false)
       end
     end
 
     context "when a formula does not require a specific architecture" do
       it "returns false" do
-        expect(described_class.new(testball).arm64_only?).to be(false)
-        expect(described_class.new(xcode_helper).arm64_only?).to be(false)
-        expect(described_class.new(linux_kernel_requirer).arm64_only?).to be(false)
-        expect(described_class.new(needs_modern_compiler).arm64_only?).to be(false)
+        expect([
+          described_class.new(testball),
+          runner_with(:macos),
+          runner_with(:linux),
+          runner_with({ macos: :ventura }),
+        ]).to all(have_attributes(arm64_only?: be(false)))
       end
     end
   end
@@ -187,41 +199,43 @@ RSpec.describe TestRunnerFormula do
   describe "#arm64_compatible?" do
     context "when a formula is compatible with an ARM64 architecture" do
       it "returns true" do
-        expect(described_class.new(testball).arm64_compatible?).to be(true)
-        expect(described_class.new(xcode_helper).arm64_compatible?).to be(true)
-        expect(described_class.new(linux_kernel_requirer).arm64_compatible?).to be(true)
-        expect(described_class.new(fancy_new_software).arm64_compatible?).to be(true)
-        expect(described_class.new(needs_modern_compiler).arm64_compatible?).to be(true)
+        expect([
+          described_class.new(testball),
+          runner_with(:macos),
+          runner_with(:linux),
+          runner_with({ arch: :arm64 }),
+          runner_with({ macos: :ventura }),
+        ]).to all(have_attributes(arm64_compatible?: be(true)))
       end
     end
 
     context "when a formula is not compatible with an ARM64 architecture" do
       it "returns false" do
-        expect(described_class.new(old_non_portable_software).arm64_compatible?).to be(false)
+        expect(runner_with({ arch: :x86_64 }).arm64_compatible?).to be(false)
       end
     end
   end
 
   describe "#versioned_macos_requirement" do
-    let(:requirement) { described_class.new(needs_modern_compiler).versioned_macos_requirement }
-
     it "returns a MacOSRequirement with a specified version" do
-      expect(requirement).to be_a(MacOSRequirement)
-      expect(requirement.version_specified?).to be(true)
+      requirement = runner_with({ macos: :ventura }).versioned_macos_requirement
+      expect([requirement, requirement&.version_specified?]).to match([be_a(MacOSRequirement), be(true)])
     end
 
     context "when a formula has an unversioned MacOSRequirement" do
       it "returns nil" do
-        expect(described_class.new(xcode_helper).versioned_macos_requirement).to be_nil
+        expect(runner_with(:macos).versioned_macos_requirement).to be_nil
       end
     end
 
     context "when a formula has no declared MacOSRequirement" do
       it "returns nil" do
-        expect(described_class.new(testball).versioned_macos_requirement).to be_nil
-        expect(described_class.new(linux_kernel_requirer).versioned_macos_requirement).to be_nil
-        expect(described_class.new(old_non_portable_software).versioned_macos_requirement).to be_nil
-        expect(described_class.new(fancy_new_software).versioned_macos_requirement).to be_nil
+        expect([
+          described_class.new(testball),
+          runner_with(:linux),
+          runner_with({ arch: :x86_64 }),
+          runner_with({ arch: :arm64 }),
+        ]).to all(have_attributes(versioned_macos_requirement: be_nil))
       end
     end
   end
@@ -229,12 +243,12 @@ RSpec.describe TestRunnerFormula do
   describe "#compatible_with?" do
     context "when a formula has a versioned MacOSRequirement" do
       it "returns true when passed a compatible macOS version" do
-        expect(described_class.new(needs_modern_compiler).compatible_with?(MacOSVersion.new("13")))
+        expect(runner_with({ macos: :ventura }).compatible_with?(MacOSVersion.new("13")))
           .to be(true)
       end
 
       it "returns false when passed an incompatible macOS version" do
-        expect(described_class.new(needs_modern_compiler).compatible_with?(MacOSVersion.new("11")))
+        expect(runner_with({ macos: :ventura }).compatible_with?(MacOSVersion.new("11")))
           .to be(false)
       end
     end
@@ -243,19 +257,19 @@ RSpec.describe TestRunnerFormula do
       it "returns true" do
         MacOSVersion::SYMBOLS.each_value do |v|
           version = MacOSVersion.new(v)
-          expect(described_class.new(xcode_helper).compatible_with?(version)).to be(true)
+          expect(runner_with(:macos).compatible_with?(version)).to be(true)
         end
       end
     end
 
     context "when a formula has no declared MacOSRequirement" do
-      it "returns true" do
-        MacOSVersion::SYMBOLS.each_value do |v|
-          version = MacOSVersion.new(v)
-          expect(described_class.new(testball).compatible_with?(version)).to be(true)
-          expect(described_class.new(linux_kernel_requirer).compatible_with?(version)).to be(true)
-          expect(described_class.new(old_non_portable_software).compatible_with?(version)).to be(true)
-          expect(described_class.new(fancy_new_software).compatible_with?(version)).to be(true)
+      test_each(MacOSVersion::SYMBOLS.values) do |v|
+        it "is compatible with macOS #{v}" do
+          runners = [
+            described_class.new(testball), runner_with(:linux),
+            runner_with({ arch: :x86_64 }), runner_with({ arch: :arm64 })
+          ]
+          expect(runners.map { |runner| runner.compatible_with?(MacOSVersion.new(v)) }).to all(be(true))
         end
       end
     end
@@ -320,53 +334,49 @@ RSpec.describe TestRunnerFormula do
       }
     end
 
-    let(:recursive_testball_dependent) do
-      setup_test_runner_formula("recursive_testball_dependent", ["testball_user"])
-    end
     let(:testball_user) { setup_test_runner_formula("testball_user", ["testball"]) }
 
     context "when a formula has no dependents" do
       it "returns an empty array" do
-        expect(described_class.new(testball).dependents(**current_system)).to eq([])
-        expect(described_class.new(xcode_helper).dependents(**current_system)).to eq([])
-        expect(described_class.new(linux_kernel_requirer).dependents(**current_system)).to eq([])
-        expect(described_class.new(old_non_portable_software).dependents(**current_system)).to eq([])
-        expect(described_class.new(fancy_new_software).dependents(**current_system)).to eq([])
-        expect(described_class.new(needs_modern_compiler).dependents(**current_system)).to eq([])
+        runners = [
+          described_class.new(testball), runner_with(:macos), runner_with(:linux),
+          runner_with({ arch: :x86_64 }), runner_with({ arch: :arm64 }), runner_with({ macos: :ventura })
+        ]
+        expect(runners.map { |runner| runner.dependents(**current_system) }).to all(eq([]))
       end
     end
 
     context "when a formula has dependents" do
-      it "returns an array of direct dependents" do
+      before do
+        recursive_testball_dependent = setup_test_runner_formula("recursive_testball_dependent", ["testball_user"])
         allow(Formula).to receive(:all).and_return([testball_user, recursive_testball_dependent])
+      end
 
-        expect(
-          described_class.new(testball, include_uninstalled: true).dependents(**current_system).map(&:name),
-        ).to eq(["testball_user"])
+      it "returns an array of direct dependents", :aggregate_failures do
+        expect(described_class.new(testball, include_uninstalled: true).dependents(**current_system).map(&:name))
+          .to eq(["testball_user"])
 
-        expect(
-          described_class.new(testball_user, include_uninstalled: true).dependents(**current_system).map(&:name),
-        ).to eq(["recursive_testball_dependent"])
+        expect(described_class.new(testball_user, include_uninstalled: true).dependents(**current_system).map(&:name))
+          .to eq(["recursive_testball_dependent"])
       end
     end
 
     context "with dependents on different platforms" do
-      let(:testball_user_intel) { setup_test_runner_formula("testball_user-intel", intel: ["testball"]) }
-      let(:testball_user_arm) { setup_test_runner_formula("testball_user-arm", arm: ["testball"]) }
-      let(:testball_user_macos) { setup_test_runner_formula("testball_user-macos", macos: ["testball"]) }
-      let(:testball_user_linux) { setup_test_runner_formula("testball_user-linux", linux: ["testball"]) }
       let(:testball_user_ventura) do
         setup_test_runner_formula("testball_user-ventura", ventura: ["testball"])
       end
-      let(:testball_and_dependents) do
-        [
-          testball_user,
-          testball_user_intel,
-          testball_user_arm,
-          testball_user_macos,
-          testball_user_linux,
-          testball_user_ventura,
-        ]
+
+      before do
+        allow(Formula).to receive(:all) do
+          [
+            testball_user,
+            setup_test_runner_formula("testball_user-intel", intel: ["testball"]),
+            setup_test_runner_formula("testball_user-arm", arm: ["testball"]),
+            setup_test_runner_formula("testball_user-macos", macos: ["testball"]),
+            setup_test_runner_formula("testball_user-linux", linux: ["testball"]),
+            testball_user_ventura,
+          ]
+        end
       end
 
       test_each([
@@ -377,15 +387,18 @@ RSpec.describe TestRunnerFormula do
         [:macos, :arm64, :ventura, %w[testball_user testball_user-arm testball_user-macos testball_user-ventura]],
       ]) do |platform, arch, macos_version, expected|
         it "selects dependents for #{platform} on #{arch} with macOS version #{macos_version.inspect}" do
-          allow(Formula).to receive(:all) { testball_and_dependents }
-
           expect(described_class.new(testball, include_uninstalled: true)
-                                .dependents(platform:, arch:, macos_version:)
+                                .dependents(platform:, arch:,
+                                            macos_version:)
                                 .map(&:name)
                                 .sort).to eq(expected)
         end
       end
     end
+  end
+
+  def runner_with(requirement)
+    described_class.new(setup_test_runner_formula("with-requirement", [requirement]))
   end
 
   def setup_test_runner_formula(name, dependencies = [], **kwargs)

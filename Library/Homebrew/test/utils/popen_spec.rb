@@ -8,49 +8,63 @@ require "socket"
 RSpec.describe Utils do
   describe "::popen" do
     shared_examples "interruptible popen" do
-      it "kills an interrupted command and its descendants" do
-        error = Timeout::ExitException.new("test expired")
-
-        UNIXServer.open((mktmpdir/"socket").to_s) do |server|
-          connection = T.let(nil, T.nilable(UNIXSocket))
-          expect do
-            described_class.popen([RbConfig.ruby, "-rsocket", "-e", <<~RUBY, server.path], "r+") do
-              fork do
-                UNIXSocket.open(ARGV.fetch(0)) do |socket|
-                  $stdin.read
-                  socket.write("survived")
-                end
+      context "with an interrupted process" do
+        subject(:interrupted_command) do
+          described_class.popen([RbConfig.ruby, "-rsocket", "-e", <<~RUBY, server.path], "r+") do
+            fork do
+              UNIXSocket.open(ARGV.fetch(0)) do |socket|
+                $stdin.read
+                socket.write("survived")
               end
-              Process.wait
-            RUBY
-              connection = server.accept
-              raise error
             end
-          end.to raise_error(error)
+            Process.wait
+          RUBY
+            connections << server.accept
+            raise error
+          end
+        end
 
-          expect([$CHILD_STATUS.termsig, connection&.read]).to eq([Signal.list.fetch("KILL"), ""])
-        ensure
-          connection&.close
+        let(:error) { Timeout::ExitException.new("test expired") }
+
+        let(:server) { UNIXServer.new((mktmpdir/"socket").to_s) }
+
+        let(:connections) { [] }
+
+        after do
+          connections.each(&:close)
+          server.close
+        end
+
+        it "kills the command and its descendants", :aggregate_failures do
+          expect { interrupted_command }.to raise_error(error)
+          expect([$CHILD_STATUS.termsig, connections.first&.read]).to eq([Signal.list.fetch("KILL"), ""])
         end
       end
 
-      it "preserves an exception after closing the pipe" do
-        expect do
+      context "with a closed pipe" do
+        subject(:close_pipe) do
           described_class.popen_read(RbConfig.ruby, "-e", "exit") do |pipe|
             pipe.close
             raise Interrupt
           end
-        end.to raise_error(Interrupt)
-      end
-
-      it "waits normally inside a rescue" do
-        begin
-          raise "previous failure"
-        rescue RuntimeError
-          described_class.popen([RbConfig.ruby, "-e", '$stdout.sync = true; puts "ready"; $stdin.read'], "r+", &:gets)
         end
 
-        expect($CHILD_STATUS).to be_a_success
+        it "preserves the exception" do
+          expect { close_pipe }.to raise_error(Interrupt)
+        end
+      end
+
+      context "with an active rescue clause" do
+        before do
+          raise "previous failure"
+        rescue RuntimeError
+          described_class.popen([RbConfig.ruby, "-e", '$stdout.sync = true; puts "ready"; $stdin.read'], "r+",
+                                &:gets)
+        end
+
+        it "waits normally" do
+          expect($CHILD_STATUS).to be_a_success
+        end
       end
     end
 
@@ -69,27 +83,22 @@ RSpec.describe Utils do
 
   describe "::popen_read" do
     it "reads the standard output of a given command" do
-      expect(described_class.popen_read("sh", "-c", "echo success").chomp).to eq("success")
-      expect($CHILD_STATUS).to be_a_success
+      expect([described_class.popen_read("sh", "-c", "echo success").chomp, $CHILD_STATUS])
+        .to match(["success", be_a_success])
     end
 
     it "appends `args:` to the positional arguments" do
       expect(described_class.popen_read("sh", "-c", args: ["echo success"]).chomp).to eq("success")
     end
 
-    it "can be given a block to manually read from the pipe" do
-      expect(
-        described_class.popen_read("sh", "-c", "echo success") do |pipe|
-          pipe.read.chomp
-        end,
-      ).to eq("success")
+    it "can be given a block to manually read from the pipe", :aggregate_failures do
+      expect(described_class.popen_read("sh", "-c", "echo success") { |pipe| pipe.read.chomp }).to eq("success")
       expect($CHILD_STATUS).to be_a_success
     end
 
     it "fails when the command does not exist" do
-      expect(described_class.popen_read("./nonexistent", err: :out))
-        .to eq("brew: command not found: ./nonexistent\n")
-      expect($CHILD_STATUS).to be_a_failure
+      expect([described_class.popen_read("./nonexistent", err: :out), $CHILD_STATUS])
+        .to match(["brew: command not found: ./nonexistent\n", be_a_failure])
     end
 
     it "captures merged stderr when spawning instead of forking" do
@@ -126,7 +135,7 @@ RSpec.describe Utils do
       expect($CHILD_STATUS).to be_a_success
     end
 
-    it "returns the command's standard output before writing" do
+    it "returns the command's standard output before writing", :aggregate_failures do
       child_stdout = described_class.popen_write("cat", foo, "-") do |pipe|
         pipe.write "Bar\n"
       end
@@ -137,7 +146,7 @@ RSpec.describe Utils do
       EOS
     end
 
-    it "returns the command's standard output after writing" do
+    it "returns the command's standard output after writing", :aggregate_failures do
       child_stdout = described_class.popen_write("cat", "-", foo) do |pipe|
         pipe.write "Bar\n"
       end
@@ -148,7 +157,7 @@ RSpec.describe Utils do
       EOS
     end
 
-    it "supports interleaved writing between two reads" do
+    it "supports interleaved writing between two reads", :aggregate_failures do
       child_stdout = described_class.popen_write("cat", foo, "-", foo) do |pipe|
         pipe.write "Bar\n"
       end
@@ -163,25 +172,24 @@ RSpec.describe Utils do
 
   describe "::safe_popen_read" do
     it "does not raise an error if the command succeeds" do
-      expect(described_class.safe_popen_read("sh", "-c", "true")).to eq("")
-      expect($CHILD_STATUS).to be_a_success
+      expect([described_class.safe_popen_read("sh", "-c", "true"), $CHILD_STATUS]).to match(["", be_a_success])
     end
 
-    it "raises an error if the command fails" do
+    it "raises an error if the command fails", :aggregate_failures do
       expect { described_class.safe_popen_read("sh", "-c", "false") }.to raise_error(ErrorDuringExecution)
       expect($CHILD_STATUS).to be_a_failure
     end
   end
 
   describe "::safe_popen_write" do
-    it "does not raise an error if the command succeeds" do
+    it "does not raise an error if the command succeeds", :aggregate_failures do
       expect do
         described_class.safe_popen_write("grep", "success") { |pipe| pipe.write "success\n" }
       end.not_to raise_error
       expect($CHILD_STATUS).to be_a_success
     end
 
-    it "raises an error if the command fails" do
+    it "raises an error if the command fails", :aggregate_failures do
       expect do
         described_class.safe_popen_write("grep", "success") { |pipe| pipe.write "failure\n" }
       end.to raise_error(ErrorDuringExecution)

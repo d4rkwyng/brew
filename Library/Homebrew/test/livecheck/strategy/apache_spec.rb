@@ -121,12 +121,6 @@ RSpec.describe Homebrew::Livecheck::Strategy::Apache do
       files:       start_html + files + end_html,
     }
   end
-  let(:matches) do
-    {
-      directories: ["1.2.0", "1.2.1", "1.2.2"],
-      files:       ["1.2.3", "1.2.4"],
-    }
-  end
 
   describe "::match?" do
     it "returns true for an Apache URL" do
@@ -152,6 +146,10 @@ RSpec.describe Homebrew::Livecheck::Strategy::Apache do
 
   describe "::find_versions" do
     let(:match_data) do
+      matches = {
+        directories: ["1.2.0", "1.2.1", "1.2.2"],
+        files:       ["1.2.3", "1.2.4"],
+      }
       cached_dirs = {
         matches: matches[:directories].to_h { |v| [v, Version.new(v)] },
         regex:   generated[:version_dir][:regex],
@@ -171,18 +169,18 @@ RSpec.describe Homebrew::Livecheck::Strategy::Apache do
       }
     end
 
-    it "finds versions in provided content" do
+    it "finds versions in cached directories" do
       expect(apache.find_versions(url: apache_urls[:version_dir], content: content[:directories]))
         .to eq(match_data[:cached_dirs])
+    end
 
-      expect(
-        apache.find_versions(
-          url:     apache_urls[:name_dir_bin],
-          regex:   generated[:name_dir_bin][:regex],
-          content: content[:files],
-        ),
-      ).to eq(match_data[:cached_files])
+    it "uses a custom regex for cached files" do
+      result = apache.find_versions(url: apache_urls[:name_dir_bin], regex: generated[:name_dir_bin][:regex],
+                                    content: content[:files])
+      expect(result).to eq(match_data[:cached_files])
+    end
 
+    it "scans cached directories with a block" do
       # This `strategy` block is unnecessary but it's intended to test using a
       # generated regex in a `strategy` block.
       expect(apache.find_versions(url: apache_urls[:version_dir], content: content[:directories]) do |page, regex|

@@ -29,36 +29,32 @@ RSpec.describe Resource do
 
     it "can set the URL with specifications" do
       resource.url("foo", branch: "master")
-      expect(resource.url).to eq("foo")
-      expect(resource.specs).to eq(branch: "master")
+      expect(resource).to have_attributes(url: "foo", specs: eq({ branch: "master" }))
     end
 
     it "can set the URL with a custom download strategy class" do
       strategy = Class.new(AbstractDownloadStrategy)
       resource.url("foo", using: strategy)
-      expect(resource.url).to eq("foo")
-      expect(resource.download_strategy).to eq(strategy)
+      expect(resource).to have_attributes(url: "foo", download_strategy: eq(strategy))
     end
 
     it "can set the URL with specifications and a custom download strategy class" do
       strategy = Class.new(AbstractDownloadStrategy)
       resource.url("foo", using: strategy, branch: "master")
-      expect(resource.url).to eq("foo")
-      expect(resource.specs).to eq(branch: "master")
-      expect(resource.download_strategy).to eq(strategy)
+      expect(resource).to have_attributes(url: "foo", specs: eq({ branch: "master" }),
+                                          download_strategy: eq(strategy))
     end
 
     it "can set the URL with a custom download strategy symbol" do
       resource.url("foo", using: :git)
-      expect(resource.url).to eq("foo")
-      expect(resource.download_strategy).to eq(GitDownloadStrategy)
+      expect(resource).to have_attributes(url: "foo", download_strategy: eq(GitDownloadStrategy))
     end
 
     it "raises an error if the download strategy class is unknown" do
       expect { resource.url("foo", using: Class.new) }.to raise_error(TypeError)
     end
 
-    it "does not mutate the specifications hash" do
+    it "does not mutate the specifications hash", :aggregate_failures do
       specs = { using: :git, branch: "master" }
       resource.url("foo", **specs)
       expect(resource.specs).to eq(branch: "master")
@@ -73,20 +69,21 @@ RSpec.describe Resource do
     end
 
     specify "when `livecheck` block is set" do
-      expect(livecheck_resource.livecheck.url).to eq("https://brew.sh/test/releases")
-      expect(livecheck_resource.livecheck.regex).to eq(/foo[._-]v?\d+(?:\.\d+)+\.t/i)
+      expect(livecheck_resource.livecheck).to have_attributes(
+        url:   "https://brew.sh/test/releases",
+        regex: eq(/foo[._-]v?\d+(?:\.\d+)+\.t/i),
+      )
     end
   end
 
   describe "#livecheck_defined?" do
     specify do
-      expect(resource.livecheck_defined?).to be false
-      expect(livecheck_resource.livecheck_defined?).to be true
+      expect([resource.livecheck_defined?, livecheck_resource.livecheck_defined?]).to match([be(false), be(true)])
     end
   end
 
   describe "#version" do
-    it "sets the version" do
+    it "sets the version", :aggregate_failures do
       resource.version("1.0")
       expect(resource.version).to eq(Version.parse("1.0"))
       expect(resource.version).not_to be_detected_from_url
@@ -94,21 +91,18 @@ RSpec.describe Resource do
 
     it "can detect the version from a URL" do
       resource.url("https://brew.sh/foo-1.0.tar.gz")
-      expect(resource.version).to eq(Version.parse("1.0"))
-      expect(resource.version).to be_detected_from_url
+      expect(resource.version).to eq(Version.parse("1.0")).and be_detected_from_url
     end
 
     it "can set the version with a scheme" do
       klass = Class.new(Version)
       resource.version klass.new("1.0")
-      expect(resource.version).to eq(Version.parse("1.0"))
-      expect(resource.version).to be_a(klass)
+      expect(resource.version).to eq(Version.parse("1.0")).and be_a(klass)
     end
 
     it "can set the version from a tag" do
       resource.url("https://brew.sh/foo-1.0.tar.gz", tag: "v1.0.2")
-      expect(resource.version).to eq(Version.parse("1.0.2"))
-      expect(resource.version).to be_detected_from_url
+      expect(resource.version).to eq(Version.parse("1.0.2")).and be_detected_from_url
     end
 
     it "returns nil if unset" do
@@ -140,7 +134,7 @@ RSpec.describe Resource do
   end
 
   describe "#download_strategy" do
-    it "returns the download strategy" do
+    it "returns the download strategy", :aggregate_failures do
       strategy = Class.new(AbstractDownloadStrategy)
       expect(DownloadStrategyDetector)
         .to receive(:detect).with("foo", nil).and_return(strategy)
@@ -165,6 +159,7 @@ RSpec.describe Resource do
 
     before do
       resource.url(url)
+      allow(resource.downloader).to receive(:curl_version).and_return(Version.new("8.15.0"))
       allow(resource.downloader).to receive(:curl_headers).with(any_args)
                                                           .and_return({ responses: [{ headers: }] })
     end
@@ -174,52 +169,65 @@ RSpec.describe Resource do
       resource.clear_cache
     end
 
-    it "keeps a queued resource reachable after a redirect drops its authorization header" do
-      resource.url("https://example.com/archive-1.0.tar.gz", headers: ["Authorization: fixture"])
-      strategy = resource.downloader
-      allow(strategy).to receive(:resolve_url_basename_time_file_size)
-        .and_return(["https://example.com/file.tar.gz", "file.tar.gz", nil, 0, nil, true])
-      strategy.temporary_path.dirname.mkpath
-      allow(strategy).to receive(:_fetch) { strategy.temporary_path.write("archive") }
-      queued = { resource => :queued }
+    context "when a redirect drops the authorisation header" do
+      before do
+        resource.url("https://example.com/archive-1.0.tar.gz", headers: ["Authorization: fixture"])
+        strategy = resource.downloader
+        allow(strategy).to receive(:resolve_url_basename_time_file_size)
+          .and_return(["https://example.com/file.tar.gz", "file.tar.gz", nil, 0, nil, true])
+        strategy.temporary_path.dirname.mkpath
+        allow(strategy).to receive(:_fetch) { strategy.temporary_path.write("archive") }
+      end
 
-      resource.fetch(verify_download_integrity: false)
+      it "keeps the queued resource reachable" do
+        queued = { resource => :queued }
 
-      expect(queued.fetch(resource)).to eq(:queued)
+        resource.fetch(verify_download_integrity: false)
+
+        expect(queued.fetch(resource)).to eq(:queued)
+      end
     end
 
-    it "expands deferred environment placeholders while downloading" do
-      expect(url).to include(EnvSensitive::DEFERRED_PLACEHOLDER_PREFIX)
-      expect(resource.downloader).to receive(:system_command)
-        .with(
-          /curl/,
-          hash_including(args: array_including("https://example.com/foo.tar.gz?private_token=glpat-secret")),
-        )
-        .at_least(:once)
-        .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
+    context "with deferred environment placeholders" do
+      let(:command_call) do
+        receive(:system_command)
+          .with(
+            /curl/,
+            hash_including(args: array_including("https://example.com/foo.tar.gz?private_token=glpat-secret")),
+          )
+          .at_least(:once)
+          .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
+      end
 
-      resource.downloader.temporary_path.dirname.mkpath
-      FileUtils.touch resource.downloader.temporary_path
-      resource.fetch(verify_download_integrity: false)
+      it "expands them while downloading", :aggregate_failures do
+        expect(url).to include(EnvSensitive::DEFERRED_PLACEHOLDER_PREFIX)
+        expect(resource.downloader).to command_call
+
+        resource.downloader.temporary_path.dirname.mkpath
+        FileUtils.touch resource.downloader.temporary_path
+        resource.fetch(verify_download_integrity: false)
+      end
     end
 
-    it "does not expand placeholders for custom curl download strategies" do
-      expect(url).to include(EnvSensitive::DEFERRED_PLACEHOLDER_PREFIX)
-      resource.url(url, using: Class.new(CurlDownloadStrategy))
-      allow(resource.downloader).to receive(:curl_headers).with(any_args)
-                                                          .and_return({ responses: [{ headers: }] })
+    context "with a custom download strategy" do
+      before do
+        resource.url(url, using: Class.new(CurlDownloadStrategy))
+        allow(resource.downloader).to receive(:curl_version).and_return(Version.new("8.15.0"))
+        allow(resource.downloader).to receive(:curl_headers).with(any_args).and_return({ responses: [{ headers: }] })
+        resource.downloader.temporary_path.dirname.mkpath
+        FileUtils.touch resource.downloader.temporary_path
+      end
 
-      expect(resource.downloader).to receive(:system_command)
-        .with(
-          /curl/,
-          hash_including(args: array_including(url)),
-        )
-        .at_least(:once)
-        .and_return(instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil))
+      let(:request) { hash_including(args: array_including(url)) }
+      let(:response) { instance_double(SystemCommand::Result, success?: true, stdout: "", assert_success!: nil) }
 
-      resource.downloader.temporary_path.dirname.mkpath
-      FileUtils.touch resource.downloader.temporary_path
-      resource.fetch(verify_download_integrity: false)
+      it "does not expand placeholders for custom curl download strategies", :aggregate_failures do
+        expect(url).to include(EnvSensitive::DEFERRED_PLACEHOLDER_PREFIX)
+        expect(resource.downloader).to receive(:system_command).with(/curl/, request)
+                                                               .at_least(:once)
+                                                               .and_return(response)
+        resource.fetch(verify_download_integrity: false)
+      end
     end
   end
 
@@ -248,7 +256,7 @@ RSpec.describe Resource do
       expect(resource.source_modified_time).to eq(last_modified)
     end
 
-    it "refuses to unpack a cached download that does not match the checksum and removes it" do
+    it "refuses to unpack a cached download that does not match the checksum and removes it", :aggregate_failures do
       resource.sha256("bad0" * 16)
       resource.cached_download.dirname.mkpath
       FileUtils.cp tarball, resource.cached_download
@@ -265,35 +273,37 @@ RSpec.describe Resource do
       expect { resource.stage(mktmpdir) }.not_to raise_error
     end
 
-    it "rejects a cached official formula resource without a checksum" do
-      ENV.delete("HOMEBREW_NO_INSTALL_FROM_API")
-      f = formula do
-        T.bind(self, T.class_of(Formula))
-        url "foo-1.0.tar.gz"
+    context "without a checksum" do
+      before do
+        ENV.delete("HOMEBREW_NO_INSTALL_FROM_API")
+        f = formula(url: "foo-1.0.tar.gz")
+        allow(f).to receive(:tap).and_return(CoreTap.instance)
+        resource.owner = f
       end
-      allow(f).to receive(:tap).and_return(CoreTap.instance)
-      resource.owner = f
-      resource.checksum = nil
-      resource.downloader.fetch
 
-      expect { resource.stage(mktmpdir) }.to raise_error(ChecksumMissingError)
+      it "rejects a cached official formula resource" do
+        resource.checksum = nil
+        resource.downloader.fetch
+
+        expect { resource.stage(mktmpdir) }.to raise_error(ChecksumMissingError)
+      end
     end
 
     it "keeps the recorded modification time out of a staged git checkout's status" do
-      mktmpdir do |staging_path|
-        (staging_path/".git").mkpath
-        exclude = ""
+      staging_path = mktmpdir
+      (staging_path/".git").mkpath
+      exclude = ""
 
-        resource.stage(staging_path:) { exclude = (staging_path/".git/info/exclude").read }
+      resource.stage(staging_path:) { exclude = (staging_path/".git/info/exclude").read }
 
-        expect(exclude).to include(".source_modified_time")
-      end
+      expect(exclude).to include(".source_modified_time")
     end
 
-    it "does not verify the cached download when reusing an existing staging directory" do
-      resource.downloader.fetch
+    context "when reusing an existing staging directory" do
+      before { resource.downloader.fetch }
 
-      mktmpdir do |staging_path|
+      it "does not verify the cached download" do
+        staging_path = mktmpdir
         (staging_path/"source").mkpath
         (staging_path/".source_modified_time").write(last_modified.to_i.to_s)
         expect(resource).not_to receive(:verify_download_integrity)
@@ -311,14 +321,17 @@ RSpec.describe Resource do
       expect(resource.owner).to eq(owner)
     end
 
-    it "sets its owner to be the patches' owner" do
-      resource.patch(:p1) do
-        T.bind(self, Resource::Patch)
-        url "file:///my.patch"
+    context "with patches" do
+      before do
+        resource.patch(:p1) do
+          T.bind(self, Resource::Patch)
+          url "file:///my.patch"
+        end
+        resource.owner = owner
       end
-      resource.owner = owner
-      resource.patches.each do |p|
-        expect(p.resource.owner).to eq(owner)
+
+      it "sets the resource owner as the patches' owner" do
+        resource.patches.each { |p| expect(p.resource.owner).to eq(owner) }
       end
     end
   end
@@ -326,14 +339,13 @@ RSpec.describe Resource do
   describe "#patch" do
     it "adds a patch" do
       resource.patch(:p1, :DATA)
-      expect(resource.patches.count).to eq(1)
-      expect(resource.patches.first.strip).to eq(:p1)
+      expect([resource.patches.count, resource.patches.first.strip]).to eq([1, :p1])
     end
   end
 
   describe Resource::BottleManifest do
     describe "#sbom_supplement" do
-      it "returns the current platform supplement from an all bottle manifest" do
+      let!(:manifest) do
         bottle_resource = Resource.new("testball")
         bottle_resource.version("1.0")
         bottle_resource.sha256(TEST_SHA256)
@@ -345,9 +357,12 @@ RSpec.describe Resource do
           resource: bottle_resource,
           tag:      Utils::Bottles.tag(:all),
         )
-        manifest = described_class.new(bottle)
+        described_class.new(bottle)
+      end
 
-        current_tag_supplement = { "packages" => [{ "SPDXID" => "SPDXRef-current" }] }
+      let(:current_tag_supplement) { { "packages" => [{ "SPDXID" => "SPDXRef-current" }] } }
+
+      it "returns the current platform supplement from an all bottle manifest" do
         manifest_json = {
           "manifests" => [
             {
@@ -451,6 +466,20 @@ RSpec.describe Resource do
         expect(manifest.tab).to eq("compiler" => "clang")
       end
 
+      it "reads the attestation bundle from a bottle's own manifest" do
+        cached_download.write(JSON.generate("layers" => [], "annotations" => {
+          "org.opencontainers.image.ref.name" => "1.0.all",
+          "sh.brew.bottle.digest"             => TEST_SHA256,
+          "sh.brew.attestation"               => '{"mediaType":"bundle"}',
+        }))
+
+        expect(manifest.attestation_bundle).to eq('{"mediaType":"bundle"}')
+      end
+
+      it "has no attestation bundle in a manifest published without one" do
+        expect(manifest.attestation_bundle).to be_nil
+      end
+
       it "rejects another bottle's own manifest" do
         cached_download.write(JSON.generate("layers" => [], "annotations" => {
           "org.opencontainers.image.ref.name" => "1.0.all",
@@ -483,30 +512,34 @@ RSpec.describe Resource do
     end
   end
 
-  specify "#verify_download_integrity skips files already verified in this process" do
-    fn = mktmpdir/"test.tar.gz"
-    fn.write "content"
-    digest = Digest::SHA256.hexdigest("content")
-    resource.sha256(digest)
+  describe "#verify_download_integrity" do
+    let(:fn) { mktmpdir/"test.tar.gz" }
 
-    other_resource = described_class.new("other")
-    other_resource.sha256(digest)
+    let(:other_resource) { described_class.new("other") }
 
-    expect(fn).to receive(:sha256).once.and_call_original
+    before do
+      fn.write "content"
+      digest = Digest::SHA256.hexdigest("content")
+      resource.sha256(digest)
 
-    resource.verify_download_integrity(fn)
-    other_resource.verify_download_integrity(fn)
+      other_resource.sha256(digest)
+    end
+
+    specify "skips files already verified in this process" do
+      expect(fn).to receive(:sha256).once.and_call_original
+
+      resource.verify_download_integrity(fn)
+      other_resource.verify_download_integrity(fn)
+    end
   end
 
-  specify "#verify_download_integrity_missing" do
+  specify "#verify_download_integrity_missing", :aggregate_failures do
     fn = Pathname.new("test")
 
     allow(fn).to receive(:file?).and_return(true)
     expect(fn).to receive(:sha256).and_return(Digest::SHA256.hexdigest("content"))
 
-    expect do
-      resource.verify_download_integrity(fn)
-    end.to output(/Cannot verify integrity/).to_stderr
+    expect { resource.verify_download_integrity(fn) }.to output(/Cannot verify integrity/).to_stderr
   end
 
   describe "official formula checksums" do
@@ -609,8 +642,6 @@ RSpec.describe Resource do
     allow(fn).to receive_messages(file?: true, sha256: Digest::SHA256.hexdigest("mismatch"))
     resource.sha256(TEST_SHA256)
 
-    expect do
-      resource.verify_download_integrity(fn)
-    end.to raise_error(ChecksumMismatchError)
+    expect { resource.verify_download_integrity(fn) }.to raise_error(ChecksumMismatchError)
   end
 end

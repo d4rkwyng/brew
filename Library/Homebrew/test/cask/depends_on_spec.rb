@@ -17,7 +17,7 @@ RSpec.describe "Satisfy Dependencies and Requirements", :cask do
   describe "depends_on cask" do
     let(:dependency) { Cask::CaskLoader.load(cask.depends_on.cask.first) }
 
-    it "installs the dependency of a Cask and the Cask itself" do
+    it "installs the dependency of a Cask and the Cask itself", :aggregate_failures do
       expect { install }.not_to raise_error
       expect(cask).to be_installed
       expect(dependency).to be_installed
@@ -49,10 +49,7 @@ RSpec.describe "Satisfy Dependencies and Requirements", :cask do
   describe "depends_on formula when not installed on request" do
     let(:installer) { Cask::Installer.new(cask, installed_on_request: false) }
     let(:dependency) do
-      formula("dependency") do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/dependency-1.0.tar.gz"
-      end
+      formula("dependency", url: "https://brew.sh/dependency-1.0.tar.gz")
     end
     let(:formula_installer) { installer.dependency_installers.fetch(1).fetch(0) }
 

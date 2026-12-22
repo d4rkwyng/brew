@@ -66,10 +66,9 @@ RSpec.describe BottleTransition do
 
   it "does not enrol a formula with only older macOS bottles" do
     tap_path = current.tap_path.relative_path_from(CoreTap.instance.path)
-    allow(Utils).to receive(:safe_popen_read)
-      .with("git", "-C", CoreTap.instance.path, "show",
-            "#{base_revision}:#{tap_path}")
-      .and_return(base_contents.sub("arm64_golden_gate", "arm64_tahoe"))
+    allow(Utils).to receive(:safe_popen_read).with("git", "-C", CoreTap.instance.path, "show",
+                                                   "#{base_revision}:#{tap_path}")
+                                             .and_return(base_contents.sub("arm64_golden_gate", "arm64_tahoe"))
 
     expect(transition.required?(current)).to be false
   end
@@ -87,10 +86,9 @@ RSpec.describe BottleTransition do
   context "when the base has a universal bottle" do
     it "does not enrol universal bottles in transition CI" do
       tap_path = current.tap_path.relative_path_from(CoreTap.instance.path)
-      allow(Utils).to receive(:safe_popen_read)
-        .with("git", "-C", CoreTap.instance.path, "show",
-              "#{base_revision}:#{tap_path}")
-        .and_return(base_contents.sub("arm64_golden_gate", "all"))
+      allow(Utils).to receive(:safe_popen_read).with("git", "-C", CoreTap.instance.path, "show",
+                                                     "#{base_revision}:#{tap_path}")
+                                               .and_return(base_contents.sub("arm64_golden_gate", "all"))
 
       expect(transition.required?(current)).to be false
     end
@@ -124,7 +122,7 @@ RSpec.describe BottleTransition do
   end
 
   context "when a pull request targets a topic branch" do
-    it "checks coverage against that branch" do
+    before do
       ENV["GITHUB_BASE_REF"] = "topic"
       allow(Utils).to receive(:safe_popen_read)
         .with("git", "-C", CoreTap.instance.path, "rev-parse", "--verify", "origin/topic^{commit}")
@@ -132,7 +130,9 @@ RSpec.describe BottleTransition do
       allow(Utils).to receive(:safe_popen_read)
         .with("git", "-C", CoreTap.instance.path, "rev-parse", "--verify", "origin/HEAD^{commit}")
         .and_raise("Wrong base branch")
+    end
 
+    it "checks coverage against that branch" do
       expect(transition.required?(current)).to be true
     end
   end
@@ -185,16 +185,20 @@ RSpec.describe BottleTransition do
   end
 
   context "when running in the merge queue" do
-    it "uses the immutable merge-group base" do
-      event_path = mktmpdir/"event.json"
-      event_path.write(JSON.generate({ merge_group: { base_sha: base_revision } }))
-      ENV["GITHUB_EVENT_NAME"] = "merge_group"
-      ENV["GITHUB_EVENT_PATH"] = event_path.to_s
-      allow(Utils).to receive(:safe_popen_read)
-        .with("git", "-C", CoreTap.instance.path, "rev-parse", "--verify", "#{base_revision}^{commit}")
-        .and_return("#{base_revision}\n")
+    context "with a merge group" do
+      before do
+        event_path = mktmpdir/"event.json"
+        event_path.write(JSON.generate({ merge_group: { base_sha: base_revision } }))
+        ENV["GITHUB_EVENT_NAME"] = "merge_group"
+        ENV["GITHUB_EVENT_PATH"] = event_path.to_s
+        allow(Utils).to receive(:safe_popen_read)
+          .with("git", "-C", CoreTap.instance.path, "rev-parse", "--verify", "#{base_revision}^{commit}")
+          .and_return("#{base_revision}\n")
+      end
 
-      expect(transition.required?(current)).to be true
+      it "uses the immutable base" do
+        expect(transition.required?(current)).to be true
+      end
     end
 
     it "rejects a mutable or malformed merge-group base" do
@@ -209,10 +213,9 @@ RSpec.describe BottleTransition do
 
   it "fails closed when the base formula cannot be loaded" do
     tap_path = current.tap_path.relative_path_from(CoreTap.instance.path)
-    allow(Utils).to receive(:safe_popen_read)
-      .with("git", "-C", CoreTap.instance.path, "show",
-            "#{base_revision}:#{tap_path}")
-      .and_return("class TransitionTest < Formula\ninvalid ruby\n")
+    allow(Utils).to receive(:safe_popen_read).with("git", "-C", CoreTap.instance.path, "show",
+                                                   "#{base_revision}:#{tap_path}")
+                                             .and_return("class TransitionTest < Formula\ninvalid ruby\n")
 
     expect { transition.required?(current) }.to raise_error(FormulaUnreadableError)
   end

@@ -24,19 +24,16 @@ end.freeze
 
 RSpec.describe Homebrew::Cmd::Bundle::ListSubcommand do
   subject(:list) do
-    described_class.new(args_object, context:).run
+    described_class.new(args_object,
+                        context: bundle_subcommand_context(:list,
+                                                           no_type_args: [false, false, false, false, vscode, go,
+                                                                          cargo, uv].none?)).run
   end
 
-  let(:context) { bundle_subcommand_context(:list, no_type_args:) }
   let(:args_object) do
-    args_for_subcommand(:list, formulae?: formulae, casks?: casks, taps?: taps, mas?: mas, vscode?: vscode,
+    args_for_subcommand(:list, formulae?: false, casks?: false, taps?: false, mas?: false, vscode?: vscode,
                                cargo?: cargo, flatpak?: false, go?: go, uv?: uv, all?: false)
   end
-  let(:no_type_args) { [formulae, casks, taps, mas, vscode, go, cargo, uv].none? }
-  let(:formulae) { false }
-  let(:casks)    { false }
-  let(:taps)     { false }
-  let(:mas)      { false }
   let(:vscode)   { false }
   let(:go)       { false }
   let(:cargo)    { false }
@@ -67,37 +64,14 @@ RSpec.describe Homebrew::Cmd::Bundle::ListSubcommand do
     end
 
     describe "limiting when certain options are passed" do
-      it "shows only the requested type(s) for all combinations" do
-        COMBINATIONS.each do |options_list|
-          formulae = options_list.include?(:formulae)
-          casks = options_list.include?(:casks)
-          taps = options_list.include?(:taps)
-          mas = options_list.include?(:mas)
-          vscode = options_list.include?(:vscode)
-          go = options_list.include?(:go)
-          cargo = options_list.include?(:cargo)
-          uv = options_list.include?(:uv)
-
-          no_type_args = [formulae, casks, taps, mas, vscode, go, cargo, uv].none?
-          context = bundle_subcommand_context(:list, no_type_args:)
-          args_object = args_for_subcommand(
-            :list,
-            formulae?: formulae,
-            casks?:    casks,
-            taps?:     taps,
-            mas?:      mas,
-            vscode?:   vscode,
-            cargo?:    cargo,
-            flatpak?:  false,
-            go?:       go,
-            uv?:       uv,
-            all?:      false,
-          )
+      test_each(COMBINATIONS) do |options_list|
+        it "shows only #{options_list.join(", ")}" do
+          types = TYPES_AND_DEPS.keys.to_h { |type| [:"#{type}?", options_list.include?(type)] }
+          context = bundle_subcommand_context(:list, no_type_args: types.values.none?)
+          args_object = args_for_subcommand(:list, **types, flatpak?: false, all?: false)
 
           expected = options_list.map { |opt| TYPES_AND_DEPS[opt] }.join("\n")
-          expect do
-            described_class.new(args_object, context:).run
-          end.to output("#{expected}\n").to_stdout
+          expect { described_class.new(args_object, context:).run }.to output("#{expected}\n").to_stdout
         end
       end
     end

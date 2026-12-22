@@ -21,15 +21,12 @@ RSpec.describe Homebrew::Cmd::Autoremove do
       setup_test_formula("testball2", tab_attributes:)
     end
 
-    it "only removes unused dependencies", :integration_test do
+    it "only removes unused dependencies", :aggregate_failures, :integration_test do
       expect(requested_formula.any_version_installed?).to be true
       expect(unused_formula.any_version_installed?).to be true
 
       # When there are unused dependencies
-      expect { brew "autoremove" }
-        .to be_a_success
-        .and output(/Autoremoving/).to_stdout
-        .and not_to_output.to_stderr
+      expect { brew "autoremove" }.to be_a_success.and output(/Autoremoving/).to_stdout.and not_to_output.to_stderr
 
       expect(requested_formula.any_version_installed?).to be true
       expect(unused_formula.any_version_installed?).to be false

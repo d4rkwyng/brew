@@ -420,6 +420,15 @@ module Homebrew
       def load_service
         require "formula"
 
+        keg = formula.any_installed_keg
+        return formula.service if keg.nil? || keg.version == formula.pkg_version
+
+        # The selected formula's service may not work with the installed version.
+        service = Formulary.from_keg(keg).service
+        service.name(macos: service_name, linux: service_name)
+        service
+      rescue FormulaUnavailableError
+        # The keg's formula may be missing or use DSL that has since been removed.
         formula.service
       end
 

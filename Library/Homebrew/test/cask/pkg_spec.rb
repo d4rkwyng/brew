@@ -3,7 +3,8 @@
 
 RSpec.describe Cask::Pkg, :cask do
   describe "#uninstall" do
-    let(:fake_system_command) { NeverSudoSystemCommand }
+    subject(:fake_system_command) { NeverSudoSystemCommand }
+
     let(:empty_response) do
       instance_double(
         SystemCommand::Result,
@@ -13,128 +14,125 @@ RSpec.describe Cask::Pkg, :cask do
     end
     let(:pkg) { described_class.new("my.fake.pkg", fake_system_command) }
 
-    it "removes files and dirs referenced by the pkg" do
-      root_dir = mktmpdir
-      some_files = Array.new(3) { |i| root_dir/"plain_file#{i}" }
-      some_specials = Array.new(3) { |i| root_dir/"special_file#{i}" }
-      some_dirs = Array.new(3) { |i| (root_dir/"dir#{i}").tap(&:mkpath) }
-      FileUtils.touch(some_files + some_specials)
+    context "with a package receipt" do
+      subject(:root_dir) { mktmpdir }
 
-      allow(pkg).to receive_messages(pkgutil_bom_files: some_files, pkgutil_bom_specials: some_specials,
-                                     pkgutil_bom_dirs: some_dirs, root: root_dir)
+      let!(:some_files) { Array.new(3) { |i| root_dir/"plain_file#{i}" } }
 
-      allow(pkg).to receive(:forget)
+      let!(:some_specials) { Array.new(3) { |i| root_dir/"special_file#{i}" } }
 
-      pkg.uninstall
+      let!(:some_dirs) { Array.new(3) { |i| (root_dir/"dir#{i}").tap(&:mkpath) } }
 
-      some_files.each do |file|
-        expect(file).not_to exist
+      before do
+        FileUtils.touch(some_files + some_specials)
+
+        allow(pkg).to receive_messages(pkgutil_bom_files: some_files, pkgutil_bom_specials: some_specials,
+                                       pkgutil_bom_dirs: some_dirs, root: root_dir)
+
+        allow(pkg).to receive(:forget)
       end
 
-      some_specials.each do |file|
-        expect(file).not_to exist
-      end
+      after { FileUtils.rm_rf(root_dir) if root_dir }
 
-      some_dirs.each do |dir|
-        expect(dir).not_to exist
-      end
+      it "removes referenced files and directories", :aggregate_failures do
+        pkg.uninstall
 
-      expect(root_dir).not_to exist
-    ensure
-      FileUtils.rm_rf(root_dir) if root_dir
+        (some_files + some_specials + some_dirs).each { |path| expect(path).not_to exist }
+        expect(root_dir).not_to exist
+      end
     end
 
     describe "pkgutil" do
-      it "forgets the pkg" do
-        allow(fake_system_command).to receive(:run!).with(
-          "/usr/sbin/pkgutil",
-          args: ["--pkg-info-plist", "my.fake.pkg"],
-        ).and_return(empty_response)
+      before do
+        allow(fake_system_command).to receive(:run!)
+          .with("/usr/sbin/pkgutil", args: ["--pkg-info-plist", "my.fake.pkg"])
+          .and_return(empty_response)
+      end
 
-        expect(fake_system_command).to receive(:run!).with(
-          "/usr/sbin/pkgutil",
-          args: ["--files", "my.fake.pkg"],
-        ).and_return(empty_response)
+      it "forgets the pkg", :aggregate_failures do
+        expect(fake_system_command)
+          .to receive(:run!).with("/usr/sbin/pkgutil", args: ["--files", "my.fake.pkg"]).and_return(empty_response)
 
-        expect(fake_system_command).to receive(:run!).with(
-          "/usr/sbin/pkgutil",
-          args:         ["--forget", "my.fake.pkg"],
-          sudo:         true,
-          sudo_as_root: true,
-        )
+        expect(fake_system_command).to receive(:run!)
+          .with("/usr/sbin/pkgutil", args: ["--forget", "my.fake.pkg"], sudo: true, sudo_as_root: true)
 
         pkg.uninstall
       end
     end
 
-    it "removes broken symlinks" do
-      fake_root = mktmpdir
-      fake_dir  = mktmpdir
-      fake_file = fake_dir.join("ima_file").tap do |path|
-        FileUtils.touch(path)
+    context "with a broken and an intact symlink" do
+      subject(:fake_root) { mktmpdir }
+
+      let(:fake_dir) { mktmpdir }
+
+      let(:intact_symlink) do
+        fake_file = write_test_file(fake_dir/"ima_file", "")
+        fake_dir.join("intact_symlink").tap { |path| path.make_symlink(fake_file) }
       end
 
-      intact_symlink = fake_dir.join("intact_symlink").tap { |path| path.make_symlink(fake_file) }
-      broken_symlink = fake_dir.join("broken_symlink").tap { |path| path.make_symlink("im_nota_file") }
+      let(:broken_symlink) { fake_dir.join("broken_symlink").tap { |path| path.make_symlink("im_nota_file") } }
 
-      allow(pkg).to receive_messages(pkgutil_bom_specials: [], pkgutil_bom_files: [], pkgutil_bom_dirs: [fake_dir],
-                                     root: fake_root)
-      allow(pkg).to receive(:forget)
+      before do
+        intact_symlink
+        broken_symlink
+        allow(pkg).to receive_messages(pkgutil_bom_specials: [], pkgutil_bom_files: [], pkgutil_bom_dirs: [fake_dir],
+                                       root: fake_root)
+        allow(pkg).to receive(:forget)
 
-      pkg.uninstall
+        pkg.uninstall
+      end
 
-      expect(intact_symlink).to exist
-      expect(broken_symlink).not_to be_a_symlink
-      expect(fake_dir).to exist
-      expect(fake_root).not_to exist
-    ensure
-      FileUtils.rm_rf(fake_dir) if fake_dir
-      FileUtils.rm_rf(fake_root) if fake_root
+      it "removes only the broken symlink", :aggregate_failures do
+        expect(intact_symlink).to exist
+        expect(broken_symlink).not_to be_a_symlink
+        expect(fake_dir).to exist
+        expect(fake_root).not_to exist
+      end
     end
 
-    it "snags permissions on ornery dirs, but returns them afterwards" do
-      fake_root = mktmpdir
-      fake_dir = mktmpdir
-      fake_file = fake_dir.join("ima_unrelated_file").tap { |path| FileUtils.touch(path) }
-      fake_dir.chmod(0000)
+    context "with an inaccessible package directory" do
+      subject(:result) { instance_double(SystemCommand::Result, stdout: "") }
 
-      allow(pkg).to receive_messages(pkgutil_bom_specials: [], pkgutil_bom_files: [], pkgutil_bom_dirs: [fake_dir],
-                                     root: fake_root)
-      allow(pkg).to receive(:forget)
+      let(:fake_dir) { mktmpdir }
 
-      # This is expected to fail in tests since we don't use `sudo`.
-      allow(fake_system_command).to receive(:run!).and_call_original
-      expect(fake_system_command).to receive(:run!).with(
-        "/usr/bin/xargs",
-        args:         ["-0", "--", a_string_including("rmdir")],
-        input:        [fake_dir].join("\0"),
-        sudo:         true,
-        sudo_as_root: true,
-      ).and_return(instance_double(SystemCommand::Result, stdout: ""))
+      let!(:fake_file) { fake_dir.join("ima_unrelated_file").tap { |path| FileUtils.touch(path) } }
 
-      pkg.uninstall
-
-      expect(fake_dir).to be_a_directory
-      expect(fake_dir.stat.mode % 01000).to eq(0)
-
-      fake_dir.chmod(0777)
-      expect(fake_file).to be_a_file
-    ensure
-      if fake_dir
-        fake_dir.chmod(0777)
-        FileUtils.rm_rf(fake_dir)
+      let(:remove_options) do
+        {
+          args:         ["-0", "--", a_string_including("rmdir")],
+          input:        [fake_dir].join("\0"),
+          sudo:         true,
+          sudo_as_root: true,
+        }
       end
-      FileUtils.rm_rf(fake_root) if fake_root
+
+      after { fake_dir.chmod(0777) }
+
+      before do
+        fake_dir.chmod(0000)
+
+        allow(pkg).to receive_messages(pkgutil_bom_specials: [], pkgutil_bom_files: [], pkgutil_bom_dirs: [fake_dir],
+                                       root: mktmpdir, forget: nil)
+
+        # This is expected to fail in tests since we don't use `sudo`.
+        allow(fake_system_command).to receive(:run!).and_call_original
+      end
+
+      it "snags permissions on ornery dirs, but returns them afterwards", :aggregate_failures do
+        expect(fake_system_command).to receive(:run!).with("/usr/bin/xargs", **remove_options).and_return(result)
+        pkg.uninstall
+        expect([fake_dir, fake_dir.stat.mode % 01000]).to match([be_a_directory, 0])
+        fake_dir.chmod(0777)
+        expect(fake_file).to be_a_file
+      end
     end
   end
 
   describe "#info" do
-    let(:fake_system_command) { class_double(SystemCommand) }
+    def volume = "/"
+    def install_location = "tmp"
 
-    let(:volume) { "/" }
-    let(:install_location) { "tmp" }
-
-    let(:pkg_id) { "my.fancy.package.main" }
+    subject(:fake_system_command) { class_double(SystemCommand) }
 
     let(:pkg_files) do
       %w[
@@ -142,6 +140,7 @@ RSpec.describe Cask::Pkg, :cask do
         fancy/var/fancy.data
       ]
     end
+
     let(:pkg_directories) do
       %w[
         fancy
@@ -170,20 +169,19 @@ RSpec.describe Cask::Pkg, :cask do
       XML
     end
 
-    it "correctly parses a Property List" do
-      pkg = described_class.new(pkg_id, fake_system_command)
+    let(:pkg) { described_class.new(pkg_id, fake_system_command) }
+    let(:result) do
+      status = instance_double(Process::Status, exitstatus: 0)
+      SystemCommand::Result.new(["/usr/sbin/pkgutil", *args], [[:stdout, pkg_info_plist]], status,
+                                secrets: [])
+    end
 
-      expect(fake_system_command).to receive(:run!).with(
-        "/usr/sbin/pkgutil",
-        args: ["--pkg-info-plist", pkg_id],
-      ).and_return(
-        SystemCommand::Result.new(
-          ["/usr/sbin/pkgutil", "--pkg-info-plist", pkg_id],
-          [[:stdout, pkg_info_plist]],
-          instance_double(Process::Status, exitstatus: 0),
-          secrets: [],
-        ),
-      )
+    def args = ["--pkg-info-plist", pkg_id]
+
+    def pkg_id = "my.fancy.package.main"
+
+    it "correctly parses a Property List", :aggregate_failures do
+      expect(fake_system_command).to receive(:run!).with("/usr/sbin/pkgutil", args:).and_return(result)
 
       info = pkg.info
 

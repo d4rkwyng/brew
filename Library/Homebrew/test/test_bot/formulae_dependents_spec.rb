@@ -18,10 +18,7 @@ RSpec.describe Homebrew::TestBot::FormulaeDependents do
     end
 
     let(:dependent) do
-      formula("foo") do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/foo-1.0.tar.gz"
-      end
+      formula("foo", url: "https://brew.sh/foo-1.0.tar.gz")
     end
 
     before do
@@ -58,35 +55,37 @@ RSpec.describe Homebrew::TestBot::FormulaeDependents do
   end
 
   describe "#dependents_for_shard" do
-    it "keeps dependent formulae that depend on each other in the same shard" do
-      dependency = formula "dependent-a" do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/dependent-a-1.0.tar.gz"
-      end
-      dependent = formula "dependent-b" do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/dependent-b-1.0.tar.gz"
-        depends_on "dependent-a"
-      end
-      independent = formula "dependent-c" do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/dependent-c-1.0.tar.gz"
+    context "with mutually dependent formulae" do
+      let!(:dependency) { formula("dependent-a", url: "https://brew.sh/dependent-a-1.0.tar.gz") }
+
+      let!(:dependent) do
+        formula "dependent-b" do
+          T.bind(self, T.class_of(Formula))
+          url "https://brew.sh/dependent-b-1.0.tar.gz"
+          depends_on "dependent-a"
+        end
       end
 
-      stub_formula_loader dependency
-      stub_formula_loader dependent
-      stub_formula_loader independent
+      let!(:independent) { formula("dependent-c", url: "https://brew.sh/dependent-c-1.0.tar.gz") }
 
-      shard = formulae_dependents.dependents_for_shard(
-        [
-          [dependency, dependency.deps.to_a],
-          [dependent, dependent.deps.to_a],
-          [independent, independent.deps.to_a],
-        ],
-        "1/2",
-      )
+      before do
+        stub_formula_loader dependency
+        stub_formula_loader dependent
+        stub_formula_loader independent
+      end
 
-      expect(shard.map { |formula, _| formula.name }).to contain_exactly("dependent-a", "dependent-b")
+      it "keeps them in the same shard" do
+        shard = formulae_dependents.dependents_for_shard(
+          [
+            [dependency, dependency.deps.to_a],
+            [dependent, dependent.deps.to_a],
+            [independent, independent.deps.to_a],
+          ],
+          "1/2",
+        )
+
+        expect(shard.map { |formula, _| formula.name }).to contain_exactly("dependent-a", "dependent-b")
+      end
     end
 
     it "rejects invalid shard indexes" do
@@ -171,13 +170,17 @@ RSpec.describe Homebrew::TestBot::FormulaeDependents do
         [i, [f, f.deps.to_a]]
       end
     end
+    let(:unbottled_dependency) do
+      formula "unbottled-dependency" do
+        T.bind(self, T.class_of(Formula))
+        url "https://brew.sh/unbottled-dependency/1.0.tar.gz"
+        depends_on "dependency"
+      end
+    end
 
     before do
       stub_formula_loader(
-        formula("dependency") do
-          T.bind(self, T.class_of(Formula))
-          url "https://brew.sh/dependency/1.0.tar.gz"
-        end,
+        formula("dependency", url: "https://brew.sh/dependency/1.0.tar.gz"),
       )
       allow(Homebrew::API::Analytics).to receive(:fetch).with("install", 90).and_return({
         "items" => 1.upto(20).map { |i| { "number" => i, "formula" => "dependent-#{i}" } },
@@ -188,32 +191,37 @@ RSpec.describe Homebrew::TestBot::FormulaeDependents do
       )
     end
 
-    it "does not source build dependents with unbottled dependency" do
-      unbottled_dependency = formula "unbottled-dependency" do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/unbottled-dependency/1.0.tar.gz"
-        depends_on "dependency"
-      end
-      stub_formula_loader unbottled_dependency
-      allow(formulae_dependents).to receive(:bottled_or_built?).with(unbottled_dependency, []).and_return(false)
+    context "with unbottled dependency" do
+      let(:source_dependents) { dependents_hash.values }
 
-      source_dependents = dependents_hash.values
-      dependent_with_unbottled_dep = formula "dependent-5" do
-        T.bind(self, T.class_of(Formula))
-        url "https://brew.sh/dependent-5/1.0.tar.gz"
-        depends_on "dependency"
-        depends_on "unbottled-dependency"
+      let(:dependent_with_unbottled_dep) do
+        formula "dependent-5" do
+          T.bind(self, T.class_of(Formula))
+          url "https://brew.sh/dependent-5/1.0.tar.gz"
+          depends_on "dependency"
+          depends_on "unbottled-dependency"
+        end
       end
-      not_source_dependent = [dependent_with_unbottled_dep, dependent_with_unbottled_dep.deps.to_a]
-      dependents_hash[5] = not_source_dependent
 
-      expect(formulae_dependents.split_source_dependents(dependents)).to eq [
-        source_dependents,
-        [not_source_dependent],
-      ]
+      before do
+        stub_formula_loader unbottled_dependency
+        allow(formulae_dependents).to receive(:bottled_or_built?).with(unbottled_dependency, []).and_return(false)
+
+        source_dependents
+      end
+
+      it "does not source build dependents" do
+        not_source_dependent = [dependent_with_unbottled_dep, dependent_with_unbottled_dep.deps.to_a]
+        dependents_hash[5] = not_source_dependent
+
+        expect(formulae_dependents.split_source_dependents(dependents)).to eq [
+          source_dependents,
+          [not_source_dependent],
+        ]
+      end
     end
 
-    it "limits total source build dependents to upper bound and orders on analytics" do
+    it "limits total source build dependents to upper bound and orders on analytics", :aggregate_failures do
       expect(formulae_dependents.split_source_dependents(dependents, 1)).to eq [
         [dependents_hash.fetch(6)],
         7.upto(14).map { dependents_hash.fetch(it) },
