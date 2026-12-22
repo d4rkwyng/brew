@@ -591,7 +591,11 @@ homebrew-update()
 
   if [[ -z "${HOMEBREW_UPDATE_TO_TAG}" ]]
   then
-    if [[ -n "${HOMEBREW_DEVELOPER}" || -n "${HOMEBREW_DEV_CMD_RUN}" ]]
+    # Intelbrew: only an explicit HOMEBREW_DEVELOPER leaves the fork's release tags.
+    # Running a developer command (brew test, brew linkage, brew edit) sets devcmdrun,
+    # which upstream treats like HOMEBREW_DEVELOPER and which moved users onto the fork's
+    # branches, off the release that matches the bottles.
+    if [[ -n "${HOMEBREW_DEVELOPER}" ]]
     then
       export HOMEBREW_NO_UPDATE_CLEANUP="1"
     else
