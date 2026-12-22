@@ -394,10 +394,21 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
         # This ensures that when installing older bottles (e.g. Sonoma bottle on Sequoia),
         # we resolve dependencies according to the bottle's built OS, not the current OS.
         @bottle_built_os_version = bottle_tab_attributes.dig("built_on", "os_version")
+        # Intelbrew: bottles on GitHub Releases have no GitHub Packages manifest, so no tab
+        # attributes. Fall back to the macOS version in the bottle's tag, so that a Sonoma
+        # bottle on Sequoia still gets the dependencies it was built with (e.g. expat).
+        @bottle_built_os_version ||= bottle_tag_os_version(bottle)
       end
     rescue Resource::BottleManifest::Error
       # If we can't get the bottle manifest, assume a full dependencies install.
     end
+  end
+
+  sig { params(bottle: Bottle).returns(T.nilable(String)) }
+  def bottle_tag_os_version(bottle)
+    "macOS #{MacOSVersion.from_symbol(bottle.tag.system)}"
+  rescue MacOSVersion::Error
+    nil
   end
 
   sig { void }
