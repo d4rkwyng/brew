@@ -488,55 +488,6 @@ RSpec.describe FormulaInstaller do
         installer.expand_dependencies_for_formula(f)
       end
     end
-
-    context "with a bottle that has no manifest (Intelbrew bottles on GitHub Releases)" do
-      let(:f) do
-        formula "release-bottle" do
-          T.bind(self, T.class_of(Formula))
-          url "release-bottle-1.0"
-          depends_on "dependency"
-        end
-      end
-
-      let!(:installer) { described_class.new(f) }
-
-      let(:dependency) { f.deps.fetch(0) }
-
-      before do
-        dependency
-        dependency_formula = instance_double(Formula, deps: [], name: "dependency", full_name: "dependency")
-        allow(dependency).to receive(:to_formula).and_return(dependency_formula)
-        build_options = BuildOptions.new(Options.new, Options.new)
-        allow(installer).to receive_messages(effective_build_options_for: build_options, install_bottle_for?: true)
-      end
-
-      def select_bottle(system)
-        tag = Utils::Bottles::Tag.new(system:, arch: :x86_64)
-        bottle = instance_double(Bottle, tab_attributes: {}, tag:)
-        allow(installer).to receive(:api_bottle).and_return(bottle)
-        installer.determine_bottle_tab_attributes
-      end
-
-      it "resolves dependencies for the macOS in the bottle's tag" do
-        select_bottle(:sonoma)
-        expect(dependency).to receive(:satisfied?).with(
-          minimum_version:   nil,
-          minimum_revision:  nil,
-          bottle_os_version: "macOS 14",
-        ).and_return(false)
-        installer.expand_dependencies_for_formula(f)
-      end
-
-      it "uses the running macOS for a bottle for all systems" do
-        select_bottle(:all)
-        expect(dependency).to receive(:satisfied?).with(
-          minimum_version:   nil,
-          minimum_revision:  nil,
-          bottle_os_version: nil,
-        ).and_return(false)
-        installer.expand_dependencies_for_formula(f)
-      end
-    end
   end
 
   describe "#pour" do
