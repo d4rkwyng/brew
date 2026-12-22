@@ -44,7 +44,8 @@ module Utils
         end
         provider = OS.third_party_homebrew
         issues_url = OS::ISSUES_URL
-        if tier == :unsupported || provider&.tier == :unsupported || (tier == 1 && issues_url.nil?)
+        intelbrew = Homebrew::EnvConfig.core_git_remote.downcase.include?("d4rkwyng/intelbrew-core")
+        if tier == :unsupported || provider&.tier == :unsupported || (tier == 1 && issues_url.nil? && !intelbrew)
           return Formatter.bold("Do not file issues for this configuration.")
         end
 
@@ -54,18 +55,20 @@ module Utils
           return url ? "#{message}\n  #{Formatter.url(url)}" : message
         end
 
-        if destination.is_a?(Tap) && (tier == 1 || !destination.official?)
-          message = "#{tap_action} to the #{destination.full_name} tap"
-          url = destination.issues_url
-          return url ? "#{message}:\n  #{Formatter.url(url)}" : "#{message}."
-        end
-
-        # Intelbrew: point Intelbrew users at its own tracker, not Homebrew's community.
-        if [2, 3].include?(tier) && Homebrew::EnvConfig.core_git_remote.include?("d4rkwyng/intelbrew-core")
+        # Intelbrew: point Intelbrew users at its own tracker, not Homebrew's community. Every
+        # tier: on Intel there is no default issues URL, so a Tier 1 failure would otherwise
+        # say "Do not file issues". A third-party tap keeps its own tracker.
+        if intelbrew && [1, 2, 3].include?(tier) && !(destination.is_a?(Tap) && !destination.official?)
           return <<~EOS.chomp
             Please do not file Homebrew issues for this Intelbrew setup. Report it to Intelbrew:
               #{Formatter.url("https://github.com/d4rkwyng/intelbrew/issues")}
           EOS
+        end
+
+        if destination.is_a?(Tap) && (tier == 1 || !destination.official?)
+          message = "#{tap_action} to the #{destination.full_name} tap"
+          url = destination.issues_url
+          return url ? "#{message}:\n  #{Formatter.url(url)}" : "#{message}."
         end
 
         if [2, 3].include?(tier)

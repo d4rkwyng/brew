@@ -40,6 +40,45 @@ RSpec.describe Utils::Output do
         .to include("https://github.com/d4rkwyng/intelbrew/issues")
     end
 
+    context "with Intelbrew's core remote (any case) and no default issues URL" do
+      before do
+        stub_const("OS::ISSUES_URL", nil)
+        allow(Homebrew::EnvConfig).to receive(:core_git_remote)
+          .and_return("https://github.com/D4RKWYNG/Intelbrew-Core.git")
+      end
+
+      [1, 2].each do |tier|
+        it "directs a Tier #{tier} core failure to Intelbrew's tracker" do
+          T.bind(self, RSpec::Core::ExampleGroup)
+          Homebrew::Diagnostic.support_tiers << tier
+          expect(described_class.issue_reporting_message(CoreTap.instance))
+            .to include("https://github.com/d4rkwyng/intelbrew/issues")
+        end
+
+        it "directs a Tier #{tier} :homebrew failure to Intelbrew's tracker" do
+          T.bind(self, RSpec::Core::ExampleGroup)
+          expect(described_class.issue_reporting_message(:homebrew, tier:))
+            .to include("https://github.com/d4rkwyng/intelbrew/issues")
+        end
+      end
+    end
+
+    it "keeps a third-party tap's own tracker on Intelbrew" do
+      stub_const("OS::ISSUES_URL", nil)
+      allow(Homebrew::EnvConfig).to receive(:core_git_remote)
+        .and_return("https://github.com/d4rkwyng/intelbrew-core")
+      expect(described_class.issue_reporting_message(Tap.fetch("example", "tools"), tier: 1))
+        .to start_with("Report this issue to the example/homebrew-tools tap")
+    end
+
+    it "still says not to file issues at Tier 1 with no issues URL off Intelbrew" do
+      stub_const("OS::ISSUES_URL", nil)
+      allow(Homebrew::EnvConfig).to receive(:core_git_remote)
+        .and_return("https://github.com/Homebrew/homebrew-core")
+      expect(described_class.issue_reporting_message(:homebrew, tier: 1))
+        .to include("Do not file issues for this configuration.")
+    end
+
     it "suppresses every filing destination on an unsupported host, even with a provider" do
       allow(OS).to receive(:third_party_homebrew).and_return(OS::ThirdPartyHomebrew.new(issues_url: "https://example.com/support"))
       Homebrew::Diagnostic.support_tiers << :unsupported
