@@ -88,7 +88,7 @@ class UsesFromMacOSDependency < Dependency
   def intelbrew_os_cap(os)
     return os if Homebrew::SimulateSystem.simulating?
     return os unless ::Hardware::CPU.intel?
-    return os unless Homebrew::EnvConfig.core_git_remote.include?("d4rkwyng/intelbrew-core")
+    return os unless Homebrew::EnvConfig.core_git_remote.downcase.include?("d4rkwyng/intelbrew-core")
 
     [os, INTELBREW_BOTTLE_OS].min
   end

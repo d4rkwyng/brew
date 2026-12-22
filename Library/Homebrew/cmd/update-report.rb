@@ -187,7 +187,7 @@ module Homebrew
         return unless no_install_from_api_set
         # Intelbrew: git mode is how Intelbrew serves its bottles; unsetting it would switch
         # to upstream's API, which has no Intel bottles.
-        return if Homebrew::EnvConfig.core_git_remote.include?("d4rkwyng/intelbrew-core")
+        return if Homebrew::EnvConfig.core_git_remote.downcase.include?("d4rkwyng/intelbrew-core")
 
         ohai "You have `$HOMEBREW_NO_INSTALL_FROM_API` set"
         puts "Homebrew >=4.1.0 is dramatically faster and less error-prone when installing"

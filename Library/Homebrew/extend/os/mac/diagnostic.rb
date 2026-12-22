@@ -134,7 +134,7 @@ module OS
           # Intelbrew: on Intel, bottles come from the d4rkwyng/intelbrew-core tap (Sonoma
           # and newer), so neither the Intel nor the outdated-release notice applies; note
           # it once and move on.
-          if ::Hardware::CPU.intel? && Homebrew::EnvConfig.core_git_remote.include?("d4rkwyng/intelbrew-core")
+          if ::Hardware::CPU.intel? && Homebrew::EnvConfig.core_git_remote.downcase.include?("d4rkwyng/intelbrew-core")
             Checks.intelbrew_notice
             return
           end
