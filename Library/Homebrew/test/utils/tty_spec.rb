@@ -204,14 +204,19 @@ RSpec.describe Tty do
 
       after { described_class.size_stale! }
 
-      it "falls back to defaults without caching them when `tput` cannot create a pipe" do
+      it "falls back to defaults when `tput` cannot create a pipe" do
         # `IO.popen("-")` raises `TypeError` instead of `Errno::EMFILE` when it
         # cannot create its pipe.
         allow(Utils).to receive(:popen_read_text).and_raise(TypeError, "no implicit conversion of false into String")
 
         expect([described_class.width, described_class.height]).to eq([80, 40])
+      end
 
+      it "does not cache the fallback when `tput` cannot create a pipe" do
+        allow(Utils).to receive(:popen_read_text).and_raise(TypeError, "no implicit conversion of false into String")
+        described_class.width
         allow(Utils).to receive(:popen_read_text).with("/usr/bin/tput", "cols", err: File::NULL).and_return("132\n")
+
         expect(described_class.width).to eq(132)
       end
 

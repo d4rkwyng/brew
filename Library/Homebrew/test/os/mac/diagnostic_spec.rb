@@ -106,33 +106,43 @@ RSpec.describe Homebrew::Diagnostic::Checks do
       )
     end
 
-    it "prints an Intelbrew notice instead of a finding on Intel with the Intelbrew core remote" do
-      macos_version = MacOSVersion.new("26")
-      allow(Hardware::CPU).to receive(:intel?).and_return(true)
-      allow(OS::Mac).to receive_messages(version: macos_version, full_version: macos_version)
-      allow(OS::Mac.version).to receive_messages(outdated_release?: false, prerelease?: false)
-      allow(Homebrew::EnvConfig).to receive(:core_git_remote)
-        .and_return("https://github.com/d4rkwyng/intelbrew-core")
-      OS::Mac::Diagnostic::Checks.reset_intelbrew_notice!
+    context "with the Intelbrew core remote on Intel" do
+      let(:notice) { "Intelbrew: bottles from d4rkwyng/intelbrew-core\n" }
 
-      expect do
-        expect(checks.check_for_unsupported_macos).to be_nil
-        expect(checks.check_for_unsupported_macos).to be_nil
-      end.to output("Intelbrew: bottles from d4rkwyng/intelbrew-core\n").to_stderr
-    end
+      before do
+        allow(Hardware::CPU).to receive(:intel?).and_return(true)
+        allow(Homebrew::EnvConfig).to receive(:core_git_remote)
+          .and_return("https://github.com/d4rkwyng/intelbrew-core")
+        OS::Mac::Diagnostic::Checks.reset_intelbrew_notice!
+      end
 
-    it "prints the Intelbrew notice instead of the outdated-release finding with the Intelbrew core" do
-      macos_version = MacOSVersion.new("14")
-      allow(Hardware::CPU).to receive(:intel?).and_return(true)
-      allow(OS::Mac).to receive_messages(version: macos_version, full_version: macos_version)
-      allow(OS::Mac.version).to receive_messages(outdated_release?: true, prerelease?: false)
-      allow(Homebrew::EnvConfig).to receive(:core_git_remote)
-        .and_return("https://github.com/d4rkwyng/intelbrew-core")
-      OS::Mac::Diagnostic::Checks.reset_intelbrew_notice!
+      def stub_macos(version, outdated:)
+        macos_version = MacOSVersion.new(version)
+        allow(OS::Mac).to receive_messages(version: macos_version, full_version: macos_version)
+        allow(OS::Mac.version).to receive_messages(outdated_release?: outdated, prerelease?: false)
+      end
 
-      expect do
+      it "returns no finding on a current macOS" do
+        stub_macos("26", outdated: false)
+        allow($stderr).to receive(:puts)
         expect(checks.check_for_unsupported_macos).to be_nil
-      end.to output("Intelbrew: bottles from d4rkwyng/intelbrew-core\n").to_stderr
+      end
+
+      it "prints the Intelbrew notice only once" do
+        stub_macos("26", outdated: false)
+        expect { 2.times { checks.check_for_unsupported_macos } }.to output(notice).to_stderr
+      end
+
+      it "returns no finding instead of the outdated-release finding" do
+        stub_macos("14", outdated: true)
+        allow($stderr).to receive(:puts)
+        expect(checks.check_for_unsupported_macos).to be_nil
+      end
+
+      it "prints the Intelbrew notice instead of the outdated-release finding" do
+        stub_macos("14", outdated: true)
+        expect { checks.check_for_unsupported_macos }.to output(notice).to_stderr
+      end
     end
 
     context "for outdated macOS on Intel" do

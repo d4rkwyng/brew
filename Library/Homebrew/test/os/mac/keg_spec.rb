@@ -294,21 +294,32 @@ RSpec.describe Keg do
       keg.codesign_patched_binaries(files)
     end
 
-    it "codesigns every file on one thread when file descriptors are scarce" do
-      many_files = Array.new(8) { |i| keg_path/"bin/f#{i}" }
-      many_files.each { |file| touch file }
-      allow(Hardware::CPU).to receive(:cores).and_return(8)
-      # Only a handful of descriptors left below the soft limit.
-      allow(Process).to receive(:getrlimit).with(:NOFILE).and_return([256, 256])
-      allow(Dir).to receive(:children).and_call_original
-      allow(Dir).to receive(:children).with("/dev/fd").and_return(Array.new(245, "x"))
+    context "when file descriptors are scarce" do
+      let(:many_files) { Array.new(8) { |i| keg_path/"bin/f#{i}" } }
 
-      threads = Set.new
-      expect(keg).to receive(:codesign_patched_binary).exactly(8).times { threads << Thread.current }
+      before do
+        many_files.each { |file| touch file }
+        allow(Hardware::CPU).to receive(:cores).and_return(8)
+        # Only a handful of descriptors left below the soft limit.
+        allow(Process).to receive(:getrlimit).with(:NOFILE).and_return([256, 256])
+        allow(Dir).to receive(:children).and_call_original
+        allow(Dir).to receive(:children).with("/dev/fd").and_return(Array.new(245, "x"))
+      end
 
-      keg.codesign_patched_binaries(many_files)
+      it "codesigns every file" do
+        expect(keg).to receive(:codesign_patched_binary).exactly(8).times
 
-      expect(threads.size).to eq(1)
+        keg.codesign_patched_binaries(many_files)
+      end
+
+      it "codesigns on one thread" do
+        threads = Set.new
+        allow(keg).to receive(:codesign_patched_binary) { threads << Thread.current }
+
+        keg.codesign_patched_binaries(many_files)
+
+        expect(threads.size).to eq(1)
+      end
     end
   end
 
