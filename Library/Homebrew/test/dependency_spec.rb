@@ -218,6 +218,33 @@ RSpec.describe Dependency do
     end
   end
 
+  describe "UsesFromMacOSDependency#use_macos_install? with the Intelbrew core tap" do
+    subject(:expat) { UsesFromMacOSDependency.new("expat", [], bounds: { since: :sequoia }) }
+
+    before do
+      allow(Homebrew::SimulateSystem).to receive_messages(simulating_or_running_on_macos?: true,
+                                                          simulating?: false, current_os: :sequoia)
+      allow(Homebrew::EnvConfig).to receive(:core_git_remote)
+        .and_return("https://github.com/d4rkwyng/intelbrew-core")
+    end
+
+    it "keeps a since: :sequoia dependency on Intel Sequoia (Sonoma bottles)" do
+      allow(Hardware::CPU).to receive(:intel?).and_return(true)
+      expect(expat.use_macos_install?).to be(false)
+    end
+
+    it "uses macOS's copy on Apple Silicon Sequoia" do
+      allow(Hardware::CPU).to receive(:intel?).and_return(false)
+      expect(expat.use_macos_install?).to be(true)
+    end
+
+    it "uses macOS's copy on Intel Sequoia with upstream's core tap" do
+      allow(Hardware::CPU).to receive(:intel?).and_return(true)
+      allow(Homebrew::EnvConfig).to receive(:core_git_remote).and_return("https://github.com/Homebrew/homebrew-core")
+      expect(expat.use_macos_install?).to be(true)
+    end
+  end
+
   describe "UsesFromMacOSDependency#installed? with bottle_os_version" do
     subject(:uses_from_macos) { described_class.new("foo", bounds: { since: :sonoma }) }
 
