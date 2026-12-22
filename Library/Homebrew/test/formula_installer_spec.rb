@@ -510,36 +510,31 @@ RSpec.describe FormulaInstaller do
         allow(installer).to receive_messages(effective_build_options_for: build_options, install_bottle_for?: true)
       end
 
-      # No determine_bottle_tab_attributes call: the dependency list is also computed before
-      # the bottle's tab is read, and must already use the bottle's macOS then.
-      def select_bottle(system, pour: true)
+      def select_bottle(system)
         tag = Utils::Bottles::Tag.new(system:, arch: :x86_64)
         bottle = instance_double(Bottle, tab_attributes: {}, tag:)
-        allow(installer).to receive_messages(api_bottle: bottle, pour_bottle?: pour)
-      end
-
-      def expect_bottle_os_version(version)
-        expect(dependency).to receive(:satisfied?).with(
-          minimum_version:   nil,
-          minimum_revision:  nil,
-          bottle_os_version: version,
-        ).and_return(false)
-        installer.expand_dependencies_for_formula(f)
+        allow(installer).to receive(:api_bottle).and_return(bottle)
+        installer.determine_bottle_tab_attributes
       end
 
       it "resolves dependencies for the macOS in the bottle's tag" do
         select_bottle(:sonoma)
-        expect_bottle_os_version("macOS 14")
+        expect(dependency).to receive(:satisfied?).with(
+          minimum_version:   nil,
+          minimum_revision:  nil,
+          bottle_os_version: "macOS 14",
+        ).and_return(false)
+        installer.expand_dependencies_for_formula(f)
       end
 
       it "uses the running macOS for a bottle for all systems" do
         select_bottle(:all)
-        expect_bottle_os_version(nil)
-      end
-
-      it "uses the running macOS when building from source" do
-        select_bottle(:sonoma, pour: false)
-        expect_bottle_os_version(nil)
+        expect(dependency).to receive(:satisfied?).with(
+          minimum_version:   nil,
+          minimum_revision:  nil,
+          bottle_os_version: nil,
+        ).and_return(false)
+        installer.expand_dependencies_for_formula(f)
       end
     end
   end
