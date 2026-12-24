@@ -30,7 +30,9 @@ module Homebrew
             puts "Developer mode is disabled."
           end
 
-          if Homebrew::EnvConfig.developer? || Homebrew::EnvConfig.devcmdrun?
+          # Only HOMEBREW_DEVELOPER leaves the stable tags (see `update.sh`); a developer
+          # command run does not.
+          if Homebrew::EnvConfig.developer?
             if Homebrew::EnvConfig.update_to_tag?
               puts "However, `brew update` will update to the latest stable tag because " \
                    "#{Tty.bold}HOMEBREW_UPDATE_TO_TAG#{Tty.reset} is set."

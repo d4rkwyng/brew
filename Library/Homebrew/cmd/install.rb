@@ -175,6 +175,12 @@ module Homebrew
         named_args [:formula, :cask], min: 1
       end
 
+      # Casks resolve from their own taps, so `--cask` needs no core tap.
+      sig { void }
+      def tap_core_for_name_resolution
+        CoreTap.instance.ensure_installed! if Homebrew::EnvConfig.no_install_from_api? && !args.cask?
+      end
+
       sig { override.void }
       def run
         args = self.args
@@ -195,7 +201,7 @@ module Homebrew
         # parser no longer loads formulae (which used to tap core early), so a
         # first install in Git mode otherwise taps core halfway through name
         # resolution and fails with `No such keg` (d4rkwyng/intelbrew#2).
-        CoreTap.instance.ensure_installed! if Homebrew::EnvConfig.no_install_from_api?
+        tap_core_for_name_resolution
 
         unless dry_run
           named.each { |name| Tap.with_formula_name(name)&.first&.ensure_installed! }

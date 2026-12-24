@@ -166,6 +166,34 @@ RSpec.describe Homebrew::Cmd::GistLogs do
       end
     end
 
+    context "with Intelbrew's core remote on Intel" do
+      before do
+        stub_const("OS::ISSUES_URL", nil)
+        allow(Hardware::CPU).to receive(:intel?).and_return(true)
+        allow(Homebrew::EnvConfig).to receive(:core_git_remote)
+          .and_return("https://github.com/d4rkwyng/intelbrew-core")
+        failed_formula.logs.mkpath
+        write_test_file(failed_formula.logs/"build.log", "build")
+        allow(SystemConfig).to receive(:dump_verbose_config)
+        allow(Utils).to receive(:popen_read).and_call_original
+        allow(Utils).to receive(:popen_read).with("#{HOMEBREW_PREFIX}/bin/brew", "doctor", err: :out).and_return("")
+        allow(GitHub::API).to receive(:credentials_type).and_return(:env_token)
+        allow(GitHub).to receive(:create_gist).and_return("https://example.com/gist")
+      end
+
+      it "directs a core formula to Intelbrew's tracker" do
+        expect { command.run }.to raise_error(SystemExit)
+          .and output(%r{https://github.com/d4rkwyng/intelbrew/issues}).to_stderr
+      end
+
+      it "opens an issue in a third-party tap" do
+        allow(failed_formula).to receive(:tap).and_return(Tap.fetch("example", "tools"))
+        expect(GitHub).to receive(:create_issue)
+          .with("example/homebrew-tools", anything, "https://example.com/gist")
+        command.run
+      end
+    end
+
     test_each(%w[--build-from-source --build-bottle --cc=clang --HEAD]) do |flag|
       it "routes a recorded #{flag} build to Discussions" do
         ENV["HOMEBREW_DEVELOPER"] = "1"

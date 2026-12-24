@@ -13,6 +13,7 @@ RSpec.describe Utils::Output do
     before do
       require "diagnostic"
       allow(Tty).to receive(:color?).and_return(false)
+      allow(Hardware::CPU).to receive(:intel?).and_return(true)
       allow(Homebrew::Diagnostic).to receive(:support_tiers).and_return([])
       allow(Homebrew::Diagnostic::Checks).to receive(:new)
         .and_return(instance_double(Homebrew::Diagnostic::Checks, supported_configuration_checks: []))
@@ -69,6 +70,37 @@ RSpec.describe Utils::Output do
         .and_return("https://github.com/d4rkwyng/intelbrew-core")
       expect(described_class.issue_reporting_message(Tap.fetch("example", "tools"), tier: 1))
         .to start_with("Report this issue to the example/homebrew-tools tap")
+    end
+
+    context "with Intelbrew's core remote and no destination" do
+      before do
+        stub_const("OS::ISSUES_URL", nil)
+        allow(Homebrew::EnvConfig).to receive(:core_git_remote)
+          .and_return("https://github.com/d4rkwyng/intelbrew-core")
+      end
+
+      it "leaves a Tier 1 failure to the caller's tap destination" do
+        expect(described_class.issue_reporting_message(tier: 1)).to be_nil
+      end
+
+      it "still directs a Tier 2 failure to Intelbrew's tracker" do
+        expect(described_class.issue_reporting_message(tier: 2))
+          .to include("https://github.com/d4rkwyng/intelbrew/issues")
+      end
+    end
+
+    context "with Intelbrew's core remote off Intel" do
+      before do
+        stub_const("OS::ISSUES_URL", nil)
+        allow(Hardware::CPU).to receive(:intel?).and_return(false)
+        allow(Homebrew::EnvConfig).to receive(:core_git_remote)
+          .and_return("https://github.com/d4rkwyng/intelbrew-core")
+      end
+
+      it "does not treat the remote as Intelbrew" do
+        expect(described_class.issue_reporting_message(:homebrew, tier: 1))
+          .to include("Do not file issues for this configuration.")
+      end
     end
 
     it "still says not to file issues at Tier 1 with no issues URL off Intelbrew" do

@@ -44,7 +44,8 @@ module Utils
         end
         provider = OS.third_party_homebrew
         issues_url = OS::ISSUES_URL
-        intelbrew = Homebrew::EnvConfig.core_git_remote.downcase.include?("d4rkwyng/intelbrew-core")
+        require "intelbrew"
+        intelbrew = Intelbrew.active?
         if tier == :unsupported || provider&.tier == :unsupported || (tier == 1 && issues_url.nil? && !intelbrew)
           return Formatter.bold("Do not file issues for this configuration.")
         end
@@ -58,7 +59,10 @@ module Utils
         # Intelbrew: point Intelbrew users at its own tracker, not Homebrew's community. Every
         # tier: on Intel there is no default issues URL, so a Tier 1 failure would otherwise
         # say "Do not file issues". A third-party tap keeps its own tracker.
-        if intelbrew && [1, 2, 3].include?(tier) && !(destination.is_a?(Tap) && !destination.official?)
+        # With no destination at Tier 1 the caller names the tap's tracker itself (a
+        # `BuildError` asks again with the formula's tap), so only a later call reaches here.
+        if intelbrew && [1, 2, 3].include?(tier) && !(destination.is_a?(Tap) && !destination.official?) &&
+           !(destination.nil? && tier == 1)
           return <<~EOS.chomp
             Please do not file Homebrew issues for this Intelbrew setup. Report it to Intelbrew:
               #{Formatter.url("https://github.com/d4rkwyng/intelbrew/issues")}
