@@ -22,4 +22,20 @@ RSpec.describe Homebrew::Cmd::Developer do
       .and not_to_output.to_stderr
       .and be_a_success
   end
+
+  describe "#run state with a developer command run" do
+    before do
+      allow(Homebrew::EnvConfig).to receive_messages(developer?: false, devcmdrun?: true, update_to_tag?: false)
+    end
+
+    it "says updates follow the latest stable tag" do
+      expect { described_class.new([]).run }
+        .to output(/will update to the latest stable tag/).to_stdout
+    end
+
+    it "does not say updates follow the main branch" do
+      expect { described_class.new([]).run }
+        .not_to output(/main/).to_stdout
+    end
+  end
 end

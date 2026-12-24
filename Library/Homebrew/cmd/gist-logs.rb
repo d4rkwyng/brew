@@ -4,6 +4,7 @@
 require "abstract_command"
 require "formula"
 require "install"
+require "intelbrew"
 require "system_config"
 require "stringio"
 
@@ -40,7 +41,9 @@ module Homebrew
         formula = Formulary.resolve(name, spec: (:stable if args.new_issue?), flags: args.flags_only)
 
         if args.new_issue?
-          message = issue_reporting_message(formula:, build_options: formula.logged_build_options)
+          # Intelbrew sends core formulae to its own tracker; a third-party tap keeps `--new-issue`.
+          destination = :homebrew if Intelbrew.active? && formula.tap&.official?
+          message = issue_reporting_message(destination, formula:, build_options: formula.logged_build_options)
           odie message if message
         end
 

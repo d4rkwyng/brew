@@ -1,6 +1,8 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "intelbrew"
+
 # A dependency that's marked as "installed" on macOS
 class UsesFromMacOSDependency < Dependency
   sig { returns(T::Hash[Symbol, Symbol]) }
@@ -87,8 +89,7 @@ class UsesFromMacOSDependency < Dependency
   sig { params(os: MacOSVersion).returns(MacOSVersion) }
   def intelbrew_os_cap(os)
     return os if Homebrew::SimulateSystem.simulating?
-    return os unless ::Hardware::CPU.intel?
-    return os unless Homebrew::EnvConfig.core_git_remote.downcase.include?("d4rkwyng/intelbrew-core")
+    return os unless Intelbrew.active?
 
     [os, INTELBREW_BOTTLE_OS].min
   end

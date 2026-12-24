@@ -143,6 +143,23 @@ RSpec.describe Homebrew::Diagnostic::Checks do
         stub_macos("14", outdated: true)
         expect { checks.check_for_unsupported_macos }.to output(notice).to_stderr
       end
+
+      it "keeps the outdated-release finding below Sonoma" do
+        stub_macos("13", outdated: true)
+        allow($stderr).to receive(:puts)
+        expect(checks.check_for_unsupported_macos).to have_attributes(tier: 3)
+      end
+
+      it "prints no Intelbrew notice below Sonoma" do
+        stub_macos("13", outdated: true)
+        expect { checks.check_for_unsupported_macos }.not_to output(notice).to_stderr
+      end
+
+      it "stays silent about Intelbrew off Intel" do
+        stub_macos("26", outdated: false)
+        allow(Hardware::CPU).to receive(:intel?).and_return(false)
+        expect { checks.check_for_unsupported_macos }.not_to output(notice).to_stderr
+      end
     end
 
     context "for outdated macOS on Intel" do

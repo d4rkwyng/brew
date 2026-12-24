@@ -620,6 +620,22 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
     end
   end
 
+  context "with --cask without the API and the core tap" do
+    subject(:cmd) { described_class.new(["--cask", "foo"]) }
+
+    before do
+      allow(Homebrew::EnvConfig).to receive(:no_install_from_api?).and_return(true)
+      allow(cmd.args.named).to receive(:to_formulae_and_casks).and_raise(FormulaUnavailableError.new("foo"))
+      allow(cmd.args.named).to receive(:to_casks).and_raise(Cask::CaskUnavailableError.new("foo", "none"))
+      allow(cmd).to receive(:report_missing_package)
+    end
+
+    it "does not install the core tap", :aggregate_failures do
+      expect(CoreTap.instance).not_to receive(:ensure_installed!)
+      cmd.run
+    end
+  end
+
   context "with the API" do
     subject(:cmd) { described_class.new(["foo"]) }
 

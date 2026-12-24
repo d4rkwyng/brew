@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "intelbrew"
 require "extend/os/mac/pkgconf"
 require "extend/os/mac/diagnostic/cask"
 require "extend/os/mac/diagnostic/filesystem"
@@ -133,8 +134,8 @@ module OS
 
           # Intelbrew: on Intel, bottles come from the d4rkwyng/intelbrew-core tap (Sonoma
           # and newer), so neither the Intel nor the outdated-release notice applies; note
-          # it once and move on.
-          if ::Hardware::CPU.intel? && Homebrew::EnvConfig.core_git_remote.downcase.include?("d4rkwyng/intelbrew-core")
+          # it once and move on. Older macOS has no Intelbrew bottles and keeps its finding.
+          if Intelbrew.active? && MacOS.version >= :sonoma
             Checks.intelbrew_notice
             return
           end
