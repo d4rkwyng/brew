@@ -4,7 +4,7 @@
 module RuboCop
   module Cop
     module Cask
-      # This cop checks for `version.before_comma` and `version.after_comma`.
+      # Checks for `version.before_comma` and `version.after_comma`.
       class UrlLegacyCommaSeparators < Url
         include OnUrlStanza
         extend AutoCorrector
@@ -17,17 +17,18 @@ module RuboCop
           return if stanza.stanza_node.block_type?
 
           url_node = T.cast(stanza.stanza_node, RuboCop::AST::SendNode).first_argument
+          return if url_node.nil?
 
           legacy_comma_separator_pattern = /version\.(before|after)_comma/
 
-          url = url_node.source
+          url = url_node.source.to_s
 
           return unless url.match?(legacy_comma_separator_pattern)
 
-          corrected_url = url.sub("before_comma", "csv.first")&.sub("after_comma", "csv.second")
+          corrected_url = url.sub("before_comma", "csv.first").sub("after_comma", "csv.second")
 
-          add_offense(url_node.loc.expression, message: format(MSG_CSV, url:)) do |corrector|
-            corrector.replace(url_node.source_range, corrected_url)
+          add_offense(url_node, message: format(MSG_CSV, url:)) do |corrector|
+            corrector.replace(url_node, corrected_url)
           end
         end
       end

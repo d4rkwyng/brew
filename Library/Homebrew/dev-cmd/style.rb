@@ -65,7 +65,7 @@ module Homebrew
         end
 
         if target.blank? && args.changed?
-          opoo "No style checks are available for the changed files!"
+          opoo "No style checks are available for the changed files."
           return
         end
 

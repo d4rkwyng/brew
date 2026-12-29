@@ -39,14 +39,8 @@ module Homebrew
         hide_from_man_page!
       end
 
-      sig { override.void }
-      def run
-        if Homebrew::EnvConfig.no_auto_update? || args.major? || args.minor?
-          SystemCommand.safe_system "git", "-C", HOMEBREW_REPOSITORY, "fetch", "origin"
-        end
-
-        require "utils/github"
-
+      sig { void }
+      def check_release_blockers
         # Keep in sync with the "Check for release blockers" step in
         # .github/workflows/release.yml.
         blocking_labels = ["release blocker"]
@@ -56,10 +50,38 @@ module Homebrew
         rescue *GitHub::API::ERRORS => e
           odie "Unable to check for release blockers: #{e.message}!"
         end
-        if release_blockers.present?
-          blocker_urls = release_urls(release_blockers).uniq.join("\n")
-          odie "Open issues or pull requests are blocking this release:\n#{blocker_urls}"
+        return if release_blockers.blank?
+
+        blocker_urls = release_urls(release_blockers).uniq.join("\n")
+        odie "Open issues or pull requests are blocking this release:\n#{blocker_urls}"
+      end
+
+      sig { returns(String) }
+      def release_commit
+        # Get the current commit SHA
+        current_sha = Utils.safe_popen_read("git", "-C", HOMEBREW_REPOSITORY, "rev-parse", "origin/main").strip
+        upstream_sha = begin
+          GitHub::API.commit("Homebrew", "brew")["sha"].to_s
+        rescue *GitHub::API::ERRORS => e
+          odie "Unable to check upstream Homebrew/brew main: #{e.message}!"
         end
+        if current_sha != upstream_sha
+          odie "Local Homebrew/brew `origin/main` is not up-to-date with upstream `main`. " \
+               "Run `brew update` before `brew release --force`."
+        end
+
+        current_sha
+      end
+
+      sig { override.void }
+      def run
+        if Homebrew::EnvConfig.no_auto_update? || args.major? || args.minor?
+          SystemCommand.safe_system "git", "-C", HOMEBREW_REPOSITORY, "fetch", "origin"
+        end
+
+        require "utils/github"
+
+        check_release_blockers
 
         begin
           latest_release = GitHub.get_latest_release "Homebrew", "brew"
@@ -143,17 +165,7 @@ module Homebrew
           ].compact.join("\n")
         end
 
-        # Get the current commit SHA
-        current_sha = Utils.safe_popen_read("git", "-C", HOMEBREW_REPOSITORY, "rev-parse", "origin/main").strip
-        upstream_sha = begin
-          GitHub::API.commit("Homebrew", "brew")["sha"].to_s
-        rescue *GitHub::API::ERRORS => e
-          odie "Unable to check upstream Homebrew/brew main: #{e.message}!"
-        end
-        if current_sha != upstream_sha
-          odie "Local Homebrew/brew `origin/main` is not up-to-date with upstream `main`. " \
-               "Run `brew update` before `brew release --force`."
-        end
+        current_sha = release_commit
         release_workflow = "release.yml"
 
         dispatch_time = Time.now

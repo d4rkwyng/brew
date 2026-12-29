@@ -30,10 +30,10 @@ module RuboCop
         sig { returns(T::Array[T.any(Parser::Source::Comment, String)]) }
         attr_reader :all_comments
 
-        def_delegator :stanza_node, :parent, :parent_node
-        def_delegator :stanza_node, :arch_variable?
-        def_delegator :stanza_node, :system_variable?
-        def_delegator :stanza_node, :on_system_block?
+        delegate [:arch_variable?, :system_variable?, :on_system_block?] => :stanza_node
+
+        sig { returns(T.nilable(RuboCop::AST::Node)) }
+        def parent_node = stanza_node.parent
 
         sig { returns(Parser::Source::Range) }
         def source_range
@@ -43,21 +43,22 @@ module RuboCop
         sig { returns(Parser::Source::Range) }
         def source_range_with_comments
           comments.reduce(source_range) do |range, comment|
-            range.join(comment.loc.expression)
+            range.join(comment.source_range)
           end
         end
 
-        def_delegator :source_range, :source
-        def_delegator :source_range_with_comments, :source,
-                      :source_with_comments
+        sig { returns(String) }
+        def source = source_range.source
+
+        sig { returns(String) }
+        def source_with_comments = source_range_with_comments.source
 
         sig { returns(Symbol) }
         def stanza_name
           return :on_arch_conditional if arch_variable?
           return :on_system_conditional if system_variable?
-          return stanza_node.method_node&.method_name if stanza_node.block_type?
 
-          T.cast(stanza_node, RuboCop::AST::SendNode).method_name
+          T.cast(stanza_node, T.any(RuboCop::AST::BlockNode, RuboCop::AST::SendNode)).method_name
         end
 
         sig { returns(T.nilable(T::Array[Symbol])) }

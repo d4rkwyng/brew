@@ -61,24 +61,30 @@ RSpec.describe Homebrew::Livecheck::Strategy::Crate do
   describe "::find_versions" do
     let(:match_data) do
       base = {
-        matches: ["1.0.2", "1.1.0"].to_h { |v| [v, Version.new(v)] },
-        regex:   nil,
-        url:     generated[:url],
+        matches:  ["1.0.2", "1.1.0"].to_h { |v| [v, Version.new(v)] },
+        releases: [
+          ["1.0.2", "2023-12-06T19:55:15Z", "1.0.2"],
+          ["1.1.0", "2023-12-06T19:56:05Z", "1.1.0"],
+        ],
+        regex:    nil,
+        url:      generated[:url],
       }
 
       {
         fetched:        base.merge({ content: }),
         cached:         base.merge({ cached: true }),
-        cached_default: base.merge({ matches: {}, cached: true }),
+        cached_default: base.except(:releases).merge({ matches: {}, cached: true }),
       }
     end
 
     it "finds versions in fetched content", :aggregate_failures do
       allow(Homebrew::Livecheck::Strategy).to receive(:page_content).and_return({ content: })
 
-      expect(Homebrew::Livecheck::Strategy).to receive(:page_content).at_least(:once)
-                                                                     .with(generated[:url], options: Homebrew::Livecheck::Options.new)
-      expect(crate.find_versions(url: crate_url, regex:)).to eq(match_data[:fetched].merge({ regex: }))
+      expect(Homebrew::Livecheck::Strategy).to receive(:page_content)
+        .at_least(:once)
+        .with(generated[:url], options: Homebrew::Livecheck::Options.new)
+      expect(crate.find_versions(url: crate_url, regex:))
+        .to eq(match_data[:fetched].merge({ regex: }))
       expect(crate.find_versions(url: crate_url)).to eq(match_data[:fetched])
     end
 
@@ -86,8 +92,11 @@ RSpec.describe Homebrew::Livecheck::Strategy::Crate do
       allow(Homebrew::Livecheck::Strategy).to receive(:page_content).and_return({ content: })
 
       options = Homebrew::Livecheck::Options.new(user_agent: :curl)
-      expect(Homebrew::Livecheck::Strategy).to receive(:page_content).at_least(:once).with(generated[:url], options:)
-      expect(crate.find_versions(url: crate_url, options:)).to eq(match_data[:fetched])
+      expect(Homebrew::Livecheck::Strategy).to receive(:page_content)
+        .at_least(:once)
+        .with(generated[:url], options:)
+      expect(crate.find_versions(url: crate_url, options:))
+        .to eq(match_data[:fetched])
     end
 
     it "finds versions in provided content", :aggregate_failures do

@@ -59,7 +59,7 @@ RSpec.describe Homebrew::Services::Cli do
       expect do
         services_cli.check!([])
       end.to raise_error(UsageError,
-                         "Invalid usage: Formula(e) missing, please provide a formula name or use `--all`.")
+                         "Invalid usage: Specify a formula name or use `--all`.")
     end
 
     it "checks the input exists" do
@@ -234,13 +234,21 @@ RSpec.describe Homebrew::Services::Cli do
       expect(Homebrew::Services::System).not_to receive(:root?)
       service = instance_double(Homebrew::Services::FormulaWrapper, name: "service_name")
       expect do
-        services_cli.start([service], "/non/existent/path")
-      end.to raise_error(UsageError, "Invalid usage: Provided service file does not exist.")
+        services_cli.run([service], "/non/existent/path")
+      end.to raise_error(UsageError, "Invalid usage: Service file /non/existent/path does not exist.")
     end
 
     it "checks empty targets cause no error" do
       expect(Homebrew::Services::System).not_to receive(:root?)
       services_cli.run([])
+    end
+
+    it "suggests starting the named service as root" do
+      allow(services_cli).to receive(:report_service_running_or_loaded?).and_return(false)
+      allow(Homebrew::Services::System).to receive(:root?).and_return(true)
+      service = instance_double(service_string, name: "example_service")
+
+      expect { services_cli.run([service]) }.to output(/`brew services start example_service`/).to_stdout
     end
 
     context "when the target service is running" do
@@ -351,7 +359,7 @@ RSpec.describe Homebrew::Services::Cli do
       service = instance_double(Homebrew::Services::FormulaWrapper, name: "service_name")
       expect do
         services_cli.start([service], "/hfdkjshksdjhfkjsdhf/fdsjghsdkjhb")
-      end.to raise_error(UsageError, "Invalid usage: Provided service file does not exist.")
+      end.to raise_error(UsageError, "Invalid usage: Service file /hfdkjshksdjhfkjsdhf/fdsjghsdkjhb does not exist.")
     end
 
     it "checks empty targets cause no error" do
@@ -873,20 +881,15 @@ RSpec.describe Homebrew::Services::Cli do
       expect(services_cli.take_root_ownership?(service)).to be(false)
     end
 
-    context "for root services" do
-      before do
-        allow(Homebrew::Services::System).to receive_messages(root?: true, systemctl?: true)
-        allow(services_cli).to receive_messages(chown: nil, chmod: nil)
-      end
+    it "explains the trust required for root services" do
+      allow(Homebrew::Services::System).to receive_messages(root?: true, systemctl?: true)
+      allow(services_cli).to receive_messages(chown: nil, chmod: nil)
+      service_formula = formula(url: "https://example.com/test-1.0.tar.gz")
+      service = instance_double(Homebrew::Services::FormulaWrapper, formula: service_formula)
 
-      it "explains the trust required" do
-        service_formula = formula(url: "https://example.com/test-1.0.tar.gz")
-        service = instance_double(Homebrew::Services::FormulaWrapper, formula: service_formula)
-
-        expect do
-          services_cli.take_root_ownership?(service)
-        end.to output(/services if you trust all users who can write to your Homebrew installation\./).to_stderr
-      end
+      expect do
+        services_cli.take_root_ownership?(service)
+      end.to output(/services if you trust all users who can write to your Homebrew installation\./).to_stderr
     end
   end
 
@@ -1100,61 +1103,49 @@ RSpec.describe Homebrew::Services::Cli do
       reset_services_memoization!
     end
 
-    context "without enabling the service" do
-      before do
-        with_env(PATH: bindir.to_s) do
-          services_cli.systemd_load(
-            instance_double(Homebrew::Services::FormulaWrapper, service_name: "name", timed?: false),
-            enable: false,
-          )
-        end
+    it "checks non-enabling run" do
+      with_env(PATH: bindir.to_s) do
+        services_cli.systemd_load(
+          instance_double(Homebrew::Services::FormulaWrapper, service_name: "name", timed?: false),
+          enable: false,
+        )
       end
 
-      it "checks the run" do
-        expect(log.read).to eq("--user start name\n")
-      end
+      expect(log.read).to eq("--user start name\n")
     end
 
-    context "when enabling the service" do
-      before do
-        with_env(PATH: bindir.to_s) do
-          services_cli.systemd_load(
-            instance_double(Homebrew::Services::FormulaWrapper, service_name: "name", timed?: false),
-            enable: true,
-          )
-        end
+    it "checks enabling run" do
+      with_env(PATH: bindir.to_s) do
+        services_cli.systemd_load(
+          instance_double(Homebrew::Services::FormulaWrapper, service_name: "name", timed?: false),
+          enable: true,
+        )
       end
 
-      it "checks the run" do
-        expect(log.read).to eq <<~EOS
-          --user start name
-          --user enable name
-        EOS
-      end
+      expect(log.read).to eq <<~EOS
+        --user start name
+        --user enable name
+      EOS
     end
 
-    context "when enabling a timed service" do
-      before do
-        with_env(PATH: bindir.to_s) do
-          services_cli.systemd_load(
-            instance_double(
-              Homebrew::Services::FormulaWrapper,
-              service_name: "name",
-              timed?:       true,
-              timer_name:   "name.timer",
-            ),
-            enable: true,
-          )
-        end
+    it "checks enabling timed run" do
+      with_env(PATH: bindir.to_s) do
+        services_cli.systemd_load(
+          instance_double(
+            Homebrew::Services::FormulaWrapper,
+            service_name: "name",
+            timed?:       true,
+            timer_name:   "name.timer",
+          ),
+          enable: true,
+        )
       end
 
-      it "checks the timed run" do
-        expect(log.read).to eq <<~EOS
-          --user start name
-          --user start name.timer
-          --user enable name.timer
-        EOS
-      end
+      expect(log.read).to eq <<~EOS
+        --user start name
+        --user start name.timer
+        --user enable name.timer
+      EOS
     end
   end
 
@@ -1173,20 +1164,16 @@ RSpec.describe Homebrew::Services::Cli do
 
     after { reset_services_memoization! }
 
-    context "without enabling the service" do
-      before do
-        with_env(PATH: bindir.to_s) do
-          services_cli.launchctl_load(
-            instance_double(Homebrew::Services::FormulaWrapper, service_name: "name"),
-            file:   "a",
-            enable: false,
-          )
-        end
+    it "checks non-enabling run" do
+      with_env(PATH: bindir.to_s) do
+        services_cli.launchctl_load(
+          instance_double(Homebrew::Services::FormulaWrapper, service_name: "name"),
+          file:   "a",
+          enable: false,
+        )
       end
 
-      it "checks the run" do
-        expect(log.read).to eq("bootstrap #{Homebrew::Services::System.domain_target} a\n")
-      end
+      expect(log.read).to eq("bootstrap #{Homebrew::Services::System.domain_target} a\n")
     end
 
     it "checks enabling run" do
@@ -1202,41 +1189,33 @@ RSpec.describe Homebrew::Services::Cli do
       EOS
     end
 
-    context "with a package-provided plist" do
-      let(:service_file) { bindir/"package.plist" }
+    it "enables the label declared by a package-provided plist" do
+      service_file = bindir/"package.plist"
+      service_file.write <<~XML
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>Label</key>
+          <string>org.example.package</string>
+        </dict>
+        </plist>
+      XML
 
-      let(:loaded_name) do
-        with_env(PATH: bindir.to_s) do
-          services_cli.launchctl_load(
-            instance_double(Homebrew::Services::FormulaWrapper, service_name: "sh.brew.package"),
-            file:   service_file,
-            enable: true,
-          )
-        end
-      end
+      ENV["PATH"] = bindir.to_s
+      loaded_name = services_cli.launchctl_load(
+        instance_double(Homebrew::Services::FormulaWrapper, service_name: "sh.brew.package"),
+        file:   service_file,
+        enable: true,
+      )
 
-      before do
-        service_file.write <<~XML
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>Label</key>
-            <string>org.example.package</string>
-          </dict>
-          </plist>
-        XML
-      end
-
-      it "enables the declared label" do
-        expect([loaded_name, log.read]).to eq([
-          "org.example.package",
-          <<~EOS,
-            enable #{Homebrew::Services::System.domain_target}/org.example.package
-            bootstrap #{Homebrew::Services::System.domain_target} #{service_file}
-          EOS
-        ])
-      end
+      expect([loaded_name, log.read]).to eq([
+        "org.example.package",
+        <<~EOS,
+          enable #{Homebrew::Services::System.domain_target}/org.example.package
+          bootstrap #{Homebrew::Services::System.domain_target} #{service_file}
+        EOS
+      ])
     end
   end
 
@@ -1279,7 +1258,7 @@ RSpec.describe Homebrew::Services::Cli do
       expect_service_manager
       expect(Homebrew::Services::System).to receive(:root?).once.and_return(true)
       expect { load_service(service_to_load, enable: true) }.to output(<<~EOS).to_stderr
-        Warning: `name` must be run as non-root to start at user login!
+        Warning: `name` must be run as non-root to start at user login.
         The service will run as root unless configured otherwise.
       EOS
     end
@@ -1294,7 +1273,7 @@ RSpec.describe Homebrew::Services::Cli do
         expect_service_manager
         expect(Homebrew::Services::System).to receive(:root?).twice.and_return(true)
         expect { load_service(service_to_load, enable: true) }
-          .not_to output(/must be run as non-root to start at user login!/).to_stderr
+          .not_to output(/must be run as non-root to start at user login\./).to_stderr
       end
     end
 

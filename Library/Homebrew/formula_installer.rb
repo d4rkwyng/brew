@@ -137,6 +137,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     @build_from_source_formulae = build_from_source_formulae
     @build_bottle = build_bottle
     @skip_post_install = skip_post_install
+    @deferred_signal = T.let(nil, T.nilable(SignalException))
     @skip_link = skip_link
     @bottle_arch = bottle_arch
     @formula.force_bottle ||= force_bottle
@@ -428,9 +429,8 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
        # Integration tests override homebrew-core locations
        ENV["HOMEBREW_INTEGRATION_TEST"].nil? &&
        !pour_bottle?
-      message = if !formula.pour_bottle? && formula.pour_bottle_check_unsatisfied_reason
-        formula_message = formula.pour_bottle_check_unsatisfied_reason
-        formula_message[0] = formula_message[0].downcase
+      message = if !formula.pour_bottle? && (formula_message = formula.pour_bottle_check_unsatisfied_reason)
+        formula_message[0] = formula_message[0].to_s.downcase
 
         <<~EOS
           #{formula}: #{formula_message}
@@ -604,7 +604,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     formula.deprecated_flags.each do |deprecated_option|
       old_flag = deprecated_option.old_flag
       new_flag = deprecated_option.current_flag
-      opoo "#{formula.full_name}: #{old_flag} was deprecated; using #{new_flag} instead!"
+      opoo "#{formula.full_name}: #{old_flag} was deprecated; using #{new_flag} instead."
     end
 
     options = display_options(formula).join(" ")
@@ -807,8 +807,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
       dependent = T.cast(dependent, Formula)
       build = effective_build_options_for(dependent)
 
-      keep_build_test = false
-      keep_build_test ||= dep.test? && include_test? && @include_test_formulae.include?(dependent.full_name)
+      keep_build_test = dep.test? && include_test? && @include_test_formulae.include?(dependent.full_name)
       keep_build_test ||= dep.build? && !install_bottle_for?(dependent, build) &&
                           (formula.head? || !dependent.latest_version_installed?)
 
@@ -994,11 +993,19 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     options |= Tab.remap_deprecated_options(dep_formula.deprecated_options, dep.options)
     options &= dep_formula.options
 
+    link_keg = if linked_keg&.linked?
+      true
+    elsif dep_formula.any_version_installed?
+      false
+    end
+
     fi = FormulaInstaller.new(
       dep_formula,
       options:,
-      link_keg:                   linked_keg&.linked? || nil,
-      installed_on_request:       dep_formula.any_version_installed? && tab&.installed_on_request == true,
+      link_keg:,
+      # Keg-only and unlinked formulae have no linked keg, so fall back to the receipt an upgrade would read.
+      installed_on_request:       dep_formula.any_version_installed? &&
+                                  (tab || Tab.for_formula(dep_formula)).installed_on_request,
       force_bottle:               false,
       include_test_formulae:      @include_test_formulae,
       build_from_source_formulae: @build_from_source_formulae,
@@ -1046,7 +1053,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     fi.prelude
     Utils::Analytics.report_installs(formulae: [fi]) if report_analytics && verified_dependency?(fi)
     fi.install
-    fi.finish
+    fi.finish(defer_signal: true)
   # Handle all possible exceptions installing deps.
   rescue Exception => e # rubocop:disable Lint/RescueException
     Utils::Interrupts.ignore do
@@ -1060,6 +1067,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     nil
   else
     Utils::Interrupts.ignore { FileUtils.rm_r(tmp_keg) if tmp_keg&.directory? }
+    fi.raise_deferred_signal
   end
 
   sig { void }
@@ -1084,7 +1092,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
   def link_manual_command_warning
     return unless installed_on_request?
     return unless formula.keg_only?
-    return unless formula.keg_only_reason.versioned_formula?
+    return unless formula.keg_only_reason&.versioned_formula?
     return if link_keg
     return if formula.linked?
 
@@ -1098,8 +1106,9 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     EOS
   end
 
-  sig { void }
-  def finish
+  # Callers that roll back on errors must defer the signal until their backup is gone.
+  sig { params(defer_signal: T::Boolean).void }
+  def finish(defer_signal: false)
     return if only_deps?
 
     ohai "Finishing up" if verbose?
@@ -1128,7 +1137,12 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
       end
     else
       formula.install_etc_var
-      post_install if formula.post_install_steps_defined? || formula.post_install_defined?
+      begin
+        post_install if formula.post_install_steps_defined? || formula.post_install_defined?
+      # The keg is already installed and linked, so finish it before stopping.
+      rescue SignalException => e
+        @deferred_signal = e
+      end
     end
 
     keg.prepare_debug_symbols if debug_symbols?
@@ -1188,6 +1202,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
     puts summary
 
     self.class.installed << formula
+    raise_deferred_signal unless defer_signal
   ensure
     unlock
   end
@@ -1234,7 +1249,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
 
     if @env.present?
       args << "--env=#{@env}"
-    elsif formula.env.std? || formula.deps.select(&:build?).any? { |d| d.name == "scons" }
+    elsif formula.env&.std? || formula.deps.select(&:build?).any? { |d| d.name == "scons" }
       args << "--env=std"
     end
 
@@ -1404,7 +1419,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
         keg.optlink(verbose: verbose?, overwrite: overwrite?)
       rescue Keg::LinkError => e
         ofail "Failed to create #{formula.opt_prefix}"
-        puts "Things that depend on #{formula.full_name} will probably not build."
+        puts "Builds that depend on #{formula.full_name} may fail."
         puts e
       end
       return
@@ -1415,6 +1430,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
       keg.remove_linked_keg_record
     end
 
+    pinned_siblings = formula.link_overwrite_formulae.select { |sibling| sibling.pinned? && sibling.linked? }
     Homebrew::Unlink.unlink_link_overwrite_formulae(formula, locked_formulae: self.class.locked, verbose: verbose?)
 
     link_overwrite_backup = {} # Hash: conflict file -> backup file
@@ -1431,16 +1447,14 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
         link_overwrite_backup[conflict_file] = backup_file
         retry
       end
-      ofail "The `brew link` step did not complete successfully"
-      puts "The formula built, but is not symlinked into #{HOMEBREW_PREFIX}"
+      ofail "Homebrew could not link #{formula.full_name} into #{HOMEBREW_PREFIX}."
       puts e
       puts
       puts "Possible conflicting files are:"
       keg.link(dry_run: true, overwrite: true, verbose: verbose?)
       @show_summary_heading = true
     rescue Keg::LinkError => e
-      ofail "The `brew link` step did not complete successfully"
-      puts "The formula built, but is not symlinked into #{HOMEBREW_PREFIX}"
+      ofail "Homebrew could not link #{formula.full_name} into #{HOMEBREW_PREFIX}."
       puts e
       puts
       puts "You can try again using:"
@@ -1448,8 +1462,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
       @show_summary_heading = true
     # Handle all other possible exceptions when linking.
     rescue Exception => e # rubocop:disable Lint/RescueException
-      ofail "An unexpected error occurred during the `brew link` step"
-      puts "The formula built, but is not symlinked into #{HOMEBREW_PREFIX}"
+      ofail "An unexpected error prevented linking #{formula.full_name} into #{HOMEBREW_PREFIX}."
       puts e
 
       if debug?
@@ -1466,6 +1479,13 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
         end
       end
       raise
+    end
+
+    pinned_siblings.each do |sibling|
+      next if sibling.linked?
+      next unless (warning = Caveats.new(sibling).pinned_sibling_text)
+
+      opoo warning
     end
 
     return if link_overwrite_backup.empty?
@@ -1615,6 +1635,14 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
 
     Homebrew.failed = true
     @show_summary_heading = true
+
+    raise if e.is_a?(SignalException)
+  end
+
+  # Stop `brew` for a signal received while {#finish} ran the post-install step.
+  sig { void }
+  def raise_deferred_signal
+    raise @deferred_signal if @deferred_signal
   end
 
   sig { void }
@@ -1729,7 +1757,7 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
 
   sig { returns(T::Boolean) }
   def verify_bottle_attestation?
-    Homebrew::EnvConfig.verify_attestations? && formula.tap.present?
+    !Homebrew::EnvConfig.no_verify_attestations? && formula.core_formula?
   end
 
   sig { returns(Downloadable) }
@@ -2081,8 +2109,13 @@ class FormulaInstaller # rubocop:disable Metrics/ClassLength
   def auto_link_versioned_keg_only?
     return false unless installed_on_request?
     return false unless formula.keg_only?
-    return false unless formula.keg_only_reason.versioned_formula?
+    return false unless formula.keg_only_reason&.versioned_formula?
     return false if formula.any_version_installed?
+
+    if formula.tap.nil? && formula.link_overwrite_related_formula_names.intersect?(Formula.installed_formula_names)
+      # A sibling in the Cellar may no longer have a formula definition in a tap.
+      return false
+    end
     return false if formula.link_overwrite_formulae.any? do |related_formula|
       related_formula.any_version_installed? ||
       (related_formula.name == formula.unversioned_formula_name && related_formula.keg_only?)

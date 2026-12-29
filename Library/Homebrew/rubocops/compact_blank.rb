@@ -62,29 +62,30 @@ module RuboCop
               (sym :blank?)))
         PATTERN
 
+        # Homebrew has no `&.` calls of these methods with a `blank?` block.
+        # rubocop:disable InternalAffairs/OnSendWithoutOnCSend
         sig { params(node: RuboCop::AST::SendNode).void }
         def on_send(node)
           return unless bad_method?(node)
 
-          end_pos = if node.parent&.block_type? && node.parent&.send_node == node
-            node.parent.source_range.end_pos
-          else
-            node.source_range.end_pos
-          end
-          range = range_between(node.loc.selector.begin_pos, end_pos)
+          parent = node.parent
+          block = parent if parent.is_a?(RuboCop::AST::BlockNode) && parent.send_node == node
+          range = range_between(node.loc.selector.begin_pos, (block || node).source_range&.end_pos)
           preferred_method = preferred_method(node)
           add_offense(range, message: format(MSG, preferred_method:)) do |corrector|
             corrector.replace(range, preferred_method)
           end
         end
+        # rubocop:enable InternalAffairs/OnSendWithoutOnCSend
 
         private
 
         sig { params(node: RuboCop::AST::SendNode).returns(T::Boolean) }
         def bad_method?(node)
           return true if reject_with_block_pass?(node)
+          return false unless (parent = node.parent)
 
-          if (arguments, receiver_in_block = reject_with_block?(node.parent))
+          reject_with_block?(parent) do |arguments, receiver_in_block|
             return (arguments.length == 1 && arguments.fetch(0).source == receiver_in_block.source) ||
                    (arguments.length == 2 && arguments.fetch(1).source == receiver_in_block.source)
           end

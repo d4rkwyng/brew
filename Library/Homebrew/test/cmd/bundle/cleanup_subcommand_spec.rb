@@ -381,6 +381,24 @@ RSpec.describe Homebrew::Cmd::Bundle::CleanupSubcommand do
       end
     end
 
+    context "with an installed package manager of Brewfile extensions" do
+      before do
+        names = %w[mas uv]
+        installed = names.map { |name| { name:, full_name: name } }
+        allow(Homebrew::Bundle::Brew).to receive(:formulae).and_return(installed)
+        names.each do |name|
+          stub_formula_loader formula(name) {
+            T.bind(self, T.class_of(Formula))
+            url "#{name}-1.0"
+          }, name
+        end
+      end
+
+      it "keeps only the package manager of an extension with Brewfile entries" do
+        expect(described_class.formulae_to_uninstall).to eql(%w[uv])
+      end
+    end
+
     describe ".formulae_to_uninstall" do
       before do
         allow(Homebrew::Bundle::Brew).to receive(:formulae)
@@ -517,6 +535,41 @@ RSpec.describe Homebrew::Cmd::Bundle::CleanupSubcommand do
       Homebrew::Trust.trust!(:formula, "old/tap/foo")
       Homebrew::Trust.trust!(:cask, "old/tap/bar")
       Homebrew::Trust.trust!(:command, "old/tap/baz")
+    end
+
+    it "lists trust changes alongside other cleanup" do
+      allow(Homebrew::Cleanup).to receive(:dry_run_output).and_return("cleaned")
+
+      expect { described_class.cleanup(dsl:) }.to output(<<~EOS).to_stdout
+        Would `brew cleanup`:
+        cleaned
+        Would untrust taps:
+        old/tap
+        Would untrust formulae:
+        old/tap/foo
+        Would untrust casks:
+        old/tap/bar
+        Would untrust commands:
+        old/tap/baz
+        Would trust taps:
+        trusted/tap
+        Would trust formulae:
+        thirdparty/tap/foo
+        thirdparty/tap/qux
+        Would trust casks:
+        thirdparty/tap/bar
+        thirdparty/tap/quux
+        Would trust commands:
+        thirdparty/tap/baz
+        Run `brew bundle cleanup --force` with the same options to make these changes.
+      EOS
+    end
+
+    it "does not ask when only trust would change" do
+      allow(Homebrew::Cleanup).to receive(:dry_run_output).and_return("")
+      expect(Homebrew::Ask).not_to receive(:confirm?)
+
+      described_class.cleanup(dsl:, ask: true)
     end
 
     it "resets the trust store to the Brewfile entries on forced cleanup", :aggregate_failures do
@@ -755,7 +808,7 @@ RSpec.describe Homebrew::Cmd::Bundle::CleanupSubcommand do
         expect { described_class.cleanup }.to output(<<~EOS).to_stdout
           Would `brew cleanup`:
           cleaned
-          Run `brew bundle cleanup --force` to make these changes.
+          Run `brew bundle cleanup --force` with the same options to make these changes.
         EOS
       end
     end
@@ -862,13 +915,16 @@ RSpec.describe Homebrew::Cmd::Bundle::CleanupSubcommand do
   end
 
   describe "#system_output_no_stderr" do
-    let(:script) { '$stderr.puts "warning"; $stdout.puts "cleaned"' }
-
     it "discards stderr without closing it", :aggregate_failures do
       stdout = T.let(nil, T.nilable(String))
       expect do
-        stdout = described_class.system_output_no_stderr(RUBY_PATH, "-e", script)
+        stdout = described_class.system_output_no_stderr(
+          RUBY_PATH,
+          "-e",
+          '$stderr.puts "warning"; $stdout.puts "cleaned"',
+        )
       end.not_to output.to_stderr_from_any_process
+
       expect(stdout).to eq("cleaned\n")
     end
 

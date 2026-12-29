@@ -76,54 +76,8 @@ module Homebrew
         end
       end
 
-      # Returns the added, modified and deleted package names in a Git revision range.
-      sig {
-        params(tap: Tap, revisions: String, check_cask_paths: T::Boolean)
-          .returns(T::Hash[Symbol, [T::Array[String], T::Array[String], T::Array[String]]])
-      }
-      def self.changed_packages(tap, revisions, check_cask_paths: false)
-        changes = Utils.safe_popen_read(
-          Utils::Git.git, "-C", tap.path, "diff", "--no-renames", "--name-status", "-z", "--diff-filter=AMD",
-          revisions, "--", "*.rb"
-        )
-        packages = T.let({ formula: {}, cask: {} }, T::Hash[Symbol, T::Hash[String, T::Array[String]]])
-        misplaced = []
-        changes.split("\0").each_slice(2) do |entry|
-          status = entry.fetch(0)
-          file = entry.fetch(1)
-
-          if tap.cask_file?(file)
-            by_status = packages.fetch(:cask)
-          elsif check_cask_paths && status != "D" && !file.start_with?("cmd/", ".github/actions/")
-            misplaced << file
-            next
-          elsif tap.formula_file?(file)
-            by_status = packages.fetch(:formula)
-          else
-            next
-          end
-          (by_status[status] ||= []) << tap.formula_file_to_name(Pathname(file))
-        end
-
-        if misplaced.any?
-          misplaced.each { |file| puts "::error file=#{file}::File is in wrong directory." }
-          raise "Found Ruby files in wrong directory:\n#{misplaced.join("\n")}"
-        end
-
-        # Moving a package between subdirectories changes its path but keeps its name.
-        packages.transform_values do |by_status|
-          added = by_status.fetch("A", [])
-          deleted = by_status.fetch("D", [])
-          [added - deleted, by_status.fetch("M", []) | (added & deleted), deleted - added]
-        end
-      end
-
-      private
-
-      sig { params(args: Homebrew::Cmd::TestBotCmd::Args).void }
-      def detect_packages!(args:)
-        test_header(:PackagesDetect, method: :detect_packages!)
-
+      sig { returns([T.nilable(String), String, String, String]) }
+      def revision_range
         url = nil
         origin_ref = "origin/HEAD"
 
@@ -136,13 +90,19 @@ module Homebrew
 
         github_sha = ENV.fetch("GITHUB_SHA", nil)
         if github_repository.blank? || github_sha.blank? || github_ref.blank?
+          missing = %w[GITHUB_REPOSITORY GITHUB_SHA GITHUB_REF].select { |key| ENV[key].blank? }
+          docker_flags = missing.map { |key| "--env #{key}" }.join(" ")
           if GitHub::Actions.env_set?
             odie <<~EOS
-              We cannot find the needed GitHub Actions environment variables! Check you have e.g. exported them to a Docker container.
+              Missing GitHub Actions environment variables: #{missing.join(", ")}
+              If running in a container, pass them through to it:
+                docker run #{docker_flags}
             EOS
           elsif ENV["CI"]
             onoe <<~EOS
-              No known CI provider detected! If you are using GitHub Actions then we cannot find the expected environment variables! Check you have e.g. exported them to a Docker container.
+              Unknown CI provider.
+              If this is GitHub Actions in a container, pass its variables through to it:
+                docker run #{docker_flags}
             EOS
           elsif @tap
             if @tap.git_repository.origin_branch_name
@@ -191,6 +151,68 @@ module Homebrew
         diff_start_sha1 = current_sha1 if diff_start_sha1.blank?
         diff_end_sha1 = current_sha1 if diff_end_sha1.blank?
 
+        [url, origin_ref, diff_start_sha1, diff_end_sha1]
+      end
+
+      # Returns the added, modified and deleted package names in a Git revision range.
+      sig {
+        params(tap: Tap, revisions: String, check_cask_paths: T::Boolean)
+          .returns(T::Hash[Symbol, [T::Array[String], T::Array[String], T::Array[String]]])
+      }
+      def self.changed_packages(tap, revisions, check_cask_paths: false)
+        changes = Utils.safe_popen_read(
+          Utils::Git.git, "-C", tap.path, "diff", "--no-renames", "--name-status", "-z", "--diff-filter=AMD",
+          revisions, "--", "*.rb"
+        )
+        packages = T.let({ formula: {}, cask: {} }, T::Hash[Symbol, T::Hash[String, T::Array[String]]])
+        misplaced = []
+        changes.split("\0").each_slice(2) do |entry|
+          status = entry.fetch(0)
+          file = entry.fetch(1)
+          # `GITHUB_OUTPUT` and workflow commands are line-based.
+          raise "Invalid file name: #{file.inspect}" if file.match?(/[[:cntrl:]]/)
+
+          if tap.cask_file?(file)
+            by_status = packages.fetch(:cask)
+          elsif check_cask_paths && status != "D" && !file.start_with?("cmd/", ".github/actions/")
+            misplaced << file
+            next
+          elsif tap.formula_file?(file)
+            by_status = packages.fetch(:formula)
+          else
+            next
+          end
+
+          name = tap.formula_file_to_name(Pathname(file))
+          # Package lists in `GITHUB_OUTPUT` are comma-separated.
+          raise "Invalid package name: #{name.inspect}" if status != "D" && name.include?(",")
+
+          (by_status[status] ||= []) << name
+        end
+
+        if misplaced.any?
+          misplaced.each do |file|
+            puts "::error file=#{GitHub::Actions.escape_property(file)}::File is in wrong directory."
+          end
+          raise "Found Ruby files in wrong directory:\n#{misplaced.join("\n")}"
+        end
+
+        # Moving a package between subdirectories changes its path but keeps its name.
+        packages.transform_values do |by_status|
+          added = by_status.fetch("A", [])
+          deleted = by_status.fetch("D", [])
+          [added - deleted, by_status.fetch("M", []) | (added & deleted), deleted - added]
+        end
+      end
+
+      private
+
+      sig { params(args: Homebrew::Cmd::TestBotCmd::Args).void }
+      def detect_packages!(args:)
+        test_header(:PackagesDetect, method: :detect_packages!)
+
+        url, origin_ref, diff_start_sha1, diff_end_sha1 = revision_range
+
         if (tap = self.tap.presence)
           tap_origin_ref_revision_args =
             [git, "-C", tap.path.to_s, "log", "-1", "--format=%h (%s)", origin_ref]
@@ -231,18 +253,15 @@ module Homebrew
           end
         end
 
+        portable = /\Aportable-/
         if args.test_default_formula?
-          @added_formulae.reject! { |formula| formula.start_with?("portable-") }
-          modified_formulae.reject! { |formula| formula.start_with?("portable-") }
-          # Build the default test formulae.
-          modified_formulae += DEFAULT_TEST_FORMULAE
-        elsif @added_formulae.present? &&
-              @added_formulae.all? { |formula| formula.start_with?("portable-") }
+          @added_formulae = @added_formulae.grep_v(portable)
+          modified_formulae = modified_formulae.grep_v(portable) + DEFAULT_TEST_FORMULAE
+        elsif @added_formulae.present? && @added_formulae.all?(portable)
           @added_formulae = ["portable-ruby"]
-        elsif modified_formulae.present? &&
-              modified_formulae.all? { |formula| formula.start_with?("portable-") }
+        elsif modified_formulae.present? && modified_formulae.all?(portable)
           modified_formulae = ["portable-ruby"]
-        elsif modified_formulae.any? { |formula| formula.start_with?("portable-") } &&
+        elsif modified_formulae.any?(portable) &&
               !(ENV["GITHUB_EVENT_NAME"] == "merge_group" && args.only_packages_detect?)
           odie "Portable Ruby (and related formulae) cannot be tested in the same job as other formulae!"
         end

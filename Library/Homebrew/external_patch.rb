@@ -18,9 +18,10 @@ class ExternalPatch
   sig { returns(T.any(String, Symbol)) }
   attr_reader :strip
 
-  def_delegators :resource,
-                 :url, :fetch, :patch_files, :verify_download_integrity,
-                 :cached_download, :downloaded?, :clear_cache, :on_system_blocks_exist?
+  delegate [
+    :url, :fetch, :patch_files, :verify_download_integrity,
+    :cached_download, :downloaded?, :clear_cache, :on_system_blocks_exist?
+  ] => :resource
 
   sig { params(strip: T.any(String, Symbol), block: T.nilable(T.proc.bind(Resource::Patch).void)).void }
   def initialize(strip, &block)
@@ -86,7 +87,7 @@ class ExternalPatch
       patch_files.each do |patch_file|
         ohai "Applying #{patch_file}"
         Patch.apply(
-          (patch_dir/patch_file).read.gsub("@@HOMEBREW_PREFIX@@", HOMEBREW_PREFIX), strip:, base: dir
+          (patch_dir/patch_file).read.gsub("@@HOMEBREW_PREFIX@@", HOMEBREW_PREFIX.to_s), strip:, base: dir
         )
       end
     end

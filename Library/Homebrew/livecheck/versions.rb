@@ -3,13 +3,61 @@
 
 module Homebrew
   module Livecheck
+    # Check an explicitly requested strategy against the URL and its available strategies.
+    sig {
+      params(strategy: T.nilable(T::Class[Strategic]), strategies: T::Array[T::Class[Strategic]],
+             requested: T.nilable(Symbol), url_spec: T.nilable(T.any(Symbol, String))).returns(T::Boolean)
+    }
+    def self.strategy_applicable?(strategy, strategies, requested, url_spec:)
+      return true unless requested
+      return false unless strategy
+
+      if url_spec.blank? && strategy.method(:find_versions).parameters.include?([:keyreq, :url])
+        odebug "#{livecheck_strategy_names(strategy)} strategy requires a URL"
+        return false
+      end
+      return true if requested == :page_match || strategies.include?(strategy)
+
+      odebug "#{livecheck_strategy_names(strategy)} strategy does not apply to this URL"
+      false
+    end
+
+    sig {
+      params(source: T.any(Formula, Cask::Cask, Resource), livecheck: ::Livecheck,
+             reference: T.nilable(::Livecheck), parent: T::Boolean)
+        .returns([Options, T.nilable(T.any(Symbol, String)), T::Array[String]])
+    }
+    def self.version_sources(source, livecheck, reference, parent:)
+      options = reference ? reference.options.merge(livecheck.options) : livecheck.options.deep_dup
+      url_spec = livecheck.url || reference&.url
+      url = livecheck_url_to_string(url_spec, source) if url_spec
+      urls = if parent
+        ["None"]
+      elsif url
+        [url]
+      else
+        checkable_urls(source).dup
+      end
+      [options, url_spec, urls]
+    end
+    private_class_method :version_sources
+
+    sig { params(resource: Resource, full_name: T::Boolean, debug: T::Boolean).returns(T.nilable(String)) }
+    def self.parent_formula_name(resource, full_name:, debug:)
+      owner = resource.owner || raise("Resource owner is nil")
+      name = owner.is_a?(Formula) ? formula_name(owner, full_name:) : owner.name
+      puts "Formula Ref:      #{name} (parent)" if debug
+      name
+    end
+    private_class_method :parent_formula_name
+
     # Packages use the first matching URL. Resources can try further URLs after an error.
     sig {
       params(package: T.any(Formula, Cask::Cask, Resource), reference_package: T.nilable(T.any(Formula, Cask::Cask)),
              formula_latest: T.nilable(String), json: T::Boolean, full_name: T::Boolean, quiet: T::Boolean,
              debug: T::Boolean, verbose: T::Boolean,
              _block: T.proc.params(matches: T::Hash[String, Version], meta: T::Hash[Symbol, T.anything],
-                                   content: T.nilable(String)).void)
+                                   registry: T::Hash[Symbol, T.anything]).void)
         .returns(T.nilable(T::Hash[Symbol, T.anything]))
     }
     def self.find_versions(package, reference_package: nil, formula_latest: nil, json: false,
@@ -17,109 +65,84 @@ module Homebrew
       livecheck = package.livecheck
       reference = reference_package&.livecheck
       source = reference_package || package
-      options = reference&.options&.merge(livecheck.options) || livecheck.options.deep_dup
+      resource = package.is_a?(Resource)
+      parent = resource && livecheck.formula == :parent
+      options, url_spec, remaining_urls = version_sources(source, livecheck, reference, parent:)
       url_options = options.url_options.compact
-      url_spec = livecheck.url || reference&.url
-      regex = livecheck.regex || reference&.regex
-      livecheck_strategy = livecheck.strategy || reference&.strategy
-      strategy_block = livecheck.strategy_block || reference&.strategy_block
-      parent = package.is_a?(Resource) && livecheck.formula == :parent
-      url_string = livecheck_url_to_string(url_spec, source) if url_spec
-      urls = [url_string] if url_string
-      urls = ["None"] if parent
-      urls ||= checkable_urls(source)
+      regex, strategy_block, livecheck_strategy = matching_options(livecheck, reference)
       checked_urls = []
+      cask = package if package.is_a?(Cask::Cask)
+      url_symbol = url_spec if url_spec.is_a?(Symbol)
 
-      urls.each_with_index do |original_url, i|
-        url = formula_latest ? original_url.gsub(Constants::LATEST_VERSION, formula_latest) : original_url
-        next if checked_urls.include?(url)
-
-        strategies = Strategy.from_url(url, livecheck_strategy:, regex_provided: regex.present?,
-                                       block_provided: strategy_block.present?)
-        strategy = Strategy.from_symbol(livecheck_strategy) || strategies.first
-        next if !strategy && !parent
-
-        strategy_name = livecheck_strategy_names(strategy) if strategy
-        if strategy.respond_to?(:preprocess_url)
-          url = strategy.preprocess_url(url)
+      while (original_url = remaining_urls.shift)
+        begin
+          url = formula_latest ? original_url.gsub(Constants::LATEST_VERSION, formula_latest) : original_url
           next if checked_urls.include?(url)
-        end
 
-        if debug
-          print_strategy_info(original_url:, url:, url_spec:, url_options:, strategies:, strategy:, regex:, verbose:)
-        end
-        if parent && package.is_a?(Resource)
-          owner = package.owner
-          raise "Resource owner is nil" unless owner
+          strategies = Strategy.from_url(url, livecheck_strategy:, regex_provided: regex.present?,
+                                         block_provided: strategy_block.present?)
+          strategy = Strategy.from_symbol(livecheck_strategy) || strategies.first
+          next if !strategy && !parent
 
-          formula = owner.is_a?(Formula) ? formula_name(owner, full_name:) : owner.name
-          puts "Formula Ref:      #{formula} (parent)" if debug
-        end
-
-        if livecheck_strategy.present?
-          if url_spec.blank? && strategy.method(:find_versions).parameters.include?([:keyreq, :url])
-            odebug "#{strategy_name} strategy requires a URL"
-            next
-          elsif livecheck_strategy != :page_match && strategies.exclude?(strategy)
-            odebug "#{strategy_name} strategy does not apply to this URL"
-            next
+          strategy_name = livecheck_strategy_names(strategy) if strategy
+          if strategy.respond_to?(:preprocess_url)
+            url = strategy.preprocess_url(url)
+            next if checked_urls.include?(url)
           end
-        end
 
-        if !source.is_a?(Resource) && options.homebrew_curl.nil? &&
-           %w[PageMatch HeaderMatch].include?(strategy_name) && use_homebrew_curl?(source, url)
-          options.homebrew_curl = true
-        end
-        puts "Homebrew curl?:   Yes" if debug && options.homebrew_curl
-
-        data = if parent && formula_latest
-          { matches: { formula_latest => Version.new(formula_latest) }, cached: true }
-        else
-          # Third-party strategies may accept only a subset of the arguments.
-          cask = package if package.is_a?(Cask::Cask)
-          args = { cask:, url:, regex:, options: }.slice(*livecheck_find_versions_parameters(strategy)).compact
-          strategy.find_versions(**args, &strategy_block)
-        end
-        checked_urls << url
-        matches = data[:matches]
-        messages = data[:messages]
-        if messages.is_a?(Array) && matches.blank?
-          puts messages unless json
-          next if i + 1 < urls.length
-
-          return status_hash(package, "error", messages, full_name: full_name && !package.is_a?(Resource))
-        end
-
-        if debug
-          print_strategy_result(url:, regex:, strategy_url: data[:url], final_url: data[:final_url],
-                                strategy_regex: data[:regex], cached: data[:cached])
-        end
-        filter_unstable_versions!(matches, livecheck_defined: package.livecheck_defined?)
-        next if matches.blank?
-
-        print_matches(matches, verbose:) if debug
-
-        meta = {}
-        if package.is_a?(Resource) || (json && verbose)
-          meta[:references] = [{ formula:, symbol: :parent }] if parent
-          if url != "None"
-            meta[:url] = url_metadata(
-              original_url:, url:, url_symbol: (url_spec if url_spec.is_a?(Symbol) && url_string),
-              strategy_url: data[:url], final_url: data[:final_url], url_options:
-            )
+          if debug
+            print_strategy_info(original_url:, url:, url_spec:, url_options:, strategies:, strategy:, regex:,
+                                verbose:)
           end
-          meta[:strategy] = strategy_name if strategy
-          meta[:strategies] = strategies.map { |s| livecheck_strategy_names(s) } if strategies.present?
-          meta[:regex] = data[:regex].inspect if data[:regex].present?
-          meta[:cached] = true if data[:cached] == true
-        end
-        yield matches, meta, (data[:content] if %w[Crate Pypi].include?(strategy_name))
-      rescue => e
-        raise unless package.is_a?(Resource)
+          formula = parent_formula_name(package, full_name:, debug:) if parent
 
-        Homebrew.failed = true
-        error = report_error(package, e, json:, quiet: quiet && !json, debug:)
-        return error if error && i + 1 == urls.length
+          next unless strategy_applicable?(strategy, strategies, livecheck_strategy, url_spec:)
+
+          if options.homebrew_curl.nil? && use_homebrew_curl?(source, url, strategy: strategy_name)
+            options.homebrew_curl = true
+          end
+          puts "Homebrew curl?:   Yes" if debug && options.homebrew_curl
+
+          data = if parent && formula_latest
+            { matches: { formula_latest => Version.new(formula_latest) }, cached: true }
+          else
+            # Third-party strategies may accept only a subset of the arguments.
+            args = { cask:, url:, regex:, options: }.slice(*livecheck_find_versions_parameters(strategy)).compact
+            strategy.find_versions(**args, &strategy_block)
+          end
+          checked_urls << url
+          matches, messages = data.values_at(:matches, :messages)
+          if messages.is_a?(Array) && matches.blank?
+            puts messages unless json
+            next if remaining_urls.present?
+
+            return status_hash(package, "error", messages, full_name:)
+          end
+
+          if debug
+            print_strategy_result(url:, regex:, strategy_url: data[:url], final_url: data[:final_url],
+                                  strategy_regex: data[:regex], cached: data[:cached])
+          end
+          filter_unstable_versions!(matches, livecheck_defined: package.livecheck_defined?)
+          next if matches.blank?
+
+          print_matches(matches, verbose:) if debug
+
+          meta = {}
+          registry = {}
+          if resource || (json && verbose)
+            meta = strategy_metadata(data, strategy_name:, strategies:, original_url:, url:,
+                                     url_symbol:, url_options:, formula:)
+            registry = registry_metadata(strategy_name, data, matches, custom_block: !strategy_block.nil?)
+          end
+          yield matches, meta, registry
+        rescue => e
+          raise unless resource
+
+          Homebrew.failed = true
+          error = report_error(package, e, json:, quiet: quiet && !json, debug:)
+          return error if error && remaining_urls.empty?
+        end
       end
       nil
     end

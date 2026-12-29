@@ -6,7 +6,7 @@ require "rubocops/extend/formula_cop"
 module RuboCop
   module Cop
     module FormulaAudit
-      # This cop audits `patch`es in formulae.
+      # Audits `patch`es in formulae.
       class Patches < FormulaCop
         extend AutoCorrector
 
@@ -82,19 +82,20 @@ module RuboCop
           if regex_match_group(patch_url_node, %r{https://github\.com/[^/]*/[^/]*/commit/[a-fA-F0-9]*\.diff})
             problem "GitHub patches should end with .patch, not .diff: #{patch_url}" do |corrector|
               # Replace .diff with .patch, keeping either the closing quote or query parameter start
-              correct = patch_url_node.source.sub(/\.diff(["?])/, '.patch\1')
-              corrector.replace(patch_url_node.source_range, correct)
-              corrector.replace(sha256_node.source_range, '""') if sha256_node
+              correct = patch_url_node.source.to_s.sub(/\.diff(["?])/, '.patch\1')
+              corrector.replace(patch_url_node, correct)
+              corrector.replace(sha256_node, '""') if sha256_node
             end
           end
 
           bitbucket_regex = %r{bitbucket\.org/([^/]+)/([^/]+)/commits/([a-f0-9]+)/raw}i
-          if regex_match_group(patch_url_node, bitbucket_regex)
-            owner, repo, commit = patch_url_node.source.match(bitbucket_regex).captures
+          if regex_match_group(patch_url_node, bitbucket_regex) &&
+             (match = patch_url_node.source&.match(bitbucket_regex))
+            owner, repo, commit = match.captures
             correct_url = "https://api.bitbucket.org/2.0/repositories/#{owner}/#{repo}/diff/#{commit}"
             problem "Bitbucket patches should use the API URL: #{correct_url}" do |corrector|
-              corrector.replace(patch_url_node.source_range, %Q("#{correct_url}"))
-              corrector.replace(sha256_node.source_range, '""') if sha256_node
+              corrector.replace(patch_url_node, %Q("#{correct_url}"))
+              corrector.replace(sha256_node, '""') if sha256_node
             end
           end
 
@@ -103,18 +104,18 @@ module RuboCop
           if regex_match_group(patch_url_node, %r{.*gitlab.*/commit/[a-fA-F0-9]*\.patch})
             problem "GitLab patches should end with .diff, not .patch: #{patch_url}" do |corrector|
               # Replace .patch with .diff, keeping either the closing quote or query parameter start
-              correct = patch_url_node.source.sub(/\.patch(["?])/, '.diff\1')
-              corrector.replace(patch_url_node.source_range, correct)
-              corrector.replace(sha256_node.source_range, '""') if sha256_node
+              correct = patch_url_node.source.to_s.sub(/\.patch(["?])/, '.diff\1')
+              corrector.replace(patch_url_node, correct)
+              corrector.replace(sha256_node, '""') if sha256_node
             end
           end
 
           gh_patch_param_pattern = %r{https?://github\.com/.+/.+/(?:commit|pull)/[a-fA-F0-9]*.(?:patch|diff)}
           if regex_match_group(patch_url_node, gh_patch_param_pattern) && !patch_url.match?(/\?full_index=\w+$/)
             problem "GitHub patches should use the full_index parameter: #{patch_url}?full_index=1" do |corrector|
-              correct = patch_url_node.source.sub(/"$/, '?full_index=1"')
-              corrector.replace(patch_url_node.source_range, correct)
-              corrector.replace(sha256_node.source_range, '""') if sha256_node
+              correct = patch_url_node.source.to_s.sub(/"$/, '?full_index=1"')
+              corrector.replace(patch_url_node, correct)
+              corrector.replace(sha256_node, '""') if sha256_node
             end
           end
 
@@ -139,16 +140,16 @@ module RuboCop
 
           if regex_match_group(patch_url_node, %r{^http://trac\.macports\.org})
             problem "Patches from MacPorts Trac should be https://, not http: #{patch_url}" do |corrector|
-              corrector.replace(patch_url_node.source_range,
-                                patch_url_node.source.sub(%r{\A"http://}, '"https://'))
+              corrector.replace(patch_url_node,
+                                patch_url_node.source.to_s.sub(%r{\A"http://}, '"https://'))
             end
           end
 
           return unless regex_match_group(patch_url_node, %r{^http://bugs\.debian\.org})
 
           problem "Patches from Debian should be https://, not http: #{patch_url}" do |corrector|
-            corrector.replace(patch_url_node.source_range,
-                              patch_url_node.source.sub(%r{\A"http://}, '"https://'))
+            corrector.replace(patch_url_node,
+                              patch_url_node.source.to_s.sub(%r{\A"http://}, '"https://'))
           end
         end
 
@@ -170,7 +171,7 @@ module RuboCop
           if (m = value.match(/\ACVE-?(\d{4})-(\d{4,})\z/i))
             corrected = "CVE-#{m[1]}-#{m[2]}"
             problem "`resolves` should use the canonical CVE format: #{corrected}" do |corrector|
-              corrector.replace(node.source_range, corrected.inspect)
+              corrector.replace(node, corrected.inspect)
             end
           else
             problem "`resolves` should be a CVE/GHSA/OSV identifier or issue URL, got: #{value.inspect}"

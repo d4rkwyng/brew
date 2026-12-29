@@ -100,13 +100,16 @@ RSpec.describe Homebrew::Cmd::Info do
         "-I", $LOAD_PATH.join(File::PATH_SEPARATOR),
         "-rglobal", "-rcmd/info",
         "-e", <<~RUBY
-          deferred = %w[cask/cask.rb missing_formula.rb].map { |path| HOMEBREW_LIBRARY_PATH/path }
+          deferred = %w[
+            cask/cask.rb extend/ENV/super.rb missing_formula.rb os/third_party_homebrew.rb unpack_strategy.rb
+          ].map { |path| HOMEBREW_LIBRARY_PATH/path }
+          require "formula"
           puts $LOADED_FEATURES & deferred.map(&:to_s)
         RUBY
       )
     end
 
-    it "defers the cask implementation and missing formula lookup" do
+    it "defers code that is only needed to install, build or handle casks and missing formulae" do
       stdout, stderr, status = command_result
       expect([stdout, stderr, status.success?]).to eq(["", "", true])
     end
@@ -642,14 +645,14 @@ RSpec.describe Homebrew::Cmd::Info do
 
     it "shows deprecation before aliases and conflicts" do
       allow(test_formula).to receive_messages(aliases: ["alias"], oldnames: [], core_formula?: false)
-      allow(DeprecateDisable).to receive(:message).with(test_formula) { +"deprecated!\nReplacement:\n  example\n" }
+      allow(DeprecateDisable).to receive(:message).with(test_formula) { +"deprecated.\nReplacement:\n  example\n" }
       allow(info).to receive(:github_info).with(test_formula).and_return("https://example.com/testball.rb")
 
       expected_output = <<~EOS
         ==> testball: stable 1.0 (Formula)
         A test formula
         https://example.com/testball
-        Deprecated!
+        Deprecated.
         Replacement:
           example
         Aliases: alias
@@ -1978,7 +1981,7 @@ RSpec.describe Homebrew::Cmd::Info do
       formula("testball", url: "https://brew.sh/testball-0.1.tar.gz")
     end
     let(:shadowed_text) do
-      "The following testball executables are shadowed by commands in /usr/local/bin:\ntestball\n"
+      "Your shell uses these commands from /usr/local/bin instead of testball's:\ntestball\n"
     end
 
     before do
@@ -2017,7 +2020,8 @@ RSpec.describe Homebrew::Cmd::Info do
 
       expect { info.info_formula(testball) }
         .to output(a_string_including("==> Binaries\nanother\n\n#{shadowed_text}")).to_stdout
-        .and not_to_output(/==> Caveats/).to_stdout.and not_to_output.to_stderr
+        .and not_to_output(/==> Caveats/).to_stdout
+        .and not_to_output.to_stderr
     end
   end
 
@@ -2162,82 +2166,67 @@ RSpec.describe Homebrew::Cmd::Info do
   describe "::github_remote_path" do
     let(:remote) { "https://github.com/Homebrew/homebrew-core" }
 
-    it "links to a formula on GitHub" do
+    specify "returns correct URLs", :aggregate_failures do
       expect(described_class.new([]).github_remote_path(remote, "Formula/git.rb"))
         .to eq("https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/git.rb")
-    end
 
-    it "strips the Git suffix" do
       expect(described_class.new([]).github_remote_path("#{remote}.git", "Formula/git.rb"))
         .to eq("https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/git.rb")
-    end
 
-    it "converts an SSH remote to HTTPS" do
       expect(described_class.new([]).github_remote_path("git@github.com:user/repo", "foo.rb"))
         .to eq("https://github.com/user/repo/blob/HEAD/foo.rb")
-    end
 
-    it "uses the path directly outside GitHub" do
       expect(described_class.new([]).github_remote_path("https://mywebsite.com", "foo/bar.rb"))
         .to eq("https://mywebsite.com/foo/bar.rb")
     end
   end
 
   describe "Aliases and Old Names rows" do
-    let!(:info) { described_class.new([]) }
+    it "lists aliases on their own row when the formula has any" do
+      info = described_class.new([])
+      main_formula = formula("testball", url: "https://brew.sh/testball-1.0.tar.gz")
+      allow(main_formula).to receive_messages(aliases: ["testball@1.0", "tball", "googleball"], oldnames: [])
+      allow(info).to receive(:github_info).with(main_formula).and_return("https://example.com/testball.rb")
 
-    context "when the formula has any" do
-      let!(:info) { described_class.new([]) }
-
-      let(:main_formula) { formula("testball", url: "https://brew.sh/testball-1.0.tar.gz") }
-
-      it "lists aliases on their own row" do
-        allow(main_formula).to receive_messages(aliases: ["testball@1.0", "tball", "googleball"], oldnames: [])
-        allow(info).to receive(:github_info).with(main_formula).and_return("https://example.com/testball.rb")
-
-        expect { info.info_formula(main_formula) }
-          .to output(/^Aliases: testball@1\.0, tball, googleball$/).to_stdout
-          .and not_to_output(/^Old Names:/).to_stdout.and not_to_output.to_stderr
-      end
+      expect { info.info_formula(main_formula) }
+        .to output(/^Aliases: testball@1\.0, tball, googleball$/).to_stdout
+        .and not_to_output(/^Old Names:/).to_stdout
+        .and not_to_output.to_stderr
     end
 
-    context "when both exist" do
-      let!(:info) { described_class.new([]) }
+    it "renders aliases and old names on separate rows when both exist" do
+      info = described_class.new([])
+      main_formula = formula("testball", url: "https://brew.sh/testball-1.0.tar.gz")
+      allow(main_formula).to receive_messages(aliases: ["testball@1.0", "tball"], oldnames: ["foo", "bar"])
+      allow(info).to receive(:github_info).with(main_formula).and_return("https://example.com/testball.rb")
 
-      let(:main_formula) { formula("testball", url: "https://brew.sh/testball-1.0.tar.gz") }
-
-      it "renders aliases and old names on separate rows" do
-        allow(main_formula).to receive_messages(aliases: ["testball@1.0", "tball"], oldnames: ["foo", "bar"])
-        allow(info).to receive(:github_info).with(main_formula).and_return("https://example.com/testball.rb")
-
-        expect { info.info_formula(main_formula) }
-          .to output(/^Aliases: testball@1\.0, tball\nOld Names: foo, bar$/).to_stdout
-          .and not_to_output.to_stderr
-      end
+      expect { info.info_formula(main_formula) }
+        .to output(/^Aliases: testball@1\.0, tball\nOld Names: foo, bar$/).to_stdout
+        .and not_to_output.to_stderr
     end
 
     it "renders only an Old Names row when there are no aliases" do
+      info = described_class.new([])
       main_formula = formula("testball", url: "https://brew.sh/testball-1.0.tar.gz")
       allow(main_formula).to receive_messages(aliases: [], oldnames: ["foo"])
       allow(info).to receive(:github_info).with(main_formula).and_return("https://example.com/testball.rb")
 
       expect { info.info_formula(main_formula) }
-        .to output(/^Old Names: foo$/).to_stdout.and not_to_output(/^Aliases:/).to_stdout.and not_to_output.to_stderr
+        .to output(/^Old Names: foo$/).to_stdout
+        .and not_to_output(/^Aliases:/).to_stdout
+        .and not_to_output.to_stderr
     end
 
-    context "when there are none" do
-      let!(:info) { described_class.new([]) }
+    it "omits both rows when there are none" do
+      info = described_class.new([])
+      main_formula = formula("testball", url: "https://brew.sh/testball-1.0.tar.gz")
+      allow(main_formula).to receive_messages(aliases: [], oldnames: [])
+      allow(info).to receive(:github_info).with(main_formula).and_return("https://example.com/testball.rb")
 
-      let(:main_formula) { formula("testball", url: "https://brew.sh/testball-1.0.tar.gz") }
-
-      it "omits both rows" do
-        allow(main_formula).to receive_messages(aliases: [], oldnames: [])
-        allow(info).to receive(:github_info).with(main_formula).and_return("https://example.com/testball.rb")
-
-        expect { info.info_formula(main_formula) }
-          .to not_to_output(/^Aliases:/).to_stdout
-          .and not_to_output(/^Old Names:/).to_stdout.and not_to_output.to_stderr
-      end
+      expect { info.info_formula(main_formula) }
+        .to not_to_output(/^Aliases:/).to_stdout
+        .and not_to_output(/^Old Names:/).to_stdout
+        .and not_to_output.to_stderr
     end
   end
 
@@ -2615,5 +2604,11 @@ RSpec.describe Homebrew::Cmd::Info do
         end
       end
     end
+  end
+
+  it "lists executable names from an uninstalled formula's bottle" do
+    f = formula("testball", url: "https://brew.sh/test-1.0.tar.gz")
+    allow(f).to receive(:bottle).and_return(instance_double(Bottle, path_exec_files: ["bin/testball"]))
+    expect(described_class.new(["testball"]).formula_binaries(f, [])).to eq(["testball"])
   end
 end

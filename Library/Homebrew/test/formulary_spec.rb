@@ -73,20 +73,23 @@ RSpec.describe Formulary do
       RUBY
     end
 
-    let(:urls) do
-      [:arm, :intel].map do |arch|
+    it "reads formula source only once across simulated platforms" do
+      expect(formula_path).to receive(:open).once.and_call_original
+
+      [:arm, :intel].each do |arch|
         Homebrew::SimulateSystem.with(os: :linux, arch:) do
-          described_class.load_formula_from_path(formula_name, formula_path, flags: [], ignore_errors: false).url
+          described_class.load_formula_from_path(formula_name, formula_path, flags: [], ignore_errors: false)
         end
       end
     end
 
-    it "reads formula source only once across simulated platforms" do
-      expect(formula_path).to receive(:open).once.and_call_original
-      urls
-    end
-
     it "evaluates a separate formula class for each platform" do
+      urls = [:arm, :intel].map do |arch|
+        Homebrew::SimulateSystem.with(os: :linux, arch:) do
+          described_class.load_formula_from_path(formula_name, formula_path, flags: [], ignore_errors: false).url
+        end
+      end
+
       expect(urls).to eq(%w[https://example.com/arm-1.0.tar.gz https://example.com/intel-1.0.tar.gz])
     end
 
@@ -99,21 +102,15 @@ RSpec.describe Formulary do
       expect(described_class.formula_contents(formula_path)).to eq(updated_source)
     end
 
-    context "with a non-UTF-8 default internal encoding" do
-      around do |example|
-        original_internal_encoding = Encoding.default_internal
-        example.run
-      ensure
-        Encoding.default_internal = original_internal_encoding
-      end
+    it "preserves source checksums with a non-UTF-8 default internal encoding" do
+      original_internal_encoding = Encoding.default_internal
+      formula_path.write "#{formula_path.read}\n# café\n"
+      Encoding.default_internal = Encoding::ISO_8859_1
 
-      it "preserves source checksums" do
-        formula_path.write "#{formula_path.read}\n# café\n"
-        Encoding.default_internal = Encoding::ISO_8859_1
-
-        expect(described_class.from_path(formula_path).ruby_source_checksum.hexdigest)
-          .to eq(Digest::SHA256.file(formula_path).hexdigest)
-      end
+      expect(described_class.from_path(formula_path).ruby_source_checksum.hexdigest)
+        .to eq(Digest::SHA256.file(formula_path).hexdigest)
+    ensure
+      Encoding.default_internal = original_internal_encoding
     end
   end
 
@@ -464,21 +461,15 @@ RSpec.describe Formulary do
       expect(described_class.from_path(formula_path)).to be_a(Formula)
     end
 
-    describe ".factory" do
-      let(:temp_formula_path) { HOMEBREW_TEMP/formula_path.basename }
-
-      before do
-        ENV["HOMEBREW_FORBID_PACKAGES_FROM_PATHS"] = "1"
-        FileUtils.cp formula_path, HOMEBREW_TEMP
-      end
-
-      it "errors when given a path but paths are disabled" do
-        expect do
-          described_class.factory(temp_formula_path.to_s)
-        ensure
-          temp_formula_path.unlink
-        end.to raise_error(FormulaUnavailableError)
-      end
+    it "errors when given a path but paths are disabled" do
+      ENV["HOMEBREW_FORBID_PACKAGES_FROM_PATHS"] = "1"
+      FileUtils.cp formula_path, HOMEBREW_TEMP
+      temp_formula_path = HOMEBREW_TEMP/formula_path.basename
+      expect do
+        described_class.factory(temp_formula_path.to_s)
+      ensure
+        temp_formula_path.unlink
+      end.to raise_error(FormulaUnavailableError)
     end
 
     it "rejects file URLs" do
@@ -516,6 +507,57 @@ RSpec.describe Formulary do
 
     context "when given a bottle" do
       subject(:formula) { described_class.from_bottle(bottle) }
+
+      let(:entry) do
+        { "bottle" => { "tags" => { Utils::Bottles.tag.to_s => { "tab" => { "built_prefix" => "/custom" } } } } }
+      end
+
+      it "does not inherit the tap of a fallback formula" do
+        path = write_test_file(Tap.fetch("homebrew/foo").new_formula_path(formula_name), formula_content)
+        allow(described_class).to receive(:path).with(formula_name).and_return(path)
+        allow(Utils::Bottles).to receive(:formula_contents)
+          .and_raise(BottleFormulaUnavailableError.new(bottle, formula_path))
+        expect(formula).to have_attributes(tap: nil, full_name: formula_name)
+      end
+
+      def load_bottle_json(metadata)
+        archive = write_test_file(mktmpdir/bottle.basename, bottle.binread)
+        archive.sub(/\.tar\.gz$/, ".json").write(metadata.to_json)
+        allow(Utils::Bottles).to receive_messages(receipt_path: nil, formula_contents: formula_content)
+        local_formula = described_class.from_bottle(archive)
+        local_formula.prefix.mkpath
+        [local_formula.tap, Utils::Bottles.load_tab(local_formula)]
+      end
+
+      it "reads the core tap from the formula path in the bottle JSON" do
+        path = formula_path.relative_path_from(HOMEBREW_REPOSITORY)
+        expect(load_bottle_json(formula_name => entry.merge("formula" => { "path" => path })))
+          .to match([CoreTap.instance, have_attributes(built_prefix: "/custom")])
+      end
+
+      it "reads the tap and receipt from a single matching qualified entry" do
+        expect(load_bottle_json("user/repo/other" => {}, "user/repo/#{formula_name}" => entry))
+          .to match([Tap.fetch("user/repo"), have_attributes(built_prefix: "/custom")])
+      end
+
+      it "ignores bottle JSON entries for other formulae" do
+        expect(load_bottle_json("user/repo/other" => entry))
+          .to match([nil, have_attributes(tap: nil, built_prefix: nil)])
+      end
+
+      it "uses neither tap nor receipt when multiple bottle JSON entries match" do
+        expect(load_bottle_json("user/repo/#{formula_name}" => entry, "other/tap/#{formula_name}" => entry))
+          .to match([nil, have_attributes(tap: nil, built_prefix: nil, runtime_dependencies: [])])
+      end
+
+      it "ignores an unqualified receipt when another bottle JSON entry matches" do
+        expect(load_bottle_json(formula_name => entry, "other/tap/#{formula_name}" => entry))
+          .to match([nil, have_attributes(tap: nil, built_prefix: nil)])
+      end
+
+      it "reads a unique unqualified receipt even without a tap" do
+        expect(load_bottle_json(formula_name => entry)).to match([nil, have_attributes(built_prefix: "/custom")])
+      end
 
       specify do
         expect(formula).to be_a(Formula).and have_attributes(local_bottle_path: eq(bottle.realpath))
@@ -914,8 +956,9 @@ RSpec.describe Formulary do
         formula = api_formula
         expect(formula.declared_deps.count).to eq(6)
         expect(formula.deps.count).to eq(OS.mac? ? 5 : 6)
-        expect(formula.requirements)
-          .to contain_exactly(an_instance_of(XcodeRequirement).and(have_attributes(version: "1.0", tags: [:build])))
+        expect(formula.requirements).to contain_exactly(
+          an_instance_of(XcodeRequirement).and(have_attributes(version: "1.0", tags: [:build])),
+        )
       end
 
       it "loads conflicts and linking instructions", :aggregate_failures do
@@ -1446,16 +1489,13 @@ RSpec.describe Formulary do
         .to eq(Pathname.new("#{HOMEBREW_LIBRARY}/Taps/homebrew/homebrew-core/Formula/#{name}.rb"))
     end
 
-    context "for API-known formulae" do
-      before { ENV.delete("HOMEBREW_NO_INSTALL_FROM_API") }
-
-      it "returns the sharded path directly" do
-        name = "foo-bar"
-        allow(Homebrew::API::Internal).to receive(:formula_hashes_cached?).and_return(true)
-        allow(Homebrew::API).to receive(:formula_name?).with(name).and_return(true)
-        expect(described_class.core_path(name))
-          .to eq(Pathname.new("#{HOMEBREW_LIBRARY}/Taps/homebrew/homebrew-core/Formula/f/#{name}.rb"))
-      end
+    it "returns the sharded path directly for API-known formulae" do
+      ENV.delete("HOMEBREW_NO_INSTALL_FROM_API")
+      name = "foo-bar"
+      allow(Homebrew::API::Internal).to receive(:formula_hashes_cached?).and_return(true)
+      allow(Homebrew::API).to receive(:formula_name?).with(name).and_return(true)
+      expect(described_class.core_path(name))
+        .to eq(Pathname.new("#{HOMEBREW_LIBRARY}/Taps/homebrew/homebrew-core/Formula/f/#{name}.rb"))
     end
   end
 

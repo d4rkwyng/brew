@@ -6,65 +6,6 @@ module Homebrew
     class Runner
       private
 
-      sig { void }
-      def run_configure_gcc_runtime
-        return unless Homebrew::SimulateSystem.simulating_or_running_on_linux?
-
-        version_major = context_version_major
-        raise ArgumentError, "GCC runtime configuration requires a version" if version_major.nil?
-
-        gcc = context_path("bin")/"gcc-#{version_major}"
-        libgcc = Pathname(run_command_output(gcc, "-print-libgcc-file-name").strip).dirname
-        require "utils/path"
-
-        glibc_installed = Utils::Path.formula_any_version_installed?("glibc")
-        glibc_lib = Utils::Path.formula_opt_lib("glibc")
-        crtdir = if glibc_installed
-          glibc_lib
-        else
-          Pathname(run_command_output("/usr/bin/cc", "-print-file-name=crti.o").strip).dirname
-        end
-        FileUtils.ln_sf Dir[crtdir/"*crt?.o"], libgcc
-
-        specs = libgcc/"specs"
-        ohai "Creating the GCC specs file: #{specs}"
-        FileUtils.rm_f ["#{specs}.orig", specs]
-        system_header_dirs = [HOMEBREW_PREFIX/"include"]
-        if glibc_installed
-          system_header_dirs << Utils::Path.formula_opt_include("glibc")
-        else
-          target = run_command_output(gcc, "-print-multiarch").strip
-          system_header_dirs += [Pathname("/usr/include")/target, Pathname("/usr/include")]
-        end
-
-        specs_string = run_command_output(gcc, "-dumpspecs")
-        Pathname("#{specs}.orig").write specs_string
-        libdir = if context_name == "gcc"
-          HOMEBREW_PREFIX/"lib/gcc/current"
-        else
-          HOMEBREW_PREFIX/"lib/gcc"/version_major
-        end
-        link_libgcc = glibc_installed ? "-nostdlib -L#{libgcc} -L#{glibc_lib}" : "+"
-        homebrew_rpath = version_major.to_i >= 11
-        include_flags = system_header_dirs.map { |p| "-idirafter #{p}" }.join(" ")
-        rpath_flag = homebrew_rpath ? "" : " -rpath #{HOMEBREW_PREFIX}/lib"
-        # GCC rejects a specs file with two blank lines in a row as malformed.
-        rpath_spec = homebrew_rpath ? "\n*homebrew_rpath:\n-rpath #{HOMEBREW_PREFIX}/lib\n" : ""
-        specs_string += <<~EOS
-          *cpp_unique_options:
-          + -isysroot #{HOMEBREW_PREFIX}/nonexistent #{include_flags}
-
-          *link_libgcc:
-          #{link_libgcc} -L#{libdir} -L#{HOMEBREW_PREFIX}/lib
-
-          *link:
-          + --dynamic-linker #{HOMEBREW_PREFIX}/lib/ld.so -rpath #{libdir}#{rpath_flag}
-          #{rpath_spec}
-        EOS
-        specs_string.gsub!(" %o ", "\\0%(homebrew_rpath) ") if homebrew_rpath
-        specs.write specs_string
-      end
-
       sig { params(step: Step).void }
       def run_install_gzipped_executable(step)
         source = resolve_path(step_path(step, "source"))
@@ -87,57 +28,6 @@ module Homebrew
           FileUtils.rm_f temporary_target
         end
         target.chmod 0755
-      end
-
-      sig { void }
-      def run_configure_glibc_runtime
-        (context_path("lib")/"locale").mkpath
-        legacy_formula = context_name != "glibc"
-        locales = ENV.filter_map do |key, value|
-          next unless key.match?(legacy_formula ? /^LANG$|^LC_/ : /^HOMEBREW_LANG$|^LANG$|^LC_/)
-          next if value == "C" || (legacy_formula && value.start_with?("C."))
-
-          value
-        end
-        locales = (locales + ["en_US.UTF-8"]).sort.uniq
-        ohai "Installing locale data for #{locales.join(" ")}"
-        locales.each do |locale|
-          lang, charmap = locale.split(".", 2)
-          next if lang.nil?
-
-          if charmap.present?
-            charmap = "UTF-8" if charmap == "utf8"
-            run_command context_path("bin")/"localedef", "-i", lang, "-f", charmap, locale
-          else
-            run_command context_path("bin")/"localedef", "-i", lang, locale
-          end
-        end
-
-        [[Pathname("/etc/localtime"), context_path("etc")/"localtime"],
-         [Pathname("/usr/share/zoneinfo"), context_path("share")/"zoneinfo"]].each do |source, target|
-          File.symlink source, target if source.exist? && !target.exist?
-        end
-      end
-
-      sig { void }
-      def run_configure_clang_system
-        return unless Homebrew::SimulateSystem.simulating_or_running_on_macos?
-
-        macos_version = MacOS.version
-        kernel_version = OS.kernel_version.major
-        raise ArgumentError, "Clang system configuration requires a kernel version" if kernel_version.nil?
-
-        kernel_version = kernel_version.to_s
-        arch = Hardware::CPU.arch
-        config_dir = context_path("etc")/"clang"
-        return if [:arm64, :x86_64, :aarch64, arch].uniq.product(
-          ["darwin#{kernel_version}", "macosx#{macos_version}"],
-        ).all? do |target_arch, system|
-          (config_dir/"#{target_arch}-apple-#{system}.cfg").exist?
-        end
-
-        require "utils/clang"
-        Utils::Clang.write_system_config_files(config_dir:, macos_version:, kernel_version:, arch:)
       end
 
       sig { void }
@@ -208,6 +98,116 @@ module Homebrew
       end
 
       sig { void }
+      def run_configure_gcc_runtime
+        return unless Homebrew::SimulateSystem.simulating_or_running_on_linux?
+
+        version_major = context_version_major
+        raise ArgumentError, "GCC runtime configuration requires a version" if version_major.nil?
+
+        gcc = context_path("bin")/"gcc-#{version_major}"
+        libgcc = Pathname(run_command_output(gcc, "-print-libgcc-file-name").strip).dirname
+        require "utils/path"
+
+        glibc_installed = Utils::Path.formula_any_version_installed?("glibc")
+        glibc_lib = Utils::Path.formula_opt_lib("glibc")
+        crtdir = if glibc_installed
+          glibc_lib
+        else
+          Pathname(run_command_output("/usr/bin/cc", "-print-file-name=crti.o").strip).dirname
+        end
+        FileUtils.ln_sf Dir[crtdir/"*crt?.o"], libgcc
+
+        specs = libgcc/"specs"
+        ohai "Creating the GCC specs file: #{specs}"
+        FileUtils.rm_f ["#{specs}.orig", specs]
+        system_header_dirs = [HOMEBREW_PREFIX/"include"]
+        if glibc_installed
+          system_header_dirs << Utils::Path.formula_opt_include("glibc")
+        else
+          target = run_command_output(gcc, "-print-multiarch").strip
+          system_header_dirs += [Pathname("/usr/include")/target, Pathname("/usr/include")]
+        end
+
+        specs_string = run_command_output(gcc, "-dumpspecs")
+        Pathname("#{specs}.orig").write specs_string
+        libdir = if context_name == "gcc"
+          HOMEBREW_PREFIX/"lib/gcc/current"
+        else
+          HOMEBREW_PREFIX/"lib/gcc"/version_major
+        end
+        link_libgcc = glibc_installed ? "-nostdlib -L#{libgcc} -L#{glibc_lib}" : "+"
+        homebrew_rpath = version_major.to_i >= 11
+        include_flags = system_header_dirs.map { |p| "-idirafter #{p}" }.join(" ")
+        rpath_flag = homebrew_rpath ? "" : " -rpath #{HOMEBREW_PREFIX}/lib"
+        # GCC rejects a specs file with two blank lines in a row as malformed.
+        rpath_spec = homebrew_rpath ? "\n*homebrew_rpath:\n-rpath #{HOMEBREW_PREFIX}/lib\n" : ""
+        specs_string += <<~EOS
+          *cpp_unique_options:
+          + -isysroot #{HOMEBREW_PREFIX}/nonexistent #{include_flags}
+
+          *link_libgcc:
+          #{link_libgcc} -L#{libdir} -L#{HOMEBREW_PREFIX}/lib
+
+          *link:
+          + --dynamic-linker #{HOMEBREW_PREFIX}/lib/ld.so -rpath #{libdir}#{rpath_flag}
+          #{rpath_spec}
+        EOS
+        specs_string.gsub!(" %o ", "\\0%(homebrew_rpath) ") if homebrew_rpath
+        specs.write specs_string
+      end
+
+      sig { void }
+      def run_configure_glibc_runtime
+        (context_path("lib")/"locale").mkpath
+        legacy_formula = context_name != "glibc"
+        locales = ENV.filter_map do |key, value|
+          next unless key.match?(legacy_formula ? /^LANG$|^LC_/ : /^HOMEBREW_LANG$|^LANG$|^LC_/)
+          next if value == "C" || (legacy_formula && value.start_with?("C."))
+
+          value
+        end
+        locales = (locales + ["en_US.UTF-8"]).sort.uniq
+        ohai "Installing locale data for #{locales.join(" ")}"
+        locales.each do |locale|
+          lang, charmap = locale.split(".", 2)
+          next if lang.nil?
+
+          if charmap.present?
+            charmap = "UTF-8" if charmap == "utf8"
+            run_command context_path("bin")/"localedef", "-i", lang, "-f", charmap, locale
+          else
+            run_command context_path("bin")/"localedef", "-i", lang, locale
+          end
+        end
+
+        [[Pathname("/etc/localtime"), context_path("etc")/"localtime"],
+         [Pathname("/usr/share/zoneinfo"), context_path("share")/"zoneinfo"]].each do |source, target|
+          File.symlink source, target if source.exist? && !target.exist?
+        end
+      end
+
+      sig { void }
+      def run_configure_clang_system
+        return unless Homebrew::SimulateSystem.simulating_or_running_on_macos?
+
+        macos_version = MacOS.version
+        kernel_version = OS.kernel_version.major
+        raise ArgumentError, "Clang system configuration requires a kernel version" if kernel_version.nil?
+
+        kernel_version = kernel_version.to_s
+        arch = Hardware::CPU.arch
+        config_dir = context_path("etc")/"clang"
+        return if [:arm64, :x86_64, :aarch64, arch].uniq.product(
+          ["darwin#{kernel_version}", "macosx#{macos_version}"],
+        ).all? do |target_arch, system|
+          (config_dir/"#{target_arch}-apple-#{system}.cfg").exist?
+        end
+
+        require "utils/clang"
+        Utils::Clang.write_system_config_files(config_dir:, macos_version:, kernel_version:, arch:)
+      end
+
+      sig { void }
       def run_bootstrap_cpython
         ENV.delete("PYTHONPATH")
         version_major_minor = context_version_major_minor
@@ -229,7 +229,6 @@ module Homebrew
         end
 
         python = context_path("bin")/"python#{version_major_minor}"
-        run_command python, "-Im", "ensurepip"
         bundled = lib_cellar/"ensurepip/_bundled"
         wheels = [
           bundled/"setuptools-*-py3-none-any.whl",
@@ -242,8 +241,10 @@ module Homebrew
           matches.fetch(0)
         end
 
-        run_command python, "-Im", "pip", "install", "-v", "--no-deps", "--no-index", "--upgrade", "--isolated",
-                    "--target=#{site_packages}", *wheels
+        # Run `pip` from its own wheel, as `ensurepip` does, so it is only installed once.
+        pip_wheel = wheels.fetch(1)
+        run_command python, "-I", pip_wheel/"pip", "install", "-v", "--no-deps", "--no-index", "--upgrade",
+                    "--isolated", "--target=#{site_packages}", *wheels
         FileUtils.mv (site_packages/"bin").children, context_path("bin")
         (site_packages/"bin").rmdir
         FileUtils.rm_r context_path("bin").glob("pip{,3}"), force: true
@@ -277,15 +278,6 @@ module Homebrew
         Utils::Inreplace.inreplace(framework_compat, /^(\s+homebrew_prefix\s+=\s+).*/,
                                    "\\1'#{HOMEBREW_PREFIX}'")
       end
-
-      public
-
-      sig { params(lib_cellar: Pathname).void }
-      def make_cpython_venv_activation_scripts_writable(lib_cellar)
-        FileUtils.chmod "u+w", lib_cellar.glob("venv/scripts/**/*").select(&:file?)
-      end
-
-      private
 
       sig { params(abi_version: String).void }
       def run_bootstrap_pypy(abi_version)
@@ -340,6 +332,13 @@ module Homebrew
           prefix_links << (context_path("bin")/"pip_pypy3")
         end
         (HOMEBREW_PREFIX/"bin").install_symlink prefix_links
+      end
+
+      public
+
+      sig { params(lib_cellar: Pathname).void }
+      def make_cpython_venv_activation_scripts_writable(lib_cellar)
+        FileUtils.chmod "u+w", lib_cellar.glob("venv/scripts/**/*").select(&:file?)
       end
     end
   end

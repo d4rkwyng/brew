@@ -72,6 +72,55 @@ module PyPI
       @is_pypi_url || !@is_url
     end
 
+    sig { returns(String) }
+    def to_s
+      if valid_pypi_package? && (out = name)
+        if (pypi_extras = extras.presence)
+          out += "[#{pypi_extras.join(",")}]"
+        end
+        out += "==#{version}" if version.present?
+        out
+      else
+        @package_string
+      end
+    end
+
+    # The source resource or package requirement to inspect with pip.
+    sig { returns(T.any(String, Resource)) }
+    def requirement
+      return to_s if valid_pypi_package?
+
+      @resource || @package_string
+    end
+
+    sig { params(other: Package).returns(T::Boolean) }
+    def same_package?(other)
+      # These names are pre-normalized, so we can compare them directly.
+      name == other.name
+    end
+
+    # Compare only names so we can use .include? and .uniq on a Package array
+    sig { params(other: T.anything).returns(T::Boolean) }
+    def ==(other)
+      case other
+      when Package
+        same_package?(other)
+      else
+        false
+      end
+    end
+    alias eql? ==
+
+    sig { returns(Integer) }
+    def hash
+      name.hash
+    end
+
+    sig { params(other: Package).returns(T.nilable(Integer)) }
+    def <=>(other)
+      name <=> other.name
+    end
+
     # Get name, URL, SHA-256 checksum and latest version for a given package.
     # This only works for packages from PyPI or from a PyPI URL; packages
     # derived from non-PyPI URLs will produce `nil` here.
@@ -128,55 +177,6 @@ module PyPI
         PyPI.normalize_python_package(json["info"]["name"]), dist["url"],
         dist["digests"]["sha256"], json["info"]["version"]
       ]
-    end
-
-    sig { returns(String) }
-    def to_s
-      if valid_pypi_package? && (out = name)
-        if (pypi_extras = extras.presence)
-          out += "[#{pypi_extras.join(",")}]"
-        end
-        out += "==#{version}" if version.present?
-        out
-      else
-        @package_string
-      end
-    end
-
-    # The source resource or package requirement to inspect with pip.
-    sig { returns(T.any(String, Resource)) }
-    def requirement
-      return to_s if valid_pypi_package?
-
-      @resource || @package_string
-    end
-
-    sig { params(other: Package).returns(T::Boolean) }
-    def same_package?(other)
-      # These names are pre-normalized, so we can compare them directly.
-      name == other.name
-    end
-
-    # Compare only names so we can use .include? and .uniq on a Package array
-    sig { params(other: T.anything).returns(T::Boolean) }
-    def ==(other)
-      case other
-      when Package
-        same_package?(other)
-      else
-        false
-      end
-    end
-    alias eql? ==
-
-    sig { returns(Integer) }
-    def hash
-      name.hash
-    end
-
-    sig { params(other: Package).returns(T.nilable(Integer)) }
-    def <=>(other)
-      name <=> other.name
     end
 
     private
@@ -298,25 +298,5 @@ module PyPI
       Package.new(stable_url, is_url: true, python_name:,
                   resource: (stable.resource if stable.downloader.is_a?(VCSDownloadStrategy)))
     end
-  end
-
-  sig { params(contents: String).returns(T::Hash[String, String]) }
-  def self.resource_blocks_from_formula(contents)
-    blocks = {}
-    _processed_source, root_node = Utils::AST.process_source(contents)
-    return blocks if root_node.nil?
-
-    root_node.each_node(:block) do |node|
-      next unless Utils::AST.call_node_match?(node, name: :resource, type: :block_call)
-
-      send_node = node.send_node
-      name_node = send_node.arguments.first
-      next if name_node.blank? || !name_node.str_type?
-
-      resource_name = name_node.str_content
-      blocks[resource_name] = node.location.expression.source
-    end
-
-    blocks
   end
 end

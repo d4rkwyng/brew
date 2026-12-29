@@ -62,7 +62,7 @@ module Homebrew
       @mirrors  = T.let(resource.mirrors, T::Array[String])
       @using    = T.let(resource.using, T.nilable(T.any(T::Class[AbstractDownloadStrategy], Symbol)))
       @specs    = T.let(resource.specs, T::Hash[Symbol, T.untyped])
-      @owner    = T.let(resource.owner, T.nilable(T.any(Cask::Cask, Resource::Owner)))
+      @owner    = T.let(resource.owner, T.nilable(Resource::Owner))
       @spec_name = spec_name
       @online    = online
       @strict    = strict
@@ -177,7 +177,7 @@ module Homebrew
 
       if url!.end_with? ".whl"
         path = URI(url!).path
-        return unless path.present?
+        return if path.blank?
 
         pypi_package_name = File.basename(path).split("-", 2).fetch(0)
       else

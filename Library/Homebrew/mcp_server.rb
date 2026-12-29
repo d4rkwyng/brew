@@ -142,11 +142,7 @@ module Homebrew
       doctor:    {
         name:        "doctor",
         title:       "Check for problems",
-        description: "Check your system for potential problems. Will exit with a non-zero status " \
-                     "if any potential problems are found. " \
-                     "Please note that these warnings are just used to help the Homebrew maintainers " \
-                     "with debugging if you file an issue. If everything you use Homebrew for " \
-                     "is working fine: please don't worry or file an issue; just ignore this.",
+        description: "Check your system for potential problems with Homebrew.",
         inputSchema: { type: "object", properties: {} },
         annotations: READ_ONLY_ANNOTATIONS,
       },
@@ -256,11 +252,9 @@ module Homebrew
         input = if ping_switch?
           { jsonrpc: JSON_RPC_VERSION, id: 1, method: "ping" }.to_json
         else
-          break if @stdin.eof?
-
-          @stdin.gets
+          @stdin.gets || break
         end
-        next if input.nil? || input.strip.empty?
+        next if input.strip.empty?
 
         response = begin
           request = JSON.parse(input)
@@ -278,10 +272,9 @@ module Homebrew
           debug("Response: nil")
           next
         end
-
         debug("Response: #{JSON.pretty_generate(response)}")
-        output = JSON.dump(response).strip
-        @stdout.puts(output)
+
+        @stdout.puts(JSON.dump(response).strip)
         @stdout.flush
 
         break if ping_switch?
@@ -353,6 +346,30 @@ module Homebrew
       else
         respond_error(id, METHOD_NOT_FOUND_CODE, "Method not found")
       end
+    end
+
+    sig {
+      params(id:     T.nilable(T.any(Numeric, String)),
+             result: T::Hash[Symbol, T.anything]).returns(T.nilable(T::Hash[Symbol, T.anything]))
+    }
+    def respond_result(id = nil, result = {})
+      return if id.nil?
+
+      { jsonrpc: JSON_RPC_VERSION, id:, result: }
+    end
+
+    sig { params(text: String, error: T::Boolean).returns(T::Hash[Symbol, T.anything]) }
+    def tool_result(text, error:)
+      { content: [{ type: "text", text: }], isError: error }
+    end
+
+    sig {
+      params(id:      T.nilable(T.any(Numeric, String)),
+             code:    Integer,
+             message: String).returns(T::Hash[Symbol, T.anything])
+    }
+    def respond_error(id, code, message)
+      { jsonrpc: JSON_RPC_VERSION, id:, error: { code:, message: } }
     end
 
     sig {
@@ -481,30 +498,6 @@ module Homebrew
 
       # `--` stops names such as `--HEAD` or `--zap` being parsed as options.
       [*flags, "--", *names]
-    end
-
-    sig {
-      params(id:     T.nilable(T.any(Numeric, String)),
-             result: T::Hash[Symbol, T.anything]).returns(T.nilable(T::Hash[Symbol, T.anything]))
-    }
-    def respond_result(id = nil, result = {})
-      return if id.nil?
-
-      { jsonrpc: JSON_RPC_VERSION, id:, result: }
-    end
-
-    sig { params(text: String, error: T::Boolean).returns(T::Hash[Symbol, T.anything]) }
-    def tool_result(text, error:)
-      { content: [{ type: "text", text: }], isError: error }
-    end
-
-    sig {
-      params(id:      T.nilable(T.any(Numeric, String)),
-             code:    Integer,
-             message: String).returns(T::Hash[Symbol, T.anything])
-    }
-    def respond_error(id, code, message)
-      { jsonrpc: JSON_RPC_VERSION, id:, error: { code:, message: } }
     end
   end
 end

@@ -317,20 +317,17 @@ RSpec.describe Homebrew::Style do
 
   describe ".run_shfmt!" do
     test_each_hash({ false => "--diff", true => "--write" }) do |fix, flag|
-      context "with #{flag}" do
-        let(:file) { Pathname.new("test.sh") }
+      it "runs shfmt directly with #{flag}" do
+        file = Pathname.new("test.sh")
+        expect(described_class).to receive(:system_command).with(
+          Pathname.new("/usr/bin/shfmt"),
+          args:         [flag, "--language-dialect", "bash", "--indent", "2",
+                         "--case-indent", "--block-next-line", "--", file],
+          print_stderr: false,
+          timeout:      60,
+        ).and_return(instance_double(SystemCommand::Result, stdout: "", stderr: "", success?: true))
 
-        it "runs shfmt directly" do
-          expect(described_class).to receive(:system_command).with(
-            Pathname.new("/usr/bin/shfmt"),
-            args:         [flag, "--language-dialect", "bash", "--indent", "2",
-                           "--case-indent", "--block-next-line", "--", file],
-            print_stderr: false,
-            timeout:      60,
-          ).and_return(instance_double(SystemCommand::Result, stdout: "", stderr: "", success?: true))
-
-          described_class.run_shfmt!([file], fix:, shfmt_path: Pathname.new("/usr/bin/shfmt"))
-        end
+        described_class.run_shfmt!([file], fix:, shfmt_path: Pathname.new("/usr/bin/shfmt"))
       end
     end
 
@@ -419,6 +416,18 @@ RSpec.describe Homebrew::Style do
       end
     end
 
+    context "when only running cops from a RuboCop plugin" do
+      let(:result) { double(status: double(exitstatus: 0), stdout: '{"files":[]}') }
+
+      it "accepts the `InternalAffairs` department" do
+        expect(described_class).to receive(:system_command)
+          .with(anything, hash_including(args: include("--only", "InternalAffairs")))
+          .and_return(result)
+
+        described_class.run_rubocop([HOMEBREW_LIBRARY_PATH/"style.rb"], :json, only_cops: ["InternalAffairs"])
+      end
+    end
+
     context "when every file is in one tap" do
       let(:tap_path) { HOMEBREW_TAP_DIRECTORY/"homebrew/homebrew-foo" }
 
@@ -434,11 +443,19 @@ RSpec.describe Homebrew::Style do
       it "roots RuboCop at the tap" do
         expect(described_class).to receive(:system_command).with(
           anything,
-          hash_including(args:  include("--config", HOMEBREW_LIBRARY/"tap_rubocop_style.yml", script),
+          hash_including(args:  include("--config", "#{HOMEBREW_LIBRARY}/tap_rubocop_style.yml", script),
                          chdir: tap_path),
         ).and_return(result)
 
         described_class.run_rubocop([script], :json)
+      end
+
+      it "ignores excluded cops from plugins the tap configuration does not load" do
+        expect(described_class).to receive(:system_command)
+          .with(anything, hash_including(args: exclude("--except")))
+          .and_return(result)
+
+        described_class.run_rubocop([script], :json, except_cops: ["InternalAffairs"])
       end
     end
 
@@ -457,7 +474,7 @@ RSpec.describe Homebrew::Style do
       it "uses the shared config" do
         expect(described_class).to receive(:system_command).with(
           anything,
-          hash_including(args: include("--config", HOMEBREW_LIBRARY/".rubocop.yml"), chdir: HOMEBREW_LIBRARY),
+          hash_including(args: include("--config", "#{HOMEBREW_LIBRARY}/.rubocop.yml"), chdir: HOMEBREW_LIBRARY),
         ).and_return(result)
 
         described_class.run_rubocop(scripts, :json)

@@ -34,26 +34,17 @@ RSpec.describe Homebrew::Cmd::Vulns do
       expect(described_class.new(["act"]).formulae).to eq [named]
     end
 
-    context "with --brewfile and named arguments" do
-      let(:from_brewfile) { instance_double(Formula, full_name: "wget", recursive_dependencies: []) }
+    it "scans the union of --brewfile entries and named arguments" do
+      require "bundle/brewfile"
+      entry = instance_double(Homebrew::Bundle::Dsl::Entry, type: :brew, name: "wget")
+      dsl = instance_double(Homebrew::Bundle::Dsl, entries: [entry])
+      from_brewfile = instance_double(Formula, full_name: "wget", recursive_dependencies: [])
+      named = instance_double(Formula, full_name: "act", recursive_dependencies: [])
+      allow(Homebrew::Bundle::Brewfile).to receive(:read).with(file: nil).and_return(dsl)
+      allow(Formulary).to receive(:resolve).with("wget").and_return(from_brewfile)
+      allow_any_instance_of(Homebrew::CLI::NamedArgs).to receive(:to_resolved_formulae).and_return([named])
 
-      let(:named) { instance_double(Formula, full_name: "act", recursive_dependencies: []) }
-
-      before do
-        require "bundle/brewfile"
-        entry = instance_double(Homebrew::Bundle::Dsl::Entry, type: :brew, name: "wget")
-        dsl = instance_double(Homebrew::Bundle::Dsl, entries: [entry])
-        from_brewfile
-        named
-        allow(Homebrew::Bundle::Brewfile).to receive(:read).with(file: nil).and_return(dsl)
-      end
-
-      it "scans the union of both inputs" do
-        allow(Formulary).to receive(:resolve).with("wget").and_return(from_brewfile)
-        allow_any_instance_of(Homebrew::CLI::NamedArgs).to receive(:to_resolved_formulae).and_return([named])
-
-        expect(described_class.new(["act", "--brewfile"]).formulae).to contain_exactly(from_brewfile, named)
-      end
+      expect(described_class.new(["act", "--brewfile"]).formulae).to contain_exactly(from_brewfile, named)
     end
   end
 
@@ -161,9 +152,21 @@ RSpec.describe Homebrew::Cmd::Vulns do
     end
 
     context "when installed versions could not be checked, even with --json" do
+      let(:expected_warning) do
+        <<~EOS
+
+          Warning: The installed source of these formulae could not be determined:
+            libyaml
+            openssl@3
+          They are older than the current formula and no SBOM was written at install time. \
+          Results above reflect the current formula version, not what is installed. \
+          Run `brew upgrade` for accurate results.
+        EOS
+      end
+
       before do
         results = Homebrew::Vulns::Scanner::Results.new(
-          findings: [], checked: 1, skipped_formulae: [], outdated_without_sbom: ["openssl@3"],
+          findings: [], checked: 1, skipped_formulae: [], outdated_without_sbom: ["openssl@3", "libyaml"],
         )
         allow_any_instance_of(Homebrew::Vulns::Scanner).to receive(:scan).and_return(results)
       end
@@ -177,7 +180,8 @@ RSpec.describe Homebrew::Cmd::Vulns do
             "checked": 1,
             "complete": false,
             "outdated_without_sbom": [
-              "openssl@3"
+              "openssl@3",
+              "libyaml"
             ],
             "unscanned_formulae": {}
           }
@@ -185,7 +189,7 @@ RSpec.describe Homebrew::Cmd::Vulns do
 
         expect { described_class.new(["--json"]).run }
           .to output(expected_json).to_stdout
-          .and output(/openssl@3.*could not be determined.*brew upgrade/m).to_stderr
+          .and output(expected_warning).to_stderr
         expect(Homebrew.failed?).to be true
       end
     end
@@ -293,6 +297,7 @@ RSpec.describe Homebrew::Cmd::Vulns do
 
     context "with unresolved installed formulae" do
       let(:out) { StringIO.new }
+      let(:err) { StringIO.new }
 
       before do
         cmd = described_class.new(["--json"])
@@ -302,7 +307,8 @@ RSpec.describe Homebrew::Cmd::Vulns do
         stub_scan([])
 
         allow($stdout).to receive(:puts) { |text| out.puts(text) }
-        allow($stderr).to receive(:write)
+        allow($stderr).to receive(:tty?).and_return(false)
+        allow($stderr).to receive(:puts) { |text| err.puts(text) }
         cmd.run
       end
 
@@ -310,6 +316,14 @@ RSpec.describe Homebrew::Cmd::Vulns do
         expect([JSON.parse(out.string), Homebrew.failed?]).to match([
           hash_including("complete" => false, "unscanned_formulae" => { "missing" => "resolution_error" }), true
         ])
+      end
+
+      it "reports the unresolved formulae after a blank line" do
+        expect(err.string).to eq <<~EOS
+
+          Error: Some installed formulae could not be resolved.
+          Reconcile scan coverage with `brew info --installed`.
+        EOS
       end
     end
 
@@ -346,7 +360,12 @@ RSpec.describe Homebrew::Cmd::Vulns do
 
       it "reports the skipped keg and fails", :aggregate_failures do
         expect { described_class.new(["--json"]).run }
-          .to output(%r{untrusted tap.*not scanned.*someone/tap/foo.*brew trust}m).to_stderr
+          .to output(<<~EOS).to_stderr
+
+            Warning: 1 installed keg from an untrusted tap not scanned:
+              Refusing to load formula someone/tap/foo from untrusted tap someone/tap.
+            Run `brew trust` on the formula or tap to include it in future scans.
+          EOS
         expect(Homebrew.failed?).to be true
       end
     end

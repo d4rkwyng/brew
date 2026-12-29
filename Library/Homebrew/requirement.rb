@@ -81,31 +81,6 @@ class Requirement
     s
   end
 
-  # Overriding {#satisfied?} is unsupported.
-  # Pass a block or boolean to the satisfy DSL method instead.
-  sig {
-    params(
-      env:          T.nilable(String),
-      cc:           T.nilable(String),
-      build_bottle: T::Boolean,
-      bottle_arch:  T.nilable(String),
-    ).returns(T::Boolean)
-  }
-  def satisfied?(env: nil, cc: nil, build_bottle: false, bottle_arch: nil)
-    satisfy = self.class.satisfy
-    return true unless satisfy
-
-    satisfied_result = satisfy.yielder(env:, cc:, build_bottle:, bottle_arch:) do |p|
-      raise ArgumentError, "#{self.class} `satisfy` requires a block when given options" if p.nil?
-
-      instance_eval(&p)
-    end
-    @satisfied_result = T.let(satisfied_result, Object)
-    return false unless @satisfied_result
-
-    true
-  end
-
   # Overriding {#fatal?} is unsupported.
   # Pass a boolean to the fatal DSL method instead.
   sig { returns(T::Boolean) }
@@ -118,44 +93,6 @@ class Requirement
   # True for requirements that depend on more than the platform, e.g. the installed Xcode.
   sig { overridable.params(_bottle_tag: Utils::Bottles::Tag).returns(T::Boolean) }
   def platform_supported?(_bottle_tag) = true
-
-  sig { returns(T.nilable(Pathname)) }
-  def satisfied_result_parent
-    return unless @satisfied_result.is_a?(Pathname)
-
-    parent = Utils::Path.resolved_path(@satisfied_result).parent
-    if parent.to_s =~ %r{^#{Regexp.escape(HOMEBREW_CELLAR)}/(#{HOMEBREW_PACKAGE_NAME_REGEX.source})/[^/]+/(s?bin)/?$}o
-      parent = HOMEBREW_PREFIX/"opt/#{Regexp.last_match(1)}/#{Regexp.last_match(2)}"
-    end
-    parent
-  end
-
-  # Pass a block to the env DSL method instead of overriding.
-  sig(:final) {
-    params(
-      env:          T.nilable(String),
-      cc:           T.nilable(String),
-      build_bottle: T::Boolean,
-      bottle_arch:  T.nilable(String),
-    ).void
-  }
-  def modify_build_environment(env: nil, cc: nil, build_bottle: false, bottle_arch: nil)
-    satisfied?(env:, cc:, build_bottle:, bottle_arch:)
-    env_block = env_proc
-    instance_eval(&env_block) if env_block
-
-    # XXX If the satisfy block returns a Pathname, then make sure that it
-    # remains available on the PATH. This makes requirements like
-    #   satisfy { which("executable") }
-    # work, even under superenv where "executable" wouldn't normally be on the
-    # PATH.
-    parent = satisfied_result_parent
-    return unless parent
-    return if ["#{HOMEBREW_PREFIX}/bin", "#{HOMEBREW_PREFIX}/sbin"].include?(parent.to_s)
-    return if PATH.new(ENV.fetch("PATH")).include?(parent.to_s)
-
-    ENV.prepend_path("PATH", parent)
-  end
 
   sig { returns(T.nilable(BuildEnvironment)) }
   def env
@@ -262,25 +199,69 @@ class Requirement
     end
   end
 
-  private
+  # Overriding {#satisfied?} is unsupported.
+  # Pass a block or boolean to the satisfy DSL method instead.
+  sig {
+    params(
+      env:          T.nilable(String),
+      cc:           T.nilable(String),
+      build_bottle: T::Boolean,
+      bottle_arch:  T.nilable(String),
+    ).returns(T::Boolean)
+  }
+  def satisfied?(env: nil, cc: nil, build_bottle: false, bottle_arch: nil)
+    satisfy = self.class.satisfy
+    return true unless satisfy
 
-  sig { returns(String) }
-  def infer_name
-    klass = self.class.name
-    klass = klass&.sub(/(?:Dependency|Requirement)$/, "")
-                 &.sub(/^(?:\w+::)*/, "")
-    return klass.downcase if klass.present?
+    satisfied_result = satisfy.yielder(env:, cc:, build_bottle:, bottle_arch:) do |p|
+      raise ArgumentError, "#{self.class} `satisfy` requires a block when given options" if p.nil?
 
-    return @cask if @cask.present?
+      instance_eval(&p)
+    end
+    @satisfied_result = T.let(satisfied_result, Object)
+    return false unless @satisfied_result
 
-    ""
+    true
   end
 
-  sig { override.params(cmd: String, path: PATH::Elements).returns(T.nilable(Pathname)) }
-  def which(cmd, path = PATH.new(ORIGINAL_PATHS))
-    super
+  sig { returns(T.nilable(Pathname)) }
+  def satisfied_result_parent
+    return unless @satisfied_result.is_a?(Pathname)
+
+    parent = Utils::Path.resolved_path(@satisfied_result).parent
+    cellar_regex = Regexp.escape(HOMEBREW_CELLAR.to_s)
+    if parent.to_s =~ %r{^#{cellar_regex}/(#{HOMEBREW_PACKAGE_NAME_REGEX.source})/[^/]+/(s?bin)/?$}o
+      parent = HOMEBREW_PREFIX/"opt/#{Regexp.last_match(1)}/#{Regexp.last_match(2)}"
+    end
+    parent
   end
-  public :which
+
+  # Pass a block to the env DSL method instead of overriding.
+  sig(:final) {
+    params(
+      env:          T.nilable(String),
+      cc:           T.nilable(String),
+      build_bottle: T::Boolean,
+      bottle_arch:  T.nilable(String),
+    ).void
+  }
+  def modify_build_environment(env: nil, cc: nil, build_bottle: false, bottle_arch: nil)
+    satisfied?(env:, cc:, build_bottle:, bottle_arch:)
+    env_block = env_proc
+    instance_eval(&env_block) if env_block
+
+    # XXX If the satisfy block returns a Pathname, then make sure that it
+    # remains available on the PATH. This makes requirements like
+    #   satisfy { which("executable") }
+    # work, even under superenv where "executable" wouldn't normally be on the
+    # PATH.
+    parent = satisfied_result_parent
+    return unless parent
+    return if ["#{HOMEBREW_PREFIX}/bin", "#{HOMEBREW_PREFIX}/sbin"].include?(parent.to_s)
+    return if PATH.new(ENV.fetch("PATH")).include?(parent.to_s)
+
+    ENV.prepend_path("PATH", parent)
+  end
 
   # Helper class for evaluating whether a requirement is satisfied.
   class Satisfier
@@ -393,4 +374,24 @@ class Requirement
       "#{dependent.full_name}_#{dependent.class}"
     end
   end
+
+  private
+
+  sig { returns(String) }
+  def infer_name
+    klass = self.class.name
+    klass = klass&.sub(/(?:Dependency|Requirement)$/, "")
+                 &.sub(/^(?:\w+::)*/, "")
+    return klass.downcase if klass.present?
+
+    return @cask if @cask.present?
+
+    ""
+  end
+
+  sig { override.params(cmd: String, path: PATH::Elements).returns(T.nilable(Pathname)) }
+  def which(cmd, path = PATH.new(ORIGINAL_PATHS))
+    super
+  end
+  public :which
 end

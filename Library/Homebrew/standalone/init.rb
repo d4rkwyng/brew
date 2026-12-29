@@ -55,7 +55,7 @@ $LOAD_PATH.reject! { |path| path.start_with?(RbConfig::CONFIG["sitedir"]) }
 
 Homebrew::FastBootRequire.from_rubylibdir("pathname")
 dir = __dir__ || raise("__dir__ is not defined")
-HOMEBREW_LIBRARY_PATH = Pathname(dir).parent.realpath.freeze
+HOMEBREW_LIBRARY_PATH = Pathname.new(File.realpath("..", dir)).freeze
 HOMEBREW_USING_PORTABLE_RUBY = RbConfig.ruby.include?("/vendor/portable-ruby/").freeze
 
 HOMEBREW_BUNDLER_VERSION = ENV.fetch("HOMEBREW_BUNDLER_VERSION").freeze
@@ -76,7 +76,9 @@ unless $LOAD_PATH.include?(HOMEBREW_LIBRARY_PATH.to_s)
   end || -1
   $LOAD_PATH.insert(last_homebrew_path_idx + 1, HOMEBREW_LIBRARY_PATH.to_s)
 end
+load_path_count = $LOAD_PATH.length
 require_relative "../vendor/bundle/bundler/setup"
+Utils::GemSetup.remove_missing_bundler_load_paths!($LOAD_PATH.length - load_path_count)
 Homebrew::FastBootRequire.from_archdir("portable_ruby_gems") if HOMEBREW_USING_PORTABLE_RUBY
 $LOAD_PATH.unshift "#{HOMEBREW_LIBRARY_PATH}/vendor/bundle/#{RUBY_ENGINE}/#{Gem.ruby_api_version}/gems/" \
                    "bundler-#{HOMEBREW_BUNDLER_VERSION}/lib"

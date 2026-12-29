@@ -16,14 +16,18 @@ module Homebrew
           Install a <formula> or <cask>. Additional options specific to a <formula> may be
           appended to the command.
 
-          Unless `$HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK` is set, `brew upgrade` or `brew reinstall` will be run for
-          outdated dependents and dependents with broken linkage, respectively.
+          Homebrew upgrades a named <formula> if it is already installed and outdated.
+          Set `HOMEBREW_NO_INSTALL_UPGRADE=1` to skip this upgrade.
 
-          Unless `$HOMEBREW_NO_INSTALL_CLEANUP` is set, `brew cleanup` will then be run for
-          the installed formulae and casks or, every 30 days, for all packages.
+          Homebrew upgrades outdated dependants and reinstalls those with broken library
+          links. Set `HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1` to skip this check.
 
-          Unless `$HOMEBREW_NO_INSTALL_UPGRADE` is set, `brew install` <formula> will upgrade <formula> if it
-          is already installed but outdated.
+          Homebrew runs `brew cleanup` for the installed packages and, every
+          `$HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS` days, for all packages.
+          Set `HOMEBREW_NO_INSTALL_CLEANUP=1` to skip automatic cleanup.
+
+          In a terminal, Homebrew asks for confirmation if the plan includes
+          dependencies or dependants. It skips the prompt in non-interactive sessions.
         EOS
         switch "-d", "--debug",
                description: "If brewing fails, open an interactive debugging session with access to IRB " \
@@ -38,18 +42,15 @@ module Homebrew
         switch "-v", "--verbose",
                description: "Print the verification and post-install steps."
         switch "-n", "--dry-run",
-               description: "Show what would be installed, but do not actually install anything."
+               description: "Show what would be installed without installing anything."
         switch "--as-dependency",
                description: "Install <formula> or <cask> as a dependency without marking it as installed on " \
                             "request. Previously requested packages retain their status."
         switch "--no-ask", "--yes", "-y",
-               description: "Do not ask for confirmation before downloading and installing. Ask mode is the default.",
+               description: "Skip the confirmation prompt.",
                env:         :no_ask
         switch "--ask",
-               description: "Ask for confirmation before downloading and installing. " \
-                            "Print the same plan as `--dry-run` before prompting. Only prompts if the plan " \
-                            "includes dependencies or dependants. The confirmation prompt is " \
-                            "skipped without a TTY. This is the default unless `$HOMEBREW_NO_ASK` is set.",
+               description: "Ask for confirmation before proceeding.",
                env:         :ask,
                replacement: "the default behaviour",
                odisabled:   true
@@ -175,84 +176,49 @@ module Homebrew
         named_args [:formula, :cask], min: 1
       end
 
-      # Casks resolve from their own taps, so `--cask` needs no core tap.
-      sig { void }
-      def tap_core_for_name_resolution
-        CoreTap.instance.ensure_installed! if Homebrew::EnvConfig.no_install_from_api? && !args.cask?
+      sig {
+        params(casks: T::Array[Cask::Cask])
+          .returns([T::Array[Cask::Cask], T::Array[Cask::Cask], T::Array[Cask::Cask], T::Array[Cask::Cask]])
+      }
+      def plan_cask_installation(casks)
+        return [[], [], [], []] if casks.empty?
+
+        require "cask/installer"
+        require "cask/upgrade"
+        require "install"
+
+        if args.dry_run?
+          Install.print_dry_run_casks(casks, skip_cask_deps: args.skip_cask_deps?, include_installed: false)
+          return [[], [], [], []]
+        end
+
+        installed_casks, new_casks = casks.partition(&:installed?)
+        upgrade_casks = T.let([], T::Array[Cask::Cask])
+        fetch_casks = if Homebrew::EnvConfig.no_install_upgrade?
+          new_casks
+        else
+          upgrade_casks = Cask::Upgrade.outdated_casks(casks, args:, force: true, quiet: true)
+          new_casks | upgrade_casks
+        end
+        Install.ask_casks fetch_casks, skip_cask_deps: args.skip_cask_deps? unless args.no_ask?
+
+        [installed_casks, new_casks, upgrade_casks, fetch_casks]
       end
 
-      sig { override.void }
-      def run
+      sig { params(formulae: T::Array[Formula], casks: T::Array[Cask::Cask], ask: T::Boolean).void }
+      def install_packages(formulae, casks, ask:)
         args = self.args
-        named = args.named
         dry_run = args.dry_run?
-        ask = !args.no_ask? && !dry_run
-
-        if args.env.present?
-          # Can't use `replacement: false` because `install_args` are used by
-          # `build.rb`. Instead, `hide_from_man_page` and don't do anything with
-          # this argument here.
-          # This odisabled should stick around indefinitely.
-          odisabled "`brew install --env`", "`env :std` in specific formula files"
-        end
-
-        # Intelbrew: without the API, names resolve from the core tap, so tap it
-        # before resolving any of them. Since Homebrew PR #24970 the argument
-        # parser no longer loads formulae (which used to tap core early), so a
-        # first install in Git mode otherwise taps core halfway through name
-        # resolution and fails with `No such keg` (d4rkwyng/intelbrew#2).
-        tap_core_for_name_resolution
-
-        unless dry_run
-          named.each { |name| Tap.with_formula_name(name)&.first&.ensure_installed! }
-          Homebrew::Trust.trust_fully_qualified_items!(named, type: args.only_formula_or_cask, ask:)
-        end
-
-        if args.ignore_dependencies?
-          opoo <<~EOS
-            #{Tty.bold}`--ignore-dependencies` is an unsupported Homebrew developer option!#{Tty.reset}
-            Adjust your PATH to put any preferred versions of applications earlier in the
-            PATH rather than using this unsupported option!
-
-          EOS
-        end
-
-        packages_by_type = named.to_formulae_and_casks(method: :bottle, warn: false).partition do
-          it.is_a?(Formula)
-        end
-        formulae, casks = T.cast(packages_by_type, [T::Array[Formula], T::Array[Cask::Cask]])
         installed_on_request = !args.as_dependency?
         cask_upgrade_summary = T.let([], T::Array[VersionChange])
 
-        installed_casks = T.let([], T::Array[Cask::Cask])
-        new_casks = T.let([], T::Array[Cask::Cask])
-        upgrade_casks = T.let([], T::Array[Cask::Cask])
-        fetch_casks = T.let([], T::Array[Cask::Cask])
+        installed_casks, new_casks, upgrade_casks, fetch_casks = plan_cask_installation(casks)
+        # Only a mixed invocation has formulae left to report. The formula
+        # path below runs preinstall checks that are not dry-run guarded.
+        return if dry_run && casks.any? && formulae.empty?
+
         failed_casks = T.let([], T::Array[Cask::Cask])
         prefetched_cask_installers = []
-        if casks.any?
-          require "cask/installer"
-          require "cask/upgrade"
-          require "install"
-
-          if dry_run
-            Install.print_dry_run_casks(casks, skip_cask_deps: args.skip_cask_deps?, include_installed: false)
-            # Only a mixed invocation has formulae left to report. The formula
-            # path below runs preinstall checks that are not dry-run guarded.
-            return if formulae.empty?
-          else
-            installed_casks, new_casks = casks.partition(&:installed?)
-
-            fetch_casks = if Homebrew::EnvConfig.no_install_upgrade?
-              new_casks
-            else
-              upgrade_casks = Cask::Upgrade.outdated_casks(casks, args:, force: true, quiet: true)
-              new_casks | upgrade_casks
-            end
-            Install.ask_casks fetch_casks, skip_cask_deps: args.skip_cask_deps? if ask
-          end
-        end
-
         check_build_flags(formulae)
 
         installed_formulae = formulae.select do |f|
@@ -421,34 +387,9 @@ module Homebrew
           dry_run:,
           display_times: args.display_times?,
         )
-        if cask_upgrade_summary.present? && Homebrew.messages.package_count - initial_package_count >= 2
-          Cask::Upgrade.show_upgrade_summary(cask_upgrade_summary, verb: "Upgraded")
-        end
-      rescue Homebrew::UntrustedTapError => e
-        raise unless dry_run
+        return if cask_upgrade_summary.blank? || Homebrew.messages.package_count - initial_package_count < 2
 
-        Homebrew::Trust.print_incomplete_plan(named)
-        ofail e.message
-      rescue FormulaUnreadableError, FormulaClassUnavailableError,
-             TapFormulaUnreadableError, TapFormulaClassUnavailableError => e
-        require "utils/backtrace"
-
-        # Need to rescue before `FormulaUnavailableError` (superclass of this)
-        # is handled, as searching for a formula doesn't make sense here (the
-        # formula was found, but there's a problem with its implementation).
-        $stderr.puts Utils::Backtrace.clean(e) if Homebrew::EnvConfig.developer?
-        ofail e.message
-      rescue FormulaOrCaskUnavailableError, Cask::CaskUnavailableError => e
-        Homebrew.failed = true
-
-        # formula name or cask token
-        name = case e
-        when FormulaOrCaskUnavailableError then e.name
-        when Cask::CaskUnavailableError then e.token
-        else T.absurd(e)
-        end
-
-        report_missing_package(name, e)
+        Cask::Upgrade.show_upgrade_summary(cask_upgrade_summary, verb: "Upgraded")
       end
 
       # Check tool availability and warn about unsupported source builds.
@@ -479,54 +420,24 @@ module Homebrew
       }
       def fetch_installers(formulae_installer, dependent_formulae_installer, fetch_casks, upgrade_casks, failed_casks,
                            download_queue:, installed_on_request:, prefetched_cask_installers: [])
-        all_formulae_installer = Install.enqueue_formulae(
-          (formulae_installer + dependent_formulae_installer).uniq { |fi| fi.formula.full_name },
-          download_queue:,
-        )
-
-        if fetch_casks.any?
-          prefetched_cask_installers = fetch_casks.map do |cask|
-            Cask::Installer.new(
-              cask,
-              adopt:                args.adopt?,
-              binaries:             args.binaries?,
-              verbose:              args.verbose?,
-              force:                args.force?,
-              quiet:                args.quiet?,
-              skip_cask_deps:       args.skip_cask_deps?,
-              require_sha:          args.cask_require_sha?,
-              upgrade:              upgrade_casks.include?(cask),
-              download_queue:,
-              defer_fetch:          true,
-              installed_on_request:,
-            )
-          end
-
-          prefetched_cask_installers = Install.enqueue_cask_installers(
-            prefetched_cask_installers,
-            failed_casks:,
+        Install::FetchResult.fetch(formulae_installer, dependent_formulae_installer, fetch_casks,
+                                   download_queue:, failed_casks:, prefetched_cask_installers:,
+                                   default_heading: "Fetching dependency downloads") do |cask|
+          Cask::Installer.new(
+            cask,
+            adopt:                args.adopt?,
+            binaries:             args.binaries?,
+            verbose:              args.verbose?,
+            force:                args.force?,
+            quiet:                args.quiet?,
+            skip_cask_deps:       args.skip_cask_deps?,
+            require_sha:          args.cask_require_sha?,
+            upgrade:              upgrade_casks.include?(cask),
+            download_queue:,
+            defer_fetch:          true,
+            installed_on_request:,
           )
         end
-
-        download_queue.fetch(heading: Install.combined_fetch_downloads_heading(
-          formula_names: all_formulae_installer.map { |fi| fi.formula.name },
-          cask_names:    fetch_casks.map(&:full_name),
-        ) || "Fetching dependency downloads")
-        if fetch_casks.any?
-          # Fetching cask dependencies starts a new list of download failures.
-          all_formulae_installer = Install.reject_failed_downloads(all_formulae_installer, download_queue:)
-          Install.fetch_cask_dependencies(prefetched_cask_installers, download_queue:)
-        end
-        # Install everything that did download, rather than aborting the
-        # whole run; the failures above still exit nonzero at the end.
-        all_formulae_installer = Install.reject_failed_downloads(all_formulae_installer, download_queue:)
-        Install::FetchResult.new(
-          formula_installers:           formulae_installer & all_formulae_installer,
-          dependent_formula_installers: dependent_formulae_installer & all_formulae_installer,
-          cask_installers:              prefetched_cask_installers,
-        )
-      ensure
-        download_queue.shutdown
       end
 
       # Install downloaded casks and collect upgrades for the final summary.
@@ -599,6 +510,80 @@ module Homebrew
         installed_or_upgraded_casks
       end
 
+      # Casks resolve from their own taps, so `--cask` needs no core tap.
+      sig { void }
+      def tap_core_for_name_resolution
+        CoreTap.instance.ensure_installed! if Homebrew::EnvConfig.no_install_from_api? && !args.cask?
+      end
+
+      sig { override.void }
+      def run
+        args = self.args
+        named = args.named
+        dry_run = args.dry_run?
+        ask = !args.no_ask? && !dry_run
+
+        if args.env.present?
+          # Can't use `replacement: false` because `install_args` are used by
+          # `build.rb`. Instead, `hide_from_man_page` and don't do anything with
+          # this argument here.
+          # This odisabled should stick around indefinitely.
+          odisabled "`brew install --env`", "`env :std` in specific formula files"
+        end
+
+        # Intelbrew: without the API, names resolve from the core tap, so tap it
+        # before resolving any of them. Since Homebrew PR #24970 the argument
+        # parser no longer loads formulae (which used to tap core early), so a
+        # first install in Git mode otherwise taps core halfway through name
+        # resolution and fails with `No such keg` (d4rkwyng/intelbrew#2).
+        tap_core_for_name_resolution
+
+        unless dry_run
+          named.each { |name| Tap.with_formula_name(name)&.first&.ensure_installed! }
+          Homebrew::Trust.trust_fully_qualified_items!(named, type: args.only_formula_or_cask, ask:)
+        end
+
+        if args.ignore_dependencies?
+          opoo <<~EOS
+            #{Tty.bold}`--ignore-dependencies` is an unsupported Homebrew developer option.#{Tty.reset}
+            Adjust your PATH to put any preferred versions of applications earlier in the
+            PATH rather than using this unsupported option.
+
+          EOS
+        end
+
+        packages_by_type = named.to_formulae_and_casks(method: :bottle, warn: false).partition do
+          it.is_a?(Formula)
+        end
+        formulae, casks = T.cast(packages_by_type, [T::Array[Formula], T::Array[Cask::Cask]])
+        install_packages(formulae, casks, ask:)
+      rescue Homebrew::UntrustedTapError => e
+        raise unless dry_run
+
+        Homebrew::Trust.print_incomplete_plan(named)
+        ofail e.message
+      rescue FormulaUnreadableError, FormulaClassUnavailableError,
+             TapFormulaUnreadableError, TapFormulaClassUnavailableError => e
+        require "utils/backtrace"
+
+        # Need to rescue before `FormulaUnavailableError` (superclass of this)
+        # is handled, as searching for a formula doesn't make sense here (the
+        # formula was found, but there's a problem with its implementation).
+        $stderr.puts Utils::Backtrace.clean(e) if Homebrew::EnvConfig.developer?
+        ofail e.message
+      rescue FormulaOrCaskUnavailableError, Cask::CaskUnavailableError => e
+        Homebrew.failed = true
+
+        # formula name or cask token
+        name = case e
+        when FormulaOrCaskUnavailableError then e.name
+        when Cask::CaskUnavailableError then e.token
+        else T.absurd(e)
+        end
+
+        report_missing_package(name, e)
+      end
+
       # Explain a missing package and suggest matching names where applicable.
       sig { params(name: String, error: Exception).void }
       def report_missing_package(name, error)
@@ -620,6 +605,7 @@ module Homebrew
         # so we might as well return early.
         return if name.include?("/")
 
+        require "deprecate_disable"
         require "search"
 
         package_types = []
@@ -630,30 +616,41 @@ module Homebrew
 
         # Don't treat formula/cask name as a regex
         string_or_regex = name
-        all_formulae, all_casks = Search.search_names(string_or_regex, args)
+        all_formulae, all_casks = Search.search_names(string_or_regex, args, loadable_only: true)
 
         if all_formulae.any?
-          ohai "Formulae", Formatter.columns(all_formulae)
-          first_formula = all_formulae.first.to_s
-          puts <<~EOS
-
-            To install #{first_formula}, run:
-              brew install #{first_formula}
-          EOS
+          print_similar_names("Formulae", all_formulae, "brew install") { |name| Formulary.factory(name) }
         end
         puts if all_formulae.any? && all_casks.any?
         if all_casks.any?
-          ohai "Casks", Formatter.columns(all_casks)
-          first_cask = all_casks.first.to_s
-          puts <<~EOS
-
-            To install #{first_cask}, run:
-              brew install --cask #{first_cask}
-          EOS
+          print_similar_names("Casks", all_casks, "brew install --cask") { |name| Cask::CaskLoader.load(name) }
         end
         return if all_formulae.any? || all_casks.any?
 
         odie "No #{package_types.join(" or ")} found for #{name}."
+      end
+
+      sig {
+        params(title: String, names: T::Array[String], install_command: String,
+               _block: T.proc.params(name: String).returns(T.any(Formula, Cask::Cask))).void
+      }
+      def print_similar_names(title, names, install_command, &_block)
+        # Core packages take precedence over ones in taps.
+        core_names, tap_names = names.partition { |name| name.exclude?("/") }
+        names = core_names + tap_names
+        ohai title, Formatter.columns(names)
+        # The names are styled for a terminal and may carry a status label.
+        first_name = Tty.strip_ansi(names.first.to_s).split.first.to_s
+        package = yield(first_name)
+        # A package that is installed, deprecated, disabled or unable to run here is listed but not suggested.
+        return if package.any_version_installed?(from_tap: true) || package.incompatible?
+        return if DeprecateDisable.type(package)
+
+        puts <<~EOS
+
+          To install #{first_name}, run:
+            #{install_command} #{first_name}
+        EOS
       end
     end
   end

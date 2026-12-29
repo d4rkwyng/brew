@@ -3,16 +3,14 @@
 
 require "rubocops/text"
 
-RSpec.describe RuboCop::Cop::FormulaAuditStrict::Text do
-  subject(:cop) { described_class.new }
-
+RSpec.describe RuboCop::Cop::FormulaAuditStrict::Text, :config do
   context "when auditing formula text in homebrew/core" do
     it %Q(reports an offense if "\#{share}/<formula name>" is present) do
       expect_offense(<<~'RUBY', "/homebrew-core/Formula/foo.rb")
         class Foo < Formula
           def install
             ohai "#{share}/foo"
-                 ^^^^^^^^^^^^^^ FormulaAuditStrict/Text: Use `#{pkgshare}` instead of `#{share}/foo`
+                 ^^^^^^^^^^^^^^ Use `#{pkgshare}` instead of `#{share}/foo`
           end
         end
       RUBY
@@ -21,7 +19,7 @@ RSpec.describe RuboCop::Cop::FormulaAuditStrict::Text do
         class Foo < Formula
           def install
             ohai "#{share}/foo/bar"
-                 ^^^^^^^^^^^^^^^^^^ FormulaAuditStrict/Text: Use `#{pkgshare}` instead of `#{share}/foo`
+                 ^^^^^^^^^^^^^^^^^^ Use `#{pkgshare}` instead of `#{share}/foo`
           end
         end
       RUBY
@@ -30,7 +28,7 @@ RSpec.describe RuboCop::Cop::FormulaAuditStrict::Text do
         class Foolibcxx < Formula
           def install
             ohai "#{share}/foolibc++"
-                 ^^^^^^^^^^^^^^^^^^^^ FormulaAuditStrict/Text: Use `#{pkgshare}` instead of `#{share}/foolibc++`
+                 ^^^^^^^^^^^^^^^^^^^^ Use `#{pkgshare}` instead of `#{share}/foolibc++`
           end
         end
       RUBY
@@ -41,7 +39,7 @@ RSpec.describe RuboCop::Cop::FormulaAuditStrict::Text do
         class Foo < Formula
           def install
             ohai share/"foo"
-                 ^^^^^^^^^^^ FormulaAuditStrict/Text: Use `pkgshare` instead of `share/"foo"`
+                 ^^^^^^^^^^^ Use `pkgshare` instead of `share/"foo"`
           end
         end
       RUBY
@@ -50,7 +48,7 @@ RSpec.describe RuboCop::Cop::FormulaAuditStrict::Text do
         class Foo < Formula
           def install
             ohai share/"foo/bar"
-                 ^^^^^^^^^^^^^^^ FormulaAuditStrict/Text: Use `pkgshare` instead of `share/"foo"`
+                 ^^^^^^^^^^^^^^^ Use `pkgshare` instead of `share/"foo"`
           end
         end
       RUBY
@@ -59,7 +57,7 @@ RSpec.describe RuboCop::Cop::FormulaAuditStrict::Text do
         class Foolibcxx < Formula
           def install
             ohai share/"foolibc++"
-                 ^^^^^^^^^^^^^^^^^ FormulaAuditStrict/Text: Use `pkgshare` instead of `share/"foolibc++"`
+                 ^^^^^^^^^^^^^^^^^ Use `pkgshare` instead of `share/"foolibc++"`
           end
         end
       RUBY
@@ -117,9 +115,9 @@ RSpec.describe RuboCop::Cop::FormulaAuditStrict::Text do
           class Foo < Formula
             test do
               system "#{bin}/foo", "-v"
-                     ^^^^^^^^^^^^ FormulaAuditStrict/Text: Use `bin/"foo"` instead of `"#{bin}/foo"`
+                     ^^^^^^^^^^^^ Use `bin/"foo"` instead of `"#{bin}/foo"`
               system "#{bin}/foo-bar", "-v"
-                     ^^^^^^^^^^^^^^^^ FormulaAuditStrict/Text: Use `bin/"foo-bar"` instead of `"#{bin}/foo-bar"`
+                     ^^^^^^^^^^^^^^^^ Use `bin/"foo-bar"` instead of `"#{bin}/foo-bar"`
             end
           end
         RUBY
@@ -129,6 +127,56 @@ RSpec.describe RuboCop::Cop::FormulaAuditStrict::Text do
             test do
               system bin/"foo", "-v"
               system bin/"foo-bar", "-v"
+            end
+          end
+        RUBY
+      end
+
+      it "keeps the whole command name when `bin` is called with parentheses" do
+        expect_offense(<<~'RUBY', "/homebrew-core/Formula/foo.rb")
+          class Foo < Formula
+            test do
+              system "#{bin()}/foo-bar", "-v"
+                     ^^^^^^^^^^^^^^^^^^ Use `bin/"foo-bar"` instead of `"#{bin()}/foo-bar"`
+            end
+          end
+        RUBY
+
+        expect_correction(<<~RUBY)
+          class Foo < Formula
+            test do
+              system bin/"foo-bar", "-v"
+            end
+          end
+        RUBY
+      end
+
+      it "keeps escaped characters in the command name" do
+        expect_offense(<<~'RUBY', "/homebrew-core/Formula/foo.rb")
+          class Foo < Formula
+            test do
+              system "#{bin}/foo-\"bar\#{baz}", "-v"
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^ Use `bin/"foo-\"bar\#{baz}"` instead of `"#{bin}/foo-\"bar\#{baz}"`
+            end
+          end
+        RUBY
+
+        expect_correction(<<~'RUBY')
+          class Foo < Formula
+            test do
+              system bin/"foo-\"bar\#{baz}", "-v"
+            end
+          end
+        RUBY
+      end
+
+      it "does not report an offense for a heredoc" do
+        expect_no_offenses(<<~'RUBY', "/homebrew-core/Formula/foo.rb")
+          class Foo < Formula
+            test do
+              system <<~EOS
+                #{bin}/foo
+              EOS
             end
           end
         RUBY

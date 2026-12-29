@@ -5,7 +5,7 @@ require "digest"
 require "extend/object/deep_dup"
 require "env_config"
 require "json"
-require "sandbox"
+autoload :Sandbox, "sandbox"
 require "tmpdir"
 require "utils/output"
 
@@ -236,7 +236,7 @@ module Cask
         # profile, instead of forwarding command input and output through files.
         sandbox_root = HOMEBREW_PREFIX/"var/homebrew/sandbox"
         sandbox_root.mkpath
-        Dir.mktmpdir("cask-", sandbox_root) do |temporary_directory|
+        Dir.mktmpdir("cask-", sandbox_root.to_s) do |temporary_directory|
           temporary_path = Pathname(temporary_directory)
           home = temporary_path/"home"
           home.mkpath

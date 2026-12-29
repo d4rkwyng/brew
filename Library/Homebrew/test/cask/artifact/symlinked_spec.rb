@@ -5,9 +5,9 @@ RSpec.describe Cask::Artifact::Symlinked, :cask do
   # Test the formula conflict detection functionality that applies to all symlinked artifacts
   describe "#conflicting_formula" do
     let(:cask) do
-      Cask::CaskLoader.from_path(cask_path("with-binary")).tap do |cask|
-        InstallHelper.install_without_artifacts(cask)
-      end
+      cask = Cask::CaskLoader.from_path(cask_path("with-binary"))
+      InstallHelper.install_without_artifacts(cask)
+      cask
     end
 
     let(:binary_artifact) { cask.artifacts.find { |a| a.is_a?(Cask::Artifact::Binary) } }
@@ -39,8 +39,9 @@ RSpec.describe Cask::Artifact::Symlinked, :cask do
           Warning: It seems there is already a Binary at '#{target_path}' from formula with-binary; skipping link.
         EOS
 
-        expect { binary_artifact.install_phase(command: NeverSudoSystemCommand, force: false) }
-          .to output(stderr).to_stderr
+        expect do
+          binary_artifact.install_phase(command: NeverSudoSystemCommand, force: false)
+        end.to output(stderr).to_stderr
 
         expect(target_path).to be_a_symlink
         expect(target_path.readlink).to eq(formula_binary_path)

@@ -6,7 +6,7 @@ require "rubocops/shared/install_steps_helper"
 module RuboCop
   module Cop
     module Cask
-      # This cop checks declarative install step usage.
+      # Checks declarative install step usage.
       class InstallSteps < Base
         extend AutoCorrector
         include CaskHelp
@@ -98,11 +98,11 @@ module RuboCop
                                                  permission_actions:  true)
           return false if step_lines.blank?
 
-          add_offense(block_node.source_range,
+          add_offense(block_node,
                       message: format(SIMPLE_STEP_CONVERSION_MSG, steps_block:)) do |corrector|
             corrector.replace(
-              block_node.source_range,
-              install_steps_block_source(steps_block, step_lines, block_node.source_range.column),
+              block_node,
+              install_steps_block_source(steps_block, step_lines, node_range(block_node).column),
             )
           end
           true
@@ -110,7 +110,7 @@ module RuboCop
 
         sig { params(body_node: T.nilable(RuboCop::AST::Node)).returns(T.nilable(T::Array[String])) }
         def keychain_certificate_step_lines(body_node)
-          direct_nodes = direct_install_step_nodes(body_node)
+          direct_nodes = body_children(body_node)
           return fingerprint_keychain_step_lines(direct_nodes) if direct_nodes.length == 7
 
           if (name_node = keychain_delete_sequence_name(direct_nodes))&.str_type?
@@ -123,7 +123,7 @@ module RuboCop
           block_node = T.cast(body_node, RuboCop::AST::BlockNode)
           send_node = block_node.send_node
           names_node = send_node.receiver
-          return if send_node.method_name != :each || send_node.arguments.present? || !names_node&.array_type?
+          return if !send_node.method?(:each) || send_node.arguments.present? || !names_node&.array_type?
 
           block_arguments = block_node.arguments.children
           return if block_arguments.length != 1 || block_arguments.first&.children != [:cert_name]
@@ -131,7 +131,7 @@ module RuboCop
           name_nodes = names_node.child_nodes
           return unless name_nodes.all?(&:str_type?)
 
-          sequence_name_node = keychain_delete_sequence_name(direct_install_step_nodes(block_node.body))
+          sequence_name_node = keychain_delete_sequence_name(body_children(block_node.body))
           return unless sequence_name_node&.lvar_type?
           return if sequence_name_node.children != [:cert_name]
 
@@ -190,7 +190,7 @@ module RuboCop
           return unless command_node.send_type?
 
           command = T.cast(command_node, RuboCop::AST::SendNode)
-          return if command.receiver || command.method_name != :system_command || command.arguments.length != 2
+          return if command.receiver || !command.method?(:system_command) || command.arguments.length != 2
           return unless command.arguments.fetch(0).str_type?
           return if T.cast(command.arguments.fetch(0), RuboCop::AST::StrNode).str_content != "/usr/bin/security"
 
@@ -199,7 +199,7 @@ module RuboCop
 
           pairs = T.cast(options, RuboCop::AST::HashNode).pairs
           return if pairs.length != 2 || pairs.any? { |pair| !pair.key.sym_type? }
-          return if pairs.map { |pair| pair.key.value } != [:args, :sudo]
+          return if pairs.map { |pair| symbol_key(pair) } != [:args, :sudo]
           return unless pairs.fetch(1).value.true_type?
 
           arguments = pairs.fetch(0).value
@@ -228,11 +228,11 @@ module RuboCop
           return unless expand_node&.send_type?
 
           expand = T.cast(expand_node, RuboCop::AST::SendNode)
-          return if expand.method_name != :expand_path || expand.arguments.present?
+          return if !expand.method?(:expand_path) || expand.arguments.present?
           return unless expand.receiver&.send_type?
 
           pathname = T.cast(expand.receiver, RuboCop::AST::SendNode)
-          return if pathname.receiver || pathname.method_name != :Pathname || pathname.arguments.length != 1
+          return if pathname.receiver || !pathname.method?(:Pathname) || pathname.arguments.length != 1
 
           path = pathname.arguments.fetch(0)
           path if path.str_type?

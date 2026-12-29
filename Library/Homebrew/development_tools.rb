@@ -53,6 +53,50 @@ class DevelopmentTools
       "Checksums will still be verified."
   end
 
+  sig { returns(T::Boolean) }
+  def self.needs_build_formulae?
+    needs_libc_formula? || needs_compiler_formula?
+  end
+
+  sig { returns(T::Boolean) }
+  def self.needs_libc_formula?
+    false
+  end
+
+  sig { returns(T::Boolean) }
+  def self.needs_compiler_formula?
+    false
+  end
+
+  sig { returns(T::Boolean) }
+  def self.curl_handles_most_https_certificates?
+    true
+  end
+
+  sig { returns(T::Boolean) }
+  def self.ca_file_substitution_required?
+    ENV["HOMEBREW_FORCE_BREWED_CA_CERTIFICATES"].present? &&
+      !(HOMEBREW_PREFIX/"etc/ca-certificates/cert.pem").exist?
+  end
+
+  sig { returns(T::Boolean) }
+  def self.curl_substitution_required?
+    return false if curl_handles_most_https_certificates? || HOMEBREW_BREWED_CURL_PATH.exist?
+
+    require "utils/curl"
+
+    Utils::Curl.curl_version < Version.new(ENV.fetch("HOMEBREW_MINIMUM_CURL_VERSION"))
+  end
+
+  sig { returns(T::Hash[String, T.nilable(String)]) }
+  def self.build_system_info
+    {
+      "os"         => HOMEBREW_SYSTEM,
+      "os_version" => OS_VERSION,
+      "cpu_family" => Hardware::CPU.family.to_s,
+    }
+  end
+
   # Get the default C compiler.
   #
   # @api public
@@ -165,50 +209,6 @@ class DevelopmentTools
     @clang_build_version = T.let(nil, T.nilable(Version))
     @llvm_clang_version = T.let(nil, T.nilable(Version))
     @gcc_version = T.let({}, T.nilable(T::Hash[String, Version]))
-  end
-
-  sig { returns(T::Boolean) }
-  def self.needs_build_formulae?
-    needs_libc_formula? || needs_compiler_formula?
-  end
-
-  sig { returns(T::Boolean) }
-  def self.needs_libc_formula?
-    false
-  end
-
-  sig { returns(T::Boolean) }
-  def self.needs_compiler_formula?
-    false
-  end
-
-  sig { returns(T::Boolean) }
-  def self.curl_handles_most_https_certificates?
-    true
-  end
-
-  sig { returns(T::Boolean) }
-  def self.ca_file_substitution_required?
-    ENV["HOMEBREW_FORCE_BREWED_CA_CERTIFICATES"].present? &&
-      !(HOMEBREW_PREFIX/"etc/ca-certificates/cert.pem").exist?
-  end
-
-  sig { returns(T::Boolean) }
-  def self.curl_substitution_required?
-    return false if curl_handles_most_https_certificates? || HOMEBREW_BREWED_CURL_PATH.exist?
-
-    require "utils/curl"
-
-    Utils::Curl.curl_version < Version.new(ENV.fetch("HOMEBREW_MINIMUM_CURL_VERSION"))
-  end
-
-  sig { returns(T::Hash[String, T.nilable(String)]) }
-  def self.build_system_info
-    {
-      "os"         => HOMEBREW_SYSTEM,
-      "os_version" => OS_VERSION,
-      "cpu_family" => Hardware::CPU.family.to_s,
-    }
   end
 end
 

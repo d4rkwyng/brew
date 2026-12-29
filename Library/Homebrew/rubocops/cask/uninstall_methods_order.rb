@@ -6,7 +6,7 @@ require "rubocops/shared/helper_functions"
 module RuboCop
   module Cop
     module Cask
-      # This cop checks for the correct order of methods within the
+      # Checks for the correct order of methods within the
       # 'uninstall' and 'zap' stanzas and validates related metadata.
       class UninstallMethodsOrder < Base
         extend AutoCorrector
@@ -23,11 +23,13 @@ module RuboCop
 
         PARTIAL_METADATA_MSG = "`on_upgrade` lists %<symbols>s without matching `uninstall` directives"
 
+        # Cask DSL calls have no receiver, so they are never `csend` nodes.
+        # rubocop:disable InternalAffairs/OnSendWithoutOnCSend
         sig { params(node: AST::SendNode).void }
         def on_send(node)
           return unless [:zap, :uninstall].include?(node.method_name)
 
-          hash_node = node.arguments.first
+          hash_node = node.first_argument
           return unless hash_node.is_a?(AST::HashNode)
 
           comments = processed_source.comments
@@ -44,19 +46,20 @@ module RuboCop
             next if method == expected_order[index]
 
             add_offense(method, message: format(MSG, method: method.children.first)) do |corrector|
-              ordered_pairs = expected_order.map do |expected_method|
+              ordered_pairs = expected_order.filter_map do |expected_method|
                 hash_node.pairs.find { |pair| pair.key == expected_method }
               end
 
               indentation = " " * (start_column(method) - line_start_column(method))
               new_code = build_uninstall_body(ordered_pairs, comments, indentation)
 
-              corrector.replace(hash_node.source_range, new_code)
+              corrector.replace(hash_node, new_code)
             end
           end
 
           check_metadata(hash_node, comments)
         end
+        # rubocop:enable InternalAffairs/OnSendWithoutOnCSend
 
         private
 
@@ -67,7 +70,7 @@ module RuboCop
           ).void
         }
         def check_metadata(hash_node, comments)
-          on_upgrade_pair = hash_node.pairs.find { |p| p.key.value == :on_upgrade }
+          on_upgrade_pair = hash_node.pairs.find { |p| symbol_key(p) == :on_upgrade }
           return unless on_upgrade_pair
 
           on_upgrade_value = on_upgrade_pair.value
@@ -86,7 +89,7 @@ module RuboCop
           end
 
           available = []
-          available << :signal if hash_node.pairs.any? { |p| p.key.value == :signal }
+          available << :signal if hash_node.pairs.any? { |p| symbol_key(p) == :signal }
 
           valid_syms   = requested & available
           invalid_syms = requested - available
@@ -126,7 +129,7 @@ module RuboCop
             indentation = " " * (start_column(first_pair.key) - line_start_column(first_pair.key))
 
             new_code = build_uninstall_body(remaining_pairs, comments, indentation)
-            corrector.replace(hash_node.source_range, new_code)
+            corrector.replace(hash_node, new_code)
           end
         end
 

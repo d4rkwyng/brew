@@ -38,6 +38,102 @@ class Pathname
     Pathname.prepend(WriteMkpathExtension)
   end
 
+  # Extended to support common double extensions.
+  #
+  # @api public
+  sig { returns(String) }
+  def extname
+    basename = File.basename(self)
+
+    bottle_ext, = HOMEBREW_BOTTLES_EXTNAME_REGEX.match(basename).to_a
+    return bottle_ext if bottle_ext
+
+    archive_ext = basename[/(\.(?:tar|cpio|pax)\.(?:gz|bz2|lz|xz|zst|Z))\Z/, 1]
+    return archive_ext if archive_ext
+
+    # Don't treat version numbers as extname.
+    return "" if basename.match?(/\b\d+\.\d+[^.]*\Z/) && !basename.end_with?(".7z")
+
+    File.extname(basename)
+  end
+
+  # For filetypes we support, returns basename without extension.
+  #
+  # @api public
+  sig { returns(String) }
+  def stem
+    File.basename(self, extname)
+  end
+
+  sig { returns(Version) }
+  def version
+    require "version"
+    Version.parse(basename)
+  end
+
+  sig { returns(T::Boolean) }
+  def text_executable?
+    Utils::Output.odeprecated "Pathname#text_executable?", "Utils::Path.text_executable?"
+    Utils::Path.text_executable?(self)
+  end
+
+  # Change to this directory, optionally executing the given block.
+  #
+  # @api public
+  sig {
+    type_parameters(:U).params(
+      _block: T.proc.params(path: Pathname).returns(T.type_parameter(:U)),
+    ).returns(T.type_parameter(:U))
+  }
+  def cd(&_block)
+    Dir.chdir(self) { yield self }
+  end
+
+  # Get all sub-directories of this directory.
+  #
+  # @api public
+  sig { returns(T::Array[Pathname]) }
+  def subdirs
+    children.select(&:directory?)
+  end
+
+  sig { returns(Pathname) }
+  def resolved_path
+    Utils::Output.odeprecated "Pathname#resolved_path", "Utils::Path.resolved_path"
+    Utils::Path.resolved_path(self)
+  end
+
+  sig { returns(T::Boolean) }
+  def resolved_path_exists?
+    Utils::Output.odeprecated "Pathname#resolved_path_exists?", "Utils::Path.resolved_path_exists?"
+    Utils::Path.resolved_path_exists?(self)
+  end
+
+  sig { returns(T::Boolean) }
+  def binary_executable?
+    false
+  end
+
+  sig { returns(T::Boolean) }
+  def mach_o_bundle?
+    false
+  end
+
+  sig { returns(T::Boolean) }
+  def dylib?
+    false
+  end
+
+  sig { params(_wanted_arch: Symbol).returns(T::Boolean) }
+  def arch_compatible?(_wanted_arch)
+    true
+  end
+
+  sig { returns(T::Array[String]) }
+  def rpaths
+    []
+  end
+
   # Moves a file from the original location to the {Pathname}'s.
   #
   # @api public
@@ -94,170 +190,6 @@ class Pathname
     end
   end
 
-  # Only appends to a file that is already created.
-  #
-  # @api public
-  sig { params(content: String, open_args: T.anything).void }
-  def append_lines(content, **open_args)
-    raise "Cannot append file that doesn't exist: #{self}" unless exist?
-
-    File.open(self, "a", **open_args) { |f| f.puts(content) }
-  end
-
-  # Write to a file atomically.
-  #
-  # NOTE: This always overwrites.
-  #
-  # @api public
-  sig { params(content: String).void }
-  def atomic_write(content)
-    require "extend/file/atomic"
-
-    old_stat = stat if exist?
-    File.atomic_write(self) do |file|
-      file.write(content)
-    end
-
-    return unless old_stat
-
-    # Try to restore original file's permissions separately
-    # atomic_write does it itself, but it actually erases
-    # them if chown fails
-    begin
-      # Set correct permissions on new file
-      chown(old_stat.uid, nil)
-      chown(nil, old_stat.gid)
-    rescue Errno::EPERM, Errno::EACCES
-      # Changing file ownership failed, moving on.
-      nil
-    end
-
-    begin
-      # This operation will affect filesystem ACL's
-      chmod(old_stat.mode)
-    rescue Errno::EPERM, Errno::EACCES
-      # Changing file permissions failed, moving on.
-      nil
-    end
-  end
-
-  sig {
-    params(pattern: T.any(Pathname, String, Regexp), replacement: T.any(Pathname, String),
-           block: T.nilable(T.proc.params(src: Pathname, dst: Pathname).returns(Pathname))).void
-  }
-  def cp_path_sub(pattern, replacement, &block)
-    Utils::Output.odeprecated "Pathname#cp_path_sub", "Utils::Path.cp_path_sub"
-    Utils::Path.cp_path_sub(self, pattern, replacement, &block)
-  end
-
-  # Extended to support common double extensions.
-  #
-  # @api public
-  sig { returns(String) }
-  def extname
-    basename = File.basename(self)
-
-    bottle_ext, = HOMEBREW_BOTTLES_EXTNAME_REGEX.match(basename).to_a
-    return bottle_ext if bottle_ext
-
-    archive_ext = basename[/(\.(?:tar|cpio|pax)\.(?:gz|bz2|lz|xz|zst|Z))\Z/, 1]
-    return archive_ext if archive_ext
-
-    # Don't treat version numbers as extname.
-    return "" if basename.match?(/\b\d+\.\d+[^.]*\Z/) && !basename.end_with?(".7z")
-
-    File.extname(basename)
-  end
-
-  # For filetypes we support, returns basename without extension.
-  #
-  # @api public
-  sig { returns(String) }
-  def stem
-    File.basename(self, extname)
-  end
-
-  sig { returns(T::Boolean) }
-  def rmdir_if_possible
-    Utils::Output.odeprecated "Pathname#rmdir_if_possible", "Utils::Path.rmdir_if_possible"
-    Utils::Path.rmdir_if_possible(self)
-  end
-
-  sig { returns(Version) }
-  def version
-    require "version"
-    Version.parse(basename)
-  end
-
-  sig { returns(T::Boolean) }
-  def text_executable?
-    Utils::Output.odeprecated "Pathname#text_executable?", "Utils::Path.text_executable?"
-    Utils::Path.text_executable?(self)
-  end
-
-  sig { returns(String) }
-  def sha256
-    require "digest/sha2"
-    # In integration tests only, raise when an unchanged file is rehashed
-    # without the digest cache being involved.
-    ::Downloadable::VerificationCache.check_repeated_hashing(self) if defined?(::Downloadable::VerificationCache)
-    Digest::SHA256.file(self).hexdigest
-  end
-
-  sig { params(expected: T.nilable(Checksum)).void }
-  def verify_checksum(expected)
-    raise ChecksumMissingError if expected.blank?
-
-    actual = Checksum.new(sha256.downcase)
-    raise ChecksumMismatchError.new(self, expected, actual) if expected != actual
-  end
-
-  alias to_str to_s
-
-  # Change to this directory, optionally executing the given block.
-  #
-  # @api public
-  sig {
-    type_parameters(:U).params(
-      _block: T.proc.params(path: Pathname).returns(T.type_parameter(:U)),
-    ).returns(T.type_parameter(:U))
-  }
-  def cd(&_block)
-    Dir.chdir(self) { yield self }
-  end
-
-  # Get all sub-directories of this directory.
-  #
-  # @api public
-  sig { returns(T::Array[Pathname]) }
-  def subdirs
-    children.select(&:directory?)
-  end
-
-  sig { returns(Pathname) }
-  def resolved_path
-    Utils::Output.odeprecated "Pathname#resolved_path", "Utils::Path.resolved_path"
-    Utils::Path.resolved_path(self)
-  end
-
-  sig { returns(T::Boolean) }
-  def resolved_path_exists?
-    Utils::Output.odeprecated "Pathname#resolved_path_exists?", "Utils::Path.resolved_path_exists?"
-    Utils::Path.resolved_path_exists?(self)
-  end
-
-  sig { params(src: Pathname).void }
-  def make_relative_symlink(src)
-    dirname.mkpath
-    File.symlink(Utils::Path.relative_path_from(src, dirname), self)
-  end
-
-  sig { params(block: T.proc.void).void }
-  def ensure_writable(&block)
-    Utils::Output.odeprecated "Pathname#ensure_writable", "Utils::Path.ensure_writable"
-    Utils::Path.ensure_writable(self, &block)
-  end
-
   sig { void }
   def install_info
     Utils::Output.odeprecated "Pathname#install_info", "Utils::Path.install_info"
@@ -268,6 +200,26 @@ class Pathname
   def uninstall_info
     Utils::Output.odeprecated "Pathname#uninstall_info", "Utils::Path.uninstall_info"
     Utils::Path.uninstall_info(self)
+  end
+
+  sig { params(from: T.any(String, Pathname)).void }
+  def install_metafiles(from = Pathname.pwd)
+    require "metafiles"
+
+    Pathname(from).children.each do |p|
+      next if p.directory?
+      next if File.empty?(p)
+      next unless Metafiles.copy?(p.basename.to_s)
+
+      # Some software symlinks these files (see help2man.rb)
+      filename = Utils::Path.resolved_path(p)
+      # Some software links metafiles together, so by the time we iterate to one of them
+      # we may have already moved it. libxml2's COPYING and Copyright are affected by this.
+      next unless filename.exist?
+
+      filename.chmod 0644
+      install(filename)
+    end
   end
 
   # Writes an exec script in this folder for each target pathname.
@@ -366,49 +318,97 @@ class Pathname
     EOS
   end
 
-  sig { params(from: T.any(String, Pathname)).void }
-  def install_metafiles(from = Pathname.pwd)
-    require "metafiles"
+  # Only appends to a file that is already created.
+  #
+  # @api public
+  sig { params(content: String, open_args: T.anything).void }
+  def append_lines(content, **open_args)
+    raise "Cannot append file that doesn't exist: #{self}" unless exist?
 
-    Pathname(from).children.each do |p|
-      next if p.directory?
-      next if File.empty?(p)
-      next unless Metafiles.copy?(p.basename.to_s)
+    File.open(self, "a", **open_args) { |f| f.puts(content) }
+  end
 
-      # Some software symlinks these files (see help2man.rb)
-      filename = Utils::Path.resolved_path(p)
-      # Some software links metafiles together, so by the time we iterate to one of them
-      # we may have already moved it. libxml2's COPYING and Copyright are affected by this.
-      next unless filename.exist?
+  # Write to a file atomically.
+  #
+  # NOTE: This always overwrites.
+  #
+  # @api public
+  sig { params(content: String).void }
+  def atomic_write(content)
+    require "extend/file/atomic"
 
-      filename.chmod 0644
-      install(filename)
+    old_stat = stat if exist?
+    File.atomic_write(self) do |file|
+      file.write(content)
+    end
+
+    return unless old_stat
+
+    # Try to restore original file's permissions separately
+    # atomic_write does it itself, but it actually erases
+    # them if chown fails
+    begin
+      # Set correct permissions on new file
+      chown(old_stat.uid, nil)
+      chown(nil, old_stat.gid)
+    rescue Errno::EPERM, Errno::EACCES
+      # Changing file ownership failed, moving on.
+      nil
+    end
+
+    begin
+      # This operation will affect filesystem ACL's
+      chmod(old_stat.mode)
+    rescue Errno::EPERM, Errno::EACCES
+      # Changing file permissions failed, moving on.
+      nil
     end
   end
 
-  sig { returns(T::Boolean) }
-  def binary_executable?
-    false
+  sig {
+    params(pattern: T.any(Pathname, String, Regexp), replacement: T.any(Pathname, String),
+           block: T.nilable(T.proc.params(src: Pathname, dst: Pathname).returns(Pathname))).void
+  }
+  def cp_path_sub(pattern, replacement, &block)
+    Utils::Output.odeprecated "Pathname#cp_path_sub", "Utils::Path.cp_path_sub"
+    Utils::Path.cp_path_sub(self, pattern, replacement, &block)
   end
 
   sig { returns(T::Boolean) }
-  def mach_o_bundle?
-    false
+  def rmdir_if_possible
+    Utils::Output.odeprecated "Pathname#rmdir_if_possible", "Utils::Path.rmdir_if_possible"
+    Utils::Path.rmdir_if_possible(self)
   end
 
-  sig { returns(T::Boolean) }
-  def dylib?
-    false
+  sig { returns(String) }
+  def sha256
+    require "digest/sha2"
+    # In integration tests only, raise when an unchanged file is rehashed
+    # without the digest cache being involved.
+    ::Downloadable::VerificationCache.check_repeated_hashing(self) if defined?(::Downloadable::VerificationCache)
+    Digest::SHA256.file(self).hexdigest
   end
 
-  sig { params(_wanted_arch: Symbol).returns(T::Boolean) }
-  def arch_compatible?(_wanted_arch)
-    true
+  sig { params(expected: T.nilable(Checksum)).void }
+  def verify_checksum(expected)
+    raise ChecksumMissingError if expected.blank?
+
+    actual = Checksum.new(sha256.downcase)
+    raise ChecksumMismatchError.new(self, expected, actual) if expected != actual
   end
 
-  sig { returns(T::Array[String]) }
-  def rpaths
-    []
+  alias to_str to_s
+
+  sig { params(src: Pathname).void }
+  def make_relative_symlink(src)
+    dirname.mkpath
+    File.symlink(Utils::Path.relative_path_from(src, dirname), self)
+  end
+
+  sig { params(block: T.proc.void).void }
+  def ensure_writable(&block)
+    Utils::Output.odeprecated "Pathname#ensure_writable", "Utils::Path.ensure_writable"
+    Utils::Path.ensure_writable(self, &block)
   end
 
   private
@@ -448,6 +448,7 @@ class Pathname
     FileUtils.ln_sf(src.relative_path_from(dstdir), dstdir/new_basename)
   end
 end
+
 # rubocop:enable Style/OneClassPerFile
 #
 require "extend/os/pathname"

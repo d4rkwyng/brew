@@ -146,7 +146,7 @@ RSpec.describe Homebrew::Completions do
         setup_completions external: true
         delete_completions_setting setting: :completionsmessageshown
 
-        message = /Homebrew completions for external commands are unlinked by default!/
+        message = /Homebrew completions for external commands are unlinked by default\./
         expect { described_class.show_completions_message_if_needed }
           .to output(message).to_stdout
       end
@@ -281,22 +281,19 @@ RSpec.describe Homebrew::Completions do
         options = described_class.command_options("upgrade")
         expect(options["--verbose"]).to eq "Print the verification and post-install steps."
       end
-    end
 
-    describe ".command_options with nested subcommands" do
-      before { stub_nested_completion_command(nested_completion_command, nested_completion_subcommands) }
+      it "returns options for a nested subcommand", :aggregate_failures do
+        stub_nested_completion_command(nested_completion_command, nested_completion_subcommands)
 
-      let(:root_options) { described_class.command_options(nested_completion_command) }
+        root_options = described_class.command_options(nested_completion_command)
+        info_options = described_class.command_options(nested_completion_command, subcommand: "info")
+        start_options = described_class.command_options(nested_completion_command, subcommand: "start")
 
-      let(:info_options) { described_class.command_options(nested_completion_command, subcommand: "info") }
-
-      let(:start_options) { described_class.command_options(nested_completion_command, subcommand: "start") }
-
-      it "keeps options scoped to each subcommand", :aggregate_failures do
-        expect([root_options, info_options,
-                start_options]).to match([include("--global"), include("--json"), include("--file")])
+        expect(root_options).to include("--global")
         expect(root_options).not_to include("--all")
+        expect(info_options).to include("--json")
         expect(info_options).not_to include("--file")
+        expect(start_options).to include("--file")
         expect(start_options).not_to include("--json")
       end
     end
@@ -599,7 +596,7 @@ RSpec.describe Homebrew::Completions do
           "__brew_internal_commands() {",
           "    'install:Install a formula or cask'",
           a_string_matching(/^    'missing:Check the given formula kegs and cask installations for .*'$/),
-          a_string_matching(/^    'update:Fetch the newest version of Homebrew and all formulae from GitHub .*'$/),
+          a_string_matching(/^    'update:Update Homebrew, refresh formula and cask data .*'$/),
           "_brew_install() {",
           "_brew_missing() {",
           "_brew_update() {",
@@ -644,7 +641,7 @@ RSpec.describe Homebrew::Completions do
       it "returns appropriate completion for a shell command" do
         completion = described_class.generate_fish_subcommand_completion("update")
         expect(completion).to eq <<~COMPLETION
-          __fish_brew_complete_cmd 'update' 'Fetch the newest version of Homebrew and all formulae from GitHub using `git`(1) and perform any necessary migrations'
+          __fish_brew_complete_cmd 'update' 'Update Homebrew, refresh formula and cask data and run any required migrations'
           __fish_brew_complete_arg 'update' -l auto-update -d 'Run on auto-updates (e.g. before `brew install`). Skips some slower steps'
           __fish_brew_complete_arg 'update' -l debug -d 'Display a trace of all shell commands as they are executed'
           __fish_brew_complete_arg 'update' -l force -d 'Always do a slower, full update check (even if unnecessary)'
@@ -704,7 +701,7 @@ RSpec.describe Homebrew::Completions do
         expect(file).to match(/^function __fish_brew_complete_cmd/)
         expect(file).to match(/^__fish_brew_complete_cmd 'install' 'Install a formula or cask'$/)
         expect(file).to match(/^__fish_brew_complete_cmd 'missing' 'Check the given formula kegs and cask .*'$/)
-        expect(file).to match(/^__fish_brew_complete_cmd 'update' 'Fetch the newest version of Homebrew .*'$/)
+        expect(file).to match(/^__fish_brew_complete_cmd 'update' 'Update Homebrew, refresh formula .*'$/)
       end
     end
 

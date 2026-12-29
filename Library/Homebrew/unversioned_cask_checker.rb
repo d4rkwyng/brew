@@ -28,6 +28,105 @@ module Homebrew
       @installer ||= T.let(Cask::Installer.new(cask, verify_download_integrity: false), T.nilable(Cask::Installer))
     end
 
+    sig { returns(T::Hash[String, BundleVersion]) }
+    def all_versions
+      versions = {}
+
+      parse_info_plist = proc do |info_plist_path|
+        plist = system_command!("plutil", args: ["-convert", "xml1", "-o", "-", info_plist_path]).plist
+
+        id = plist["CFBundleIdentifier"]
+        version = BundleVersion.from_info_plist_content(plist)
+
+        versions[id] = version if id && version
+      end
+
+      Dir.mktmpdir("cask-checker", HOMEBREW_TEMP) do |dir|
+        dir = Pathname(dir)
+
+        installer.extract_primary_container(to: dir)
+        installer.process_rename_operations(target_dir: dir)
+
+        info_plist_paths = [
+          *apps,
+          *keyboard_layouts,
+          *mdimporters,
+          *colorpickers,
+          *dictionaries,
+          *qlplugins,
+          *installers,
+          *screen_savers,
+        ].flat_map do |artifact|
+          sources = if artifact.is_a?(Cask::Artifact::Installer)
+            # Installers are sometimes contained within an `.app`, so try both.
+            installer_path = artifact.path
+            installer_path.ascend
+                          .select { |path| path == installer_path || path.extname == ".app" }
+                          .sort
+          else
+            [artifact.source.basename]
+          end
+
+          sources.flat_map do |source|
+            top_level_info_plists(Pathname.glob(dir/"**"/source/"Contents"/"Info.plist")).sort
+          end
+        end
+
+        info_plist_paths.each(&parse_info_plist)
+
+        pkg_paths = pkgs.flat_map { |pkg| Pathname.glob(dir/"**"/pkg.path.basename).sort }
+        pkg_paths = Pathname.glob(dir/"**"/"*.pkg").sort if pkg_paths.empty?
+
+        pkg_paths.each do |pkg_path|
+          with_expanded_pkg(pkg_path, dir) do |extract_dir|
+            top_level_info_plists(Pathname.glob(extract_dir/"**/Contents/Info.plist")).each(&parse_info_plist)
+          end
+        end
+
+        nil
+      end
+
+      versions
+    end
+
+    sig { returns(T.nilable(String)) }
+    def guess_cask_version
+      if apps.empty? && pkgs.empty? && qlplugins.empty?
+        opoo "Cask #{cask} does not contain any apps, qlplugins or PKG installers."
+        return
+      end
+
+      Dir.mktmpdir("cask-checker", HOMEBREW_TEMP) do |dir|
+        dir = Pathname(dir)
+
+        installer.then do |i|
+          i.extract_primary_container(to: dir)
+        rescue ErrorDuringExecution => e
+          onoe e
+          return nil
+        end
+
+        info_plist_paths = apps.flat_map do |app|
+          top_level_info_plists(Pathname.glob(dir/"**"/app.source.basename/"Contents"/"Info.plist")).sort
+        end
+
+        info_plist_paths.each do |info_plist_path|
+          if (version = BundleVersion.from_info_plist(info_plist_path))
+            return version.nice_version
+          end
+        end
+
+        pkgs.each do |pkg|
+          Pathname.glob(dir/"**"/pkg.path.basename).sort.each do |pkg_path|
+            version = guess_pkg_version(pkg_path, dir)
+            return version if version
+          end
+        end
+
+        nil
+      end
+    end
+
     sig { returns(T::Array[Cask::Artifact::App]) }
     def apps
       @apps ||= T.let(@cask.artifacts.grep(Cask::Artifact::App), T.nilable(T::Array[Cask::Artifact::App]))
@@ -107,170 +206,74 @@ module Homebrew
       end
     end
 
-    sig { returns(T::Hash[String, BundleVersion]) }
-    def all_versions
-      versions = {}
+    private
 
-      parse_info_plist = proc do |info_plist_path|
-        plist = system_command!("plutil", args: ["-convert", "xml1", "-o", "-", info_plist_path]).plist
+    sig { params(pkg_path: Pathname, dir: Pathname).returns(T.nilable(String)) }
+    def guess_pkg_version(pkg_path, dir)
+      packages =
+        system_command!("installer", args: ["-plist", "-pkginfo", "-pkg", pkg_path])
+        .plist
+        .map { |package| package.fetch("Package") }
 
-        id = plist["CFBundleIdentifier"]
-        version = BundleVersion.from_info_plist_content(plist)
+      with_expanded_pkg(pkg_path, dir, ignore_errors: true) do |extract_dir|
+        top_level_info_plist_paths = top_level_info_plists(Pathname.glob(extract_dir/"**/Contents/Info.plist"))
 
-        versions[id] = version if id && version
-      end
+        versions = top_level_info_plist_paths.filter_map { |path| BundleVersion.from_info_plist(path)&.nice_version }
+        return versions.first if versions.uniq.one?
 
-      Dir.mktmpdir("cask-checker", HOMEBREW_TEMP) do |dir|
-        dir = Pathname(dir)
-
-        installer.extract_primary_container(to: dir)
-        installer.process_rename_operations(target_dir: dir)
-
-        info_plist_paths = [
-          *apps,
-          *keyboard_layouts,
-          *mdimporters,
-          *colorpickers,
-          *dictionaries,
-          *qlplugins,
-          *installers,
-          *screen_savers,
-        ].flat_map do |artifact|
-          sources = if artifact.is_a?(Cask::Artifact::Installer)
-            # Installers are sometimes contained within an `.app`, so try both.
-            installer_path = artifact.path
-            installer_path.ascend
-                          .select { |path| path == installer_path || path.extname == ".app" }
-                          .sort
-          else
-            [artifact.source.basename]
-          end
-
-          sources.flat_map do |source|
-            top_level_info_plists(Pathname.glob(dir/"**"/source/"Contents"/"Info.plist")).sort
-          end
-        end
-
-        info_plist_paths.each(&parse_info_plist)
-
-        pkg_paths = pkgs.flat_map { |pkg| Pathname.glob(dir/"**"/pkg.path.basename).sort }
-        pkg_paths = Pathname.glob(dir/"**"/"*.pkg").sort if pkg_paths.empty?
-
-        pkg_paths.each do |pkg_path|
-          Dir.mktmpdir("cask-checker", HOMEBREW_TEMP) do |extract_dir|
-            extract_dir = Pathname(extract_dir)
-            FileUtils.rmdir extract_dir
-
-            Sandbox.capture("pkgutil", args: ["--expand-full", pkg_path, extract_dir],
-                                       read_paths: [dir], write_paths: [extract_dir])
-
-            top_level_info_plist_paths = top_level_info_plists(Pathname.glob(extract_dir/"**/Contents/Info.plist"))
-
-            top_level_info_plist_paths.each(&parse_info_plist)
-          ensure
-            extract_dir = Pathname(extract_dir)
-            Cask::Utils.gain_permissions_remove(extract_dir)
-            extract_dir.mkpath
-          end
-        end
-
-        nil
-      end
-
-      versions
-    end
-
-    sig { returns(T.nilable(String)) }
-    def guess_cask_version
-      if apps.empty? && pkgs.empty? && qlplugins.empty?
-        opoo "Cask #{cask} does not contain any apps, qlplugins or PKG installers."
-        return
-      end
-
-      Dir.mktmpdir("cask-checker", HOMEBREW_TEMP) do |dir|
-        dir = Pathname(dir)
-
-        installer.then do |i|
-          i.extract_primary_container(to: dir)
-        rescue ErrorDuringExecution => e
-          onoe e
-          return nil
-        end
-
-        info_plist_paths = apps.flat_map do |app|
-          top_level_info_plists(Pathname.glob(dir/"**"/app.source.basename/"Contents"/"Info.plist")).sort
-        end
-
-        info_plist_paths.each do |info_plist_path|
-          if (version = BundleVersion.from_info_plist(info_plist_path))
+        package_info_path = extract_dir/"PackageInfo"
+        if package_info_path.exist?
+          if (version = BundleVersion.from_package_info(package_info_path))
             return version.nice_version
           end
+        elsif packages.one?
+          onoe "#{pkg_path.basename} does not contain a `PackageInfo` file."
         end
 
-        pkg_paths = pkgs.flat_map do |pkg|
-          Pathname.glob(dir/"**"/pkg.path.basename).sort
+        distribution_path = extract_dir/"Distribution"
+        if distribution_path.exist?
+          require "rexml/document"
+
+          xml = REXML::Document.new(distribution_path.read)
+          product = xml.get_elements("//installer-gui-script//product").first
+          product_version = product["version"] if product
+          return product_version if product_version.present?
         end
 
-        pkg_paths.each do |pkg_path|
-          packages =
-            system_command!("installer", args: ["-plist", "-pkginfo", "-pkg", pkg_path])
-            .plist
-            .map { |package| package.fetch("Package") }
+        opoo "#{pkg_path.basename} contains multiple packages: #{packages}" if packages.count != 1
 
-          Dir.mktmpdir("cask-checker", HOMEBREW_TEMP) do |extract_dir|
-            extract_dir = Pathname(extract_dir)
-            FileUtils.rmdir extract_dir
+        $stderr.puts Pathname.glob(extract_dir/"**/*")
+                             .map { |path|
+                               regex = %r{\A(.*?\.(?:app|qlgenerator|saver|plugin|kext|bundle|osax))/.*\Z}
+                               path.to_s.sub(regex, '\1')
+                             }.uniq
+      end
+      nil
+    end
 
-            begin
-              Sandbox.capture("pkgutil", args: ["--expand-full", pkg_path, extract_dir],
-                                         read_paths: [dir], write_paths: [extract_dir])
-            rescue ErrorDuringExecution => e
-              onoe "Failed to extract #{pkg_path.basename}: #{e}"
-              next
-            end
+    sig {
+      params(pkg_path: Pathname, dir: Pathname, ignore_errors: T::Boolean,
+             _block: T.proc.params(extract_dir: Pathname).void).void
+    }
+    def with_expanded_pkg(pkg_path, dir, ignore_errors: false, &_block)
+      Dir.mktmpdir("cask-checker", HOMEBREW_TEMP) do |path|
+        extract_dir = Pathname(path)
+        FileUtils.rmdir extract_dir
+        begin
+          Sandbox.capture("pkgutil", args: ["--expand-full", pkg_path, extract_dir],
+                                     read_paths: [dir], write_paths: [extract_dir])
+        rescue ErrorDuringExecution => e
+          raise unless ignore_errors
 
-            top_level_info_plist_paths = top_level_info_plists(Pathname.glob(extract_dir/"**/Contents/Info.plist"))
-
-            unique_info_plist_versions =
-              top_level_info_plist_paths.filter_map { |i| BundleVersion.from_info_plist(i)&.nice_version }
-                                        .uniq
-            return unique_info_plist_versions.first if unique_info_plist_versions.one?
-
-            package_info_path = extract_dir/"PackageInfo"
-            if package_info_path.exist?
-              if (version = BundleVersion.from_package_info(package_info_path))
-                return version.nice_version
-              end
-            elsif packages.one?
-              onoe "#{pkg_path.basename} does not contain a `PackageInfo` file."
-            end
-
-            distribution_path = extract_dir/"Distribution"
-            if distribution_path.exist?
-              require "rexml/document"
-
-              xml = REXML::Document.new(distribution_path.read)
-
-              product = xml.get_elements("//installer-gui-script//product").first
-              product_version = product["version"] if product
-              return product_version if product_version.present?
-            end
-
-            opoo "#{pkg_path.basename} contains multiple packages: #{packages}" if packages.count != 1
-
-            $stderr.puts Pathname.glob(extract_dir/"**/*")
-                                 .map { |path|
-                                   regex = %r{\A(.*?\.(?:app|qlgenerator|saver|plugin|kext|bundle|osax))/.*\Z}
-                                   path.to_s.sub(regex, '\1')
-                                 }.uniq
-          ensure
-            extract_dir = Pathname(extract_dir)
-            Cask::Utils.gain_permissions_remove(extract_dir)
-            extract_dir.mkpath
-          end
+          onoe "Failed to extract #{pkg_path.basename}: #{e}"
+          next
         end
-
-        nil
+        yield extract_dir
+      ensure
+        if extract_dir
+          Cask::Utils.gain_permissions_remove(extract_dir)
+          extract_dir.mkpath
+        end
       end
     end
   end

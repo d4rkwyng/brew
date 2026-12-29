@@ -76,6 +76,53 @@ module Homebrew
         named_args :url, number: 1
       end
 
+      # Scan the app, from the download or an installed copy, for an appcast
+      # to prefill the `livecheck` block.
+      sig { params(app: Pathname).returns(T.nilable(Cask::Appcast::Result)) }
+      def find_appcast_for(app)
+        return unless app.directory?
+
+        appcast = Cask::Appcast.find(app)
+        ohai "Found #{appcast.strategy.inspect} appcast: #{appcast.url}" if appcast
+        appcast
+      end
+
+      # Unpack the download to find the app it installs, relative to the
+      # unpacked download, and that app's appcast. This only prefills the
+      # template, so don't guess between the apps in a suite and warn rather
+      # than fail if the download can't be unpacked.
+      sig { params(download: Pathname).returns(T.nilable([Pathname, T.nilable(Cask::Appcast::Result)])) }
+      def find_app_in(download)
+        Dir.mktmpdir("brew-create", HOMEBREW_TEMP) do |dir|
+          unpack_dir = Pathname(dir)
+          UnpackStrategy.detect(download, merge_xattrs: true).extract_nestedly(to: unpack_dir)
+
+          shallowest_apps = unpack_dir.glob("**/*.app")
+                                      .group_by { |app| app.each_filename.count }
+                                      .min_by(&:first)
+                                      &.last
+          next unless shallowest_apps&.one?
+
+          shallowest_app = shallowest_apps.fetch(0)
+          [shallowest_app.relative_path_from(unpack_dir), find_appcast_for(shallowest_app)]
+        end
+      rescue => e
+        opoo "Unable to unpack the download to find its app."
+        odebug e.message
+        nil
+      end
+
+      # Scan for files left by an already-installed copy of the app to prefill
+      # the `zap` stanza.
+      sig { params(app: Pathname).returns(T.nilable(String)) }
+      def generate_zap_for(app)
+        return unless app.directory?
+
+        Utils.popen_read_text(HOMEBREW_BREW_FILE, "generate-zap", "--name", app.basename(".app").to_s, err: :err)
+             .slice(/^zap (?:trash|delete):.*/m)
+             &.chomp
+      end
+
       # Create a formula from a tarball URL.
       sig { override.void }
       def run
@@ -135,7 +182,7 @@ module Homebrew
 
           path.atomic_write <<~RUBY
             # Documentation: https://docs.brew.sh/Cask-Cookbook
-            # PLEASE REMOVE ALL GENERATED COMMENTS BEFORE SUBMITTING YOUR PULL REQUEST!
+            # PLEASE REMOVE ALL GENERATED COMMENTS BEFORE SUBMITTING YOUR PULL REQUEST.
             cask "#{token}" do
               version "#{version}"
               sha256 "#{sha256}"
@@ -163,31 +210,8 @@ module Homebrew
 
           puts "Please run `brew audit --cask --new #{token}` before submitting, thanks."
         else
-          mode = if args.autotools?
-            :autotools
-          elsif args.cmake?
-            :cmake
-          elsif args.crystal?
-            :crystal
-          elsif args.go?
-            :go
-          elsif args.cabal?
-            :cabal
-          elsif args.meson?
-            :meson
-          elsif args.node?
-            :node
-          elsif args.perl?
-            :perl
-          elsif args.python?
-            :python
-          elsif args.ruby?
-            :ruby
-          elsif args.rust?
-            :rust
-          elsif args.zig?
-            :zig
-          end
+          modes = [:autotools, :cmake, :crystal, :go, :cabal, :meson, :node, :perl, :python, :ruby, :rust, :zig]
+          mode = modes.find { |name| args.public_send(:"#{name}?") }
 
           formula_creator = FormulaCreator.new(
             url:     args.named.fetch(0),
@@ -223,7 +247,7 @@ module Homebrew
               odie <<~EOS
                 The formula '#{formula_creator.name}' is not allowed to be created.
                 #{reason}
-                If you really want to create this formula use `--force`.
+                To create it anyway, pass `--force`.
               EOS
             end
 
@@ -261,53 +285,6 @@ module Homebrew
         end
 
         Utils::Editor.open path
-      end
-
-      # Scan the app, from the download or an installed copy, for an appcast
-      # to prefill the `livecheck` block.
-      sig { params(app: Pathname).returns(T.nilable(Cask::Appcast::Result)) }
-      def find_appcast_for(app)
-        return unless app.directory?
-
-        appcast = Cask::Appcast.find(app)
-        ohai "Found #{appcast.strategy.inspect} appcast: #{appcast.url}" if appcast
-        appcast
-      end
-
-      # Unpack the download to find the app it installs, relative to the
-      # unpacked download, and that app's appcast. This only prefills the
-      # template, so don't guess between the apps in a suite and warn rather
-      # than fail if the download can't be unpacked.
-      sig { params(download: Pathname).returns(T.nilable([Pathname, T.nilable(Cask::Appcast::Result)])) }
-      def find_app_in(download)
-        Dir.mktmpdir("brew-create", HOMEBREW_TEMP) do |dir|
-          unpack_dir = Pathname(dir)
-          UnpackStrategy.detect(download, merge_xattrs: true).extract_nestedly(to: unpack_dir)
-
-          shallowest_apps = unpack_dir.glob("**/*.app")
-                                      .group_by { |app| app.each_filename.count }
-                                      .min_by(&:first)
-                                      &.last
-          next unless shallowest_apps&.one?
-
-          shallowest_app = shallowest_apps.fetch(0)
-          [shallowest_app.relative_path_from(unpack_dir), find_appcast_for(shallowest_app)]
-        end
-      rescue => e
-        opoo "Unable to unpack the download to find its app."
-        odebug e.message
-        nil
-      end
-
-      # Scan for files left by an already-installed copy of the app to prefill
-      # the `zap` stanza.
-      sig { params(app: Pathname).returns(T.nilable(String)) }
-      def generate_zap_for(app)
-        return unless app.directory?
-
-        Utils.popen_read_text(HOMEBREW_BREW_FILE, "generate-zap", "--name", app.basename(".app").to_s, err: :err)
-             .slice(/^zap (?:trash|delete):.*/m)
-             &.chomp
       end
 
       private

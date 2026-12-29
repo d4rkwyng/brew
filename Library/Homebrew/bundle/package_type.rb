@@ -76,6 +76,17 @@ module Homebrew
       }
       def self.install!(name, preinstall: true, no_upgrade: false, verbose: false, force: false, **options); end
 
+      sig { abstract.returns(String) }
+      def self.dump; end
+
+      sig { params(describe: T::Boolean, no_restart: T::Boolean).returns(String) }
+      def self.dump_output(describe: false, no_restart: false)
+        _ = describe
+        _ = no_restart
+
+        dump
+      end
+
       sig {
         params(
           entries:             T::Array[Dsl::Entry],
@@ -86,17 +97,6 @@ module Homebrew
       }
       def self.check(entries, exit_on_first_error: false, no_upgrade: false, verbose: false)
         new.find_actionable(entries, exit_on_first_error:, no_upgrade:, verbose:)
-      end
-
-      sig { abstract.returns(String) }
-      def self.dump; end
-
-      sig { params(describe: T::Boolean, no_restart: T::Boolean).returns(String) }
-      def self.dump_output(describe: false, no_restart: false)
-        _ = describe
-        _ = no_restart
-
-        dump
       end
 
       sig { params(packages: T::Array[Object], no_upgrade: T::Boolean).returns(T::Array[String]) }

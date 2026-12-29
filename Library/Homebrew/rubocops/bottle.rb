@@ -28,13 +28,15 @@ module RuboCop
 
           sha256_nodes.each do |sha256_node|
             sha256_hash = sha256_node.last_argument
+            next unless sha256_hash.is_a?(RuboCop::AST::HashNode)
+
             sha256_pairs = sha256_hash.pairs
             next if sha256_pairs.count != 1
 
-            sha256_pair = sha256_pairs.first
+            sha256_pair = sha256_pairs.fetch(0)
             sha256_key = sha256_pair.key
             sha256_value = sha256_pair.value
-            next unless sha256_value.sym_type?
+            next unless sha256_value.is_a?(RuboCop::AST::SymbolNode)
 
             tag = sha256_value.value
             digest_source = sha256_key.source
@@ -46,13 +48,13 @@ module RuboCop
 
             offending_node(sha256_node)
             problem "`sha256` should use new syntax" do |corrector|
-              corrector.replace(sha256_node.source_range, sha256_line)
+              corrector.replace(sha256_node, sha256_line)
             end
           end
         end
       end
 
-      # This cop audits the indentation of the bottle tags in the `bottle` block in formulae.
+      # Audits the indentation of the bottle tags in the `bottle` block in formulae.
       class BottleTagIndentation < FormulaCop
         extend AutoCorrector
 
@@ -61,28 +63,20 @@ module RuboCop
           bottle_node = find_block(formula_nodes.body_node, :bottle)
           return if bottle_node.nil?
 
-          sha256_nodes = find_method_calls_by_name(bottle_node.body, :sha256)
-
-          max_tag_column = 0
-          sha256_nodes.each do |sha256_node|
+          tag_pairs = find_method_calls_by_name(bottle_node.body, :sha256).filter_map do |sha256_node|
             sha256_hash = sha256_node.last_argument
-            pair = sha256_hash.pairs.last
-            tag_column = T.let(pair.source_range.column, Integer)
-
-            max_tag_column = tag_column if tag_column > max_tag_column
+            sha256_hash.pairs.last if sha256_hash.is_a?(RuboCop::AST::HashNode)
           end
-          # This must be in a separate loop to make sure max_tag_column is truly the maximum
-          sha256_nodes.each do |sha256_node| # rubocop:disable Style/CombinableLoops
-            sha256_hash = sha256_node.last_argument
-            hash = sha256_hash.pairs.last
-            tag_column = hash.source_range.column
+          max_tag_column = tag_pairs.map { |pair| node_range(pair).column }.max
 
+          tag_pairs.each do |hash|
+            tag_column = node_range(hash).column
             next if tag_column == max_tag_column
 
             offending_node(hash)
             problem "Align bottle tags" do |corrector|
-              new_line = (" " * (max_tag_column - tag_column)) + hash.source
-              corrector.replace(hash.source_range, new_line)
+              new_line = (" " * (max_tag_column - tag_column)) + hash.source.to_s
+              corrector.replace(hash, new_line)
             end
           end
         end
@@ -97,28 +91,20 @@ module RuboCop
           bottle_node = find_block(formula_nodes.body_node, :bottle)
           return if bottle_node.nil?
 
-          sha256_nodes = find_method_calls_by_name(bottle_node.body, :sha256)
-
-          max_digest_column = 0
-          sha256_nodes.each do |sha256_node|
+          digests = find_method_calls_by_name(bottle_node.body, :sha256).filter_map do |sha256_node|
             sha256_hash = sha256_node.last_argument
-            value = sha256_hash.pairs.last.value
-            digest_column = T.let(value.source_range.column, Integer)
-
-            max_digest_column = digest_column if digest_column > max_digest_column
+            sha256_hash.pairs.last&.value if sha256_hash.is_a?(RuboCop::AST::HashNode)
           end
-          # This must be in a separate loop to make sure max_digest_column is truly the maximum
-          sha256_nodes.each do |sha256_node| # rubocop:disable Style/CombinableLoops
-            sha256_hash = sha256_node.last_argument
-            hash = sha256_hash.pairs.last.value
-            digest_column = hash.source_range.column
+          max_digest_column = digests.map { |digest| node_range(digest).column }.max
 
+          digests.each do |hash|
+            digest_column = node_range(hash).column
             next if digest_column == max_digest_column
 
             offending_node(hash)
             problem "Align bottle digests" do |corrector|
-              new_line = (" " * (max_digest_column - digest_column)) + hash.source
-              corrector.replace(hash.source_range, new_line)
+              new_line = (" " * (max_digest_column - digest_column)) + hash.source.to_s
+              corrector.replace(hash, new_line)
             end
           end
         end
@@ -132,19 +118,12 @@ module RuboCop
         def audit_formula(formula_nodes)
           bottle_node = find_block(formula_nodes.body_node, :bottle)
           return if bottle_node.nil?
-          return if bottle_node.child_nodes.blank?
 
           non_sha256_nodes = []
           sha256_nodes = []
 
-          bottle_block_method_calls = if bottle_node.child_nodes.last.begin_type?
-            bottle_node.child_nodes.last.child_nodes
-          else
-            [bottle_node.child_nodes.last]
-          end
-
-          bottle_block_method_calls.each do |node|
-            if node.method_name == :sha256
+          body_children(bottle_node.body).each do |node|
+            if node.is_a?(RuboCop::AST::SendNode) && node.method?(:sha256)
               sha256_nodes << node
             else
               non_sha256_nodes << node
@@ -181,25 +160,24 @@ module RuboCop
             lines += arm64_linux_nodes.map { |node| "    #{node.source}" }
             lines += intel_linux_nodes.map { |node| "    #{node.source}" }
             lines << "  end"
-            corrector.replace(bottle_node.source_range, lines.join("\n"))
+            corrector.replace(bottle_node, lines.join("\n"))
           end
         end
 
-        sig { params(nodes: T::Array[RuboCop::AST::SendNode]).returns(T::Array[T.any(String, Symbol)]) }
+        sig { params(nodes: T::Array[RuboCop::AST::SendNode]).returns(T::Array[Symbol]) }
         def sha256_order(nodes)
-          nodes.map do |node|
+          nodes.filter_map do |node|
             sha256_bottle_tag node
           end
         end
 
-        sig { params(node: AST::SendNode).returns(T.any(String, Symbol)) }
+        sig { params(node: AST::SendNode).returns(T.nilable(Symbol)) }
         def sha256_bottle_tag(node)
-          hash_pair = node.last_argument.pairs.last
-          if hash_pair.key.sym_type?
-            hash_pair.key.value
-          else
-            hash_pair.value.value
-          end
+          hash = node.last_argument
+          return unless hash.is_a?(RuboCop::AST::HashNode)
+
+          tag = hash.pairs.last&.each_child_node(:sym)&.first
+          tag&.value
         end
       end
     end

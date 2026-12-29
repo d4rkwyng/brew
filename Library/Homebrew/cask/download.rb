@@ -3,6 +3,7 @@
 
 require "utils/interrupts"
 
+require "digest/sha2"
 require "downloadable"
 require "fileutils"
 require "unpack_strategy"
@@ -44,14 +45,15 @@ module Cask
 
     sig { override.returns(T.nilable(::Checksum)) }
     def checksum
-      @checksum ||= cask.sha256 if cask.sha256 != :no_check
+      sha256 = cask.sha256
+      @checksum ||= sha256 if sha256.is_a?(::Checksum)
     end
 
     sig { override.returns(T.nilable(Version)) }
     def version
-      return if cask.version.nil?
+      return unless (cask_version = cask.version)
 
-      @version ||= Version.new(cask.version)
+      @version ||= Version.new(cask_version)
     end
 
     sig {
@@ -62,8 +64,7 @@ module Cask
         .returns(Pathname)
     }
     def fetch(quiet: nil, verify_download_integrity: true, timeout: nil)
-      verify_has_sha if @require_sha ||
-                        (@cask.sha256.nil? && (@cask.on_system_blocks_exist? || @cask.loaded_from_api?))
+      verify_has_sha
       downloader.quiet! if quiet
 
       begin
@@ -144,7 +145,9 @@ module Cask
 
     sig { override.returns(Pathname) }
     def staged_path_from_download_queue
-      HOMEBREW_TEMP_CASKROOM/cask.staged_path.relative_path_from(Caskroom.path)
+      # Casks can use :no_check and each tap can rename files after extraction.
+      source = Digest::SHA256.hexdigest([cask.tap, cask.sha256, download_key].join("\0"))
+      HOMEBREW_TEMP_CASKROOM/source/cask.staged_path.relative_path_from(Caskroom.path)
     end
 
     sig { returns(Pathname) }
@@ -215,12 +218,24 @@ module Cask
 
     sig { override.params(filename: Pathname).void }
     def verify_download_integrity(filename)
+      verify_has_sha
+
       if no_checksum_defined? && !official_cask_tap?
         opoo "No checksum defined for cask '#{@cask}', skipping verification."
         return
       end
 
       super
+    end
+
+    sig { params(other: T.anything).returns(T::Boolean) }
+    def eql?(other)
+      case other
+      when Download
+        super && staged_path_from_download_queue == other.staged_path_from_download_queue
+      else
+        false
+      end
     end
 
     sig { override.returns(String) }
@@ -237,6 +252,9 @@ module Cask
     sig { void }
     def verify_has_sha
       return if @cask.sha256.is_a?(Checksum)
+
+      missing_for_platform = @cask.sha256.nil? && (@cask.on_system_blocks_exist? || @cask.loaded_from_api?)
+      return if !@require_sha && !missing_for_platform
 
       unless @require_sha
         raise CaskError, <<~EOS

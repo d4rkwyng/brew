@@ -18,7 +18,7 @@ class Resource
   include OnSystem::MacOSAndLinux
   include Utils::Output::Mixin
 
-  Owner = T.type_alias { T.any(Cask::Cask, ::Formula, Resource, SoftwareSpec, Homebrew::FormulaCreator) }
+  Owner = T.type_alias { T.any(::Formula, Resource, SoftwareSpec, Homebrew::FormulaCreator) }
 
   sig { returns(T.nilable(Time)) }
   attr_reader :source_modified_time
@@ -40,10 +40,8 @@ class Resource
   sig { params(download_strategy: T.nilable(T::Class[AbstractDownloadStrategy])).void }
   attr_writer :download_strategy
 
-  # Formula name must be set after the DSL, as we have no access to the
-  # formula name before initialization of the formula.
-  sig { returns(T.nilable(String)) }
-  attr_accessor :name
+  sig { params(name: String).returns(String) }
+  attr_writer :name
 
   sig { params(name: T.nilable(String), test: T::Boolean, block: T.nilable(T.proc.bind(Resource).void)).void }
   def initialize(name = nil, test: false, &block)
@@ -58,6 +56,12 @@ class Resource
     @livecheck = T.let(Livecheck.new(self), Livecheck)
     @insecure = T.let(false, T::Boolean)
     instance_eval(&block) if block
+  end
+
+  # The main download of a formula or bottle has no name of its own, so it uses its owner's.
+  sig { returns(String) }
+  def name
+    @name || owner&.name || raise("Resource name and owner name are both nil")
   end
 
   # Whether this resource is only needed for formula tests.
@@ -166,11 +170,11 @@ class Resource
     ).void
   }
   def unpack(target = nil, debug_symbols: false, staging_path: nil, staged: false, &block)
-    current_working_directory = Pathname.pwd
+    target = Pathname.pwd/target if target
+    # A formula's `fetch` adds files to the shared staging directory, so
+    # record the unpacked source's modification time for the build phase.
+    source_modified_time_path = (staging_path/".source_modified_time" if staging_path)
     stage_resource(download_name, debug_symbols:, staging_path:) do |staging|
-      # A formula's `fetch` adds files to the shared staging directory, so
-      # record the unpacked source's modification time for the build phase.
-      source_modified_time_path = (staging_path/".source_modified_time" if staging_path)
       stage_unpacked = proc do
         source_modified_time = if staged && source_modified_time_path&.exist?
           Time.at(source_modified_time_path.read.to_i)
@@ -191,17 +195,13 @@ class Resource
         if block
           yield(ResourceStageContext.new(self, staging))
         elsif target
-          target = Pathname(target)
-          target = current_working_directory/target if target.relative?
           target.install Pathname.pwd.children
         end
       end
 
-      if staged
-        downloader.chdir(&stage_unpacked)
-      else
-        downloader.stage(&stage_unpacked)
-      end
+      next downloader.chdir(&stage_unpacked) if staged
+
+      downloader.stage(&stage_unpacked)
     end
   end
 
@@ -344,19 +344,15 @@ class Resource
 
   sig { override.returns(String) }
   def download_name
-    owner_name = owner&.name
-    resource_name = name
-    if resource_name.nil?
-      raise "Resource name and owner name are both nil" if owner_name.nil?
+    resource_name = @name
+    return name if resource_name.nil?
 
-      owner_name
-    else
-      # Removes /s from resource names; this allows Go package names
-      # to be used as resource names without confusing software that
-      # interacts with {download_name}, e.g. `github.com/foo/bar`.
-      escaped_name = resource_name.tr("/", "-")
-      owner_name ? "#{owner_name}--#{escaped_name}" : escaped_name
-    end
+    # Removes /s from resource names; this allows Go package names
+    # to be used as resource names without confusing software that
+    # interacts with {download_name}, e.g. `github.com/foo/bar`.
+    escaped_name = resource_name.tr("/", "-")
+    owner_name = owner&.name
+    owner_name ? "#{owner_name}--#{escaped_name}" : escaped_name
   end
 
   sig { override.returns(T::Array[String]) }

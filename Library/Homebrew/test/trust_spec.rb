@@ -246,6 +246,30 @@ RSpec.describe Homebrew::Trust, :trust_store do
     end
   end
 
+  describe ".replacement_changes" do
+    sig { returns(Tap) }
+    let(:test_tap) { Tap.fetch("thirdparty", "foo") }
+
+    before do
+      test_tap.path.mkpath
+      system "git", "-C", test_tap.path.to_s, "init"
+      system "git", "-C", test_tap.path.to_s, "remote", "add", "origin", "https://github.com/thirdparty/homebrew-foo"
+
+      described_class.trust!(:tap, "https://github.com/thirdparty/homebrew-foo.git")
+    end
+
+    it "ignores a remote URL for a tap that stays trusted by name" do
+      expect(described_class.replacement_changes([[:tap, "thirdparty/foo"]])).to eq([[], []])
+    end
+
+    it "lists a remote URL that another installed tap needs" do
+      FileUtils.cp_r test_tap.path, test_tap.path.dirname/"homebrew-other"
+
+      expect(described_class.replacement_changes([[:tap, "thirdparty/foo"]]))
+        .to eq([[[:tap, "https://github.com/thirdparty/homebrew-foo.git"]], []])
+    end
+  end
+
   it "untrusts third-party taps" do
     described_class.trust!(:tap, "thirdparty/foo")
 
@@ -354,6 +378,10 @@ RSpec.describe Homebrew::Trust, :trust_store do
       tap.alias_dir.mkpath
       (tap.alias_dir/"23bar").make_relative_symlink(formula_path)
       (tap.path/"formula_renames.json").write(JSON.generate({ "oldbar" => "bar" }))
+    end
+
+    after do
+      FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
     end
 
     it "refuses to load an untrusted formula through an alias or rename" do
@@ -473,19 +501,15 @@ RSpec.describe Homebrew::Trust, :trust_store do
         .to raise_error(Homebrew::UntrustedTapError)
     end
 
-    context "with a formula symlinked into another tap" do
-      before do
-        target_path = Tap.fetch("thirdparty", "other").formula_dir/"bar.rb"
-        target_path.dirname.mkpath
-        FileUtils.mv formula_path, target_path
-        formula_path.make_relative_symlink(target_path)
-        ARGV.replace([full_name])
-      end
+    it "does not allow a formula symlinked into another tap" do
+      target_path = Tap.fetch("thirdparty", "other").formula_dir/"bar.rb"
+      target_path.dirname.mkpath
+      FileUtils.mv formula_path, target_path
+      formula_path.make_relative_symlink(target_path)
+      ARGV.replace([full_name])
 
-      it "rejects the formula" do
-        expect { Formulary.factory(full_name, warn: false) }
-          .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/other/bar})
-      end
+      expect { Formulary.factory(full_name, warn: false) }
+        .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/other/bar})
     end
 
     it "does not trust a missing formula" do
@@ -496,21 +520,17 @@ RSpec.describe Homebrew::Trust, :trust_store do
       expect(described_class.trusted_entries(:formula)).to be_empty
     end
 
-    context "when the explicitly named target changes" do
-      before do
-        described_class.trust!(*described_class.target("#{tap.name}/bar", type: :formula))
-        (tap.formula_dir/"other.rb").write("raise 'must not evaluate the new target'\n")
-        (tap.alias_dir/"23bar").unlink
-        (tap.alias_dir/"23bar").make_relative_symlink(tap.formula_dir/"other.rb")
-        (tap.path/"formula_renames.json").write(JSON.generate({ "oldbar" => "other" }))
-        tap.clear_cache
-        ARGV.replace([full_name])
-      end
+    it "requires new canonical trust when the explicitly named target changes" do
+      described_class.trust!(*described_class.target("#{tap.name}/bar", type: :formula))
+      (tap.formula_dir/"other.rb").write("raise 'must not evaluate the new target'\n")
+      (tap.alias_dir/"23bar").unlink
+      (tap.alias_dir/"23bar").make_relative_symlink(tap.formula_dir/"other.rb")
+      (tap.path/"formula_renames.json").write(JSON.generate({ "oldbar" => "other" }))
+      tap.clear_cache
+      ARGV.replace([full_name])
 
-      it "requires new canonical trust" do
-        expect { Formulary.factory(full_name, warn: false) }
-          .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/foo/other})
-      end
+      expect { Formulary.factory(full_name, warn: false) }
+        .to raise_error(Homebrew::UntrustedTapError, %r{thirdparty/foo/other})
     end
 
     it "does not use another remote's metadata for a declared remote" do
@@ -925,25 +945,23 @@ RSpec.describe Homebrew::Trust, :trust_store do
   shared_examples "explicit formula installation" do |command|
     T.bind(self, T.class_of(RSpec::Core::ExampleGroup))
 
-    sig { returns(Tap) }
-    let(:test_tap) { Tap.fetch("thirdparty", "foo") }
-
-    before do
-      write_test_file(test_tap.formula_dir/"default-trust.rb", <<~RUBY)
+    it "loads options for an explicitly named formula during #{command}" do
+      tap = Tap.fetch("thirdparty", "foo")
+      write_test_file(tap.formula_dir/"default-trust.rb", <<~RUBY)
         class DefaultTrust < Formula
           url "https://brew.sh/default-trust-1.0.tar.gz"
           option "with-extra", "Include extra files"
         end
       RUBY
       allow(Homebrew).to receive(:running_command).and_return(command)
-    end
 
-    it "loads options for an explicitly named formula during #{command}" do
       parser = Homebrew::CLI::Parser.from_cmd_path(HOMEBREW_LIBRARY_PATH/"cmd/#{command}.rb")
       raise "Missing parser for #{command}" unless parser
 
-      expect(parser.parse(["--yes", "#{test_tap.name}/default-trust", "--with-extra"]).flags_only)
+      expect(parser.parse(["--yes", "#{tap.name}/default-trust", "--with-extra"]).flags_only)
         .to include("--with-extra")
+    ensure
+      FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
     end
   end
 

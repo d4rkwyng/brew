@@ -11,9 +11,12 @@ module Homebrew
 
       cmd_args do
         description <<~EOS
-          Fetch and reset Homebrew and all tap repositories (or any specified <repository>) using `git`(1) to their latest `origin/HEAD`.
+          Fetch and reset the specified repositories. With no arguments, reset Homebrew
+          and all taps. Homebrew itself resets to its latest release tag, or to
+          `origin/HEAD` in developer mode.
 
-          *Note:* this will destroy all your uncommitted or committed changes.
+          *Note:* this discards uncommitted changes and commits on the branch being
+          reset. To keep them, commit them to a new branch first.
         EOS
 
         named_args :repository

@@ -75,6 +75,32 @@ RSpec.describe Homebrew::Livecheck do
     RUBY
   end
 
+  it "omits packages without a current version from quiet JSON results" do
+    allow(described_class).to receive(:current_version).with(f).and_return(nil)
+    progress = Homebrew::Livecheck::Progress.new(total: 1, enabled: false)
+
+    expect(described_class.check_package(f, progress:, json: true, quiet: true)).to be_nil
+  end
+
+  it "omits resource metadata from non-verbose JSON results" do
+    allow(livecheck).to receive(:resource_version).and_return({ resource: "foo", meta: { cached: true } })
+
+    expect(livecheck.resource_versions(f, "0.0.2", json: true)).to eq([{ resource: "foo" }])
+  end
+
+  it "returns a resource error when no version matched" do
+    allow(livecheck).to receive(:resource_version).and_return({})
+
+    expect(livecheck.resource_versions(f, "0.0.2", json: true))
+      .to contain_exactly(include(resource: "foo", status: "error", messages: ["Unable to get versions"]))
+  end
+
+  it "allows an explicit page match strategy even if not selected by URL" do
+    strategy = Homebrew::Livecheck::Strategy::PageMatch
+
+    expect(livecheck.strategy_applicable?(strategy, [], :page_match, url_spec: :stable)).to be(true)
+  end
+
   describe "::livecheck_strategy_names" do
     context "when provided with a strategy class" do
       it "returns demodulized class name", :aggregate_failures do
@@ -83,6 +109,14 @@ RSpec.describe Homebrew::Livecheck do
         expect(livecheck.livecheck_strategy_names(Homebrew::Livecheck::Strategy::PageMatch)).to eq("PageMatch")
       end
     end
+  end
+
+  it "includes the selected strategy and all applicable strategies in JSON metadata" do
+    strategy = Homebrew::Livecheck::Strategy::PageMatch
+    metadata = livecheck.strategy_metadata({ cached: true }, strategy_name: "PageMatch", strategies: [strategy],
+                                           original_url: stable_url, url: stable_url)
+
+    expect(metadata).to include(strategy: "PageMatch", strategies: ["PageMatch"], cached: true)
   end
 
   describe "::livecheck_find_versions_parameters" do
@@ -96,6 +130,12 @@ RSpec.describe Homebrew::Livecheck do
         end
       end
 
+      it "rejects a strategy requiring an explicit URL when none is configured" do
+        stub_const("CustomStrategy", strategy_class)
+
+        expect(livecheck.strategy_applicable?(strategy_class, [strategy_class], :custom, url_spec: nil)).to be(false)
+      end
+
       it "returns parameter names", :aggregate_failures do
         parameters = strategy_class.method(:find_versions).parameters.map(&:second)
 
@@ -107,6 +147,119 @@ RSpec.describe Homebrew::Livecheck do
   end
 
   describe "::resolve_livecheck_reference" do
+    context "when a third-party formula references a core formula" do
+      let(:cross_gcc) do
+        formula("cross-gcc", tap: Tap.fetch("user/tools"), url: stable_url) do
+          T.bind(self, T.class_of(Formula))
+          livecheck { formula "gcc" }
+        end
+      end
+
+      before do
+        source = write_test_file(mktmpdir/"gcc.rb", <<~RUBY)
+          class Gcc < Formula
+            url "#{stable_url}"
+            livecheck { url "#{livecheck_url}" }
+          end
+        RUBY
+        (Homebrew::API::HOMEBREW_CACHE_API_SOURCE/"Homebrew/homebrew-core/abc123/Formula/g/gcc.rb")
+          .make_relative_symlink(source)
+        api = Hash.new { {} }
+        api["formula_tap_git_head"] = "abc123"
+        api["formulae"] = {
+          "gcc" => { "desc" => "GCC", "homepage" => homepage_url, "license" => "GPL-3.0-or-later",
+                     "stable_version" => "0.0.1", "stable_url_args" => [stable_url],
+                     "ruby_source_checksum" => source.sha256 },
+        }
+        allow(Homebrew::API::Internal).to receive(:fetch_packages_api!).and_return([api, false])
+      end
+
+      it "uses the livecheck block from source when homebrew/core is not tapped" do
+        allow(CoreTap.instance).to receive(:installed?).and_return(false)
+
+        expect(livecheck.resolve_livecheck_reference(cross_gcc).first.livecheck.url).to eq(livecheck_url)
+      end
+
+      it "resolves the reference when bump temporarily disables the API" do
+        allow(CoreTap.instance).to receive(:installed?).and_return(false)
+
+        Homebrew::API.with_no_api_env do
+          expect(livecheck.resolve_livecheck_reference(cross_gcc).first.livecheck.url).to eq(livecheck_url)
+        end
+      end
+
+      it "respects an explicit API opt-out", :no_api do
+        allow(CoreTap.instance).to receive(:installed?).and_return(false)
+
+        expect { livecheck.resolve_livecheck_reference(cross_gcc) }.to raise_error(FormulaUnavailableError)
+      end
+
+      it "refuses an untrusted homebrew/core checkout", :trust_store do
+        allow(CoreTap.instance).to receive(:remote).and_return("https://example.com/other/homebrew-core")
+        write_test_file(CoreTap.instance.new_formula_path("gcc"), 'raise "should not be evaluated"')
+
+        expect { livecheck.resolve_livecheck_reference(cross_gcc) }.to raise_error(Homebrew::UntrustedTapError)
+      end
+    end
+
+    context "when a third-party formula references a core cask" do
+      let(:browser) do
+        formula("browser", tap: Tap.fetch("user/tools"), url: stable_url) do
+          T.bind(self, T.class_of(Formula))
+          livecheck { cask "firefox" }
+        end
+      end
+      let(:source) do
+        write_test_file(mktmpdir/"firefox.rb", <<~RUBY)
+          cask "firefox" do
+            version "1.0"
+            url "#{cask_url}"
+            livecheck { url "#{livecheck_url}" }
+          end
+        RUBY
+      end
+
+      before do
+        (Homebrew::API::HOMEBREW_CACHE_API_SOURCE/"Homebrew/homebrew-cask/abc123/Casks/f/firefox.rb")
+          .make_relative_symlink(source)
+        api = Hash.new { {} }
+        api["cask_tap_git_head"] = "abc123"
+        api["casks"] = {
+          "firefox" => { "version" => "1.0", "url_args" => [cask_url], "tap_string" => "homebrew/cask",
+                         "ruby_source_path" => "Casks/f/firefox.rb",
+                         "ruby_source_checksum" => { ":sha256" => source.sha256 } },
+        }
+        stub_const("Homebrew::API::HOMEBREW_CACHE_API", mktmpdir)
+        allow(Utils::Curl).to receive(:curl_download) { |*_, to:, **| write_test_file(to, "{}") }
+        allow(Homebrew::API).to receive(:verify_and_parse_jws).and_return([true, api])
+      end
+
+      it "uses the livecheck block from source when homebrew/cask is not tapped" do
+        expect(livecheck.resolve_livecheck_reference(browser).first)
+          .to have_attributes(tap: CoreCaskTap.instance, livecheck: have_attributes(url: livecheck_url))
+      end
+
+      it "keeps metadata download progress off terminal stdout" do
+        expect do
+          allow($stdout).to receive(:tty?).and_return(true)
+          Homebrew::API.with_no_api_env { livecheck.resolve_livecheck_reference(browser) }
+        end.not_to output.to_stdout
+      end
+
+      it "rejects a cached cask with a mismatched checksum" do
+        source.write('raise "should not be evaluated"')
+
+        expect { livecheck.resolve_livecheck_reference(browser) }.to raise_error(ChecksumMismatchError)
+      end
+
+      it "refuses an untrusted homebrew/cask checkout", :trust_store do
+        allow(CoreCaskTap.instance).to receive(:remote).and_return("https://example.com/other/homebrew-cask")
+        write_test_file(CoreCaskTap.instance.new_cask_path("firefox"), 'raise "should not be evaluated"')
+
+        expect { livecheck.resolve_livecheck_reference(browser) }.to raise_error(Homebrew::UntrustedTapError)
+      end
+    end
+
     context "when a formula/cask has a `livecheck` block without formula/cask methods" do
       it "returns [nil, []]" do
         expect([livecheck.resolve_livecheck_reference(f), livecheck.resolve_livecheck_reference(c)])
@@ -219,7 +372,24 @@ RSpec.describe Homebrew::Livecheck do
       RUBY
     end
 
-    let(:invalid_urls) do
+    it "returns a URL string when given a livecheck_url string for a formula" do
+      expect(livecheck.livecheck_url_to_string(livecheck_url, f_livecheck_url)).to eq(livecheck_url)
+    end
+
+    it "returns a URL string when given a livecheck_url string for a resource" do
+      expect(livecheck.livecheck_url_to_string(livecheck_url, f_livecheck_url.resources.first)).to eq(livecheck_url)
+    end
+
+    it "returns a URL symbol when given a valid livecheck_url symbol", :aggregate_failures do
+      expect(livecheck.livecheck_url_to_string(:head, f_livecheck_url)).to eq(head_url)
+      expect(livecheck.livecheck_url_to_string(:homepage, f_livecheck_url)).to eq(homepage_url)
+      expect(livecheck.livecheck_url_to_string(:homepage, c_livecheck_url)).to eq(homepage_url)
+      expect(livecheck.livecheck_url_to_string(:stable, f_livecheck_url)).to eq(stable_url)
+      expect(livecheck.livecheck_url_to_string(:url, c_livecheck_url)).to eq(cask_url)
+      expect(livecheck.livecheck_url_to_string(:url, f_livecheck_url.resources.first)).to eq(resource_url)
+    end
+
+    it "rejects URL symbols that do not reference a checkable URL" do
       resource = f_livecheck_url.resources.first
       [
         # Invalid symbol in any context
@@ -233,36 +403,11 @@ RSpec.describe Homebrew::Livecheck do
         [c_livecheck_url, :head, :stable],
         [resource, :homepage],
         [f_livecheck_url, :url],
-      ].flat_map { |package, *symbols| symbols.map { |symbol| [package, symbol] } }
-    end
-
-    it "returns a URL string when given a livecheck_url string for a formula" do
-      expect(livecheck.livecheck_url_to_string(livecheck_url, f_livecheck_url)).to eq(livecheck_url)
-    end
-
-    it "returns a URL string when given a livecheck_url string for a resource" do
-      expect(livecheck.livecheck_url_to_string(livecheck_url, f_livecheck_url.resources.first)).to eq(livecheck_url)
-    end
-
-    it "resolves formula URLs", :aggregate_failures do
-      expect(livecheck.livecheck_url_to_string(:head, f_livecheck_url)).to eq(head_url)
-      expect(livecheck.livecheck_url_to_string(:homepage, f_livecheck_url)).to eq(homepage_url)
-      expect(livecheck.livecheck_url_to_string(:stable, f_livecheck_url)).to eq(stable_url)
-    end
-
-    it "resolves cask URLs", :aggregate_failures do
-      expect(livecheck.livecheck_url_to_string(:homepage, c_livecheck_url)).to eq(homepage_url)
-      expect(livecheck.livecheck_url_to_string(:url, c_livecheck_url)).to eq(cask_url)
-    end
-
-    it "resolves the resource URL" do
-      expect(livecheck.livecheck_url_to_string(:url, f_livecheck_url.resources.first)).to eq(resource_url)
-    end
-
-    it "rejects URL symbols that do not reference a checkable URL" do
-      invalid_urls.each do |package, symbol|
-        message = "`url :#{symbol}` does not reference a checkable URL"
-        expect { livecheck.livecheck_url_to_string(symbol, package) }.to raise_error(ArgumentError, message)
+      ].each do |package, *symbols|
+        symbols.each do |symbol|
+          expect { livecheck.livecheck_url_to_string(symbol, package) }
+            .to raise_error(ArgumentError, "`url :#{symbol}` does not reference a checkable URL")
+        end
       end
     end
   end
@@ -330,13 +475,10 @@ RSpec.describe Homebrew::Livecheck do
       RUBY
     end
 
-    it "uses Homebrew curl for formula URLs", :aggregate_failures do
+    it "returns `true` when the host matches a `using: :homebrew_curl` URL", :aggregate_failures do
       expect(livecheck.use_homebrew_curl?(f_homebrew_curl, livecheck_url)).to be(true)
       expect(livecheck.use_homebrew_curl?(f_homebrew_curl, homepage_url)).to be(true)
       expect(livecheck.use_homebrew_curl?(f_homebrew_curl, stable_url)).to be(true)
-    end
-
-    it "uses Homebrew curl for cask URLs", :aggregate_failures do
       expect(livecheck.use_homebrew_curl?(c_homebrew_curl, livecheck_url)).to be(true)
       expect(livecheck.use_homebrew_curl?(c_homebrew_curl, homepage_url)).to be(true)
       expect(livecheck.use_homebrew_curl?(c_homebrew_curl, cask_url)).to be(true)
@@ -358,14 +500,11 @@ RSpec.describe Homebrew::Livecheck do
       ]).to all(be(false))
     end
 
-    it "uses the default curl for formula URLs", :aggregate_failures do
+    it "returns `false` if a `using: homebrew_curl` URL is not present", :aggregate_failures do
       expect(livecheck.use_homebrew_curl?(f, livecheck_url)).to be(false)
       expect(livecheck.use_homebrew_curl?(f, homepage_url)).to be(false)
       expect(livecheck.use_homebrew_curl?(f, stable_url)).to be(false)
       expect(livecheck.use_homebrew_curl?(f, example_url)).to be(false)
-    end
-
-    it "uses the default curl for cask URLs", :aggregate_failures do
       expect(livecheck.use_homebrew_curl?(c, livecheck_url)).to be(false)
       expect(livecheck.use_homebrew_curl?(c, homepage_url)).to be(false)
       expect(livecheck.use_homebrew_curl?(c, cask_url)).to be(false)
@@ -709,7 +848,7 @@ RSpec.describe Homebrew::Livecheck do
         RUBY
       end
 
-      before do
+      it "sets `latest_throttled` to the highest throttled version", :aggregate_failures do
         allow(Homebrew::Livecheck::Strategy).to receive(:page_content).and_return({
           content: <<~HTML,
             <a href="test-0.0.3.tgz">0.0.3</a>
@@ -717,22 +856,16 @@ RSpec.describe Homebrew::Livecheck do
             <a href="test-0.0.5.tgz">0.0.5</a>
           HTML
         })
-      end
 
-      it "selects the highest throttled version of the formula", :aggregate_failures do
-        result = T.let(nil, T.nilable(T::Hash[Symbol, T.nilable(Version)]))
-        throttle = a_string_matching(/Throttle: +4 versions/)
-        expect { result = livecheck.latest_version(f_throttle_rate, debug: true, verbose: true) }
-          .to output(throttle.and(matching(/Matched Throttled Versions:\n0.0.4 => #<Version 0.0.4>/))).to_stdout
-        expect(result).to include(latest: Version.new("0.0.5"), latest_throttled: Version.new("0.0.4"))
-      end
-
-      it "selects the highest throttled version of the cask", :aggregate_failures do
-        result = T.let(nil, T.nilable(T::Hash[Symbol, T.nilable(Version)]))
-        throttle = a_string_matching(/Throttle: +4 versions/)
-        expect { result = livecheck.latest_version(c_throttle_rate, debug: true) }
-          .to output(throttle.and(matching(/Matched Throttled Versions:\n0.0.4/))).to_stdout
-        expect(result).to include(latest: Version.new("0.0.5"), latest_throttled: Version.new("0.0.4"))
+        [
+          [f_throttle_rate, { debug: true, verbose: true }, /Matched Throttled Versions:\n0.0.4 => #<Version 0.0.4>/],
+          [c_throttle_rate, { debug: true }, /Matched Throttled Versions:\n0.0.4/],
+        ].each do |package, options, matched|
+          result = T.let(nil, T.nilable(T::Hash[Symbol, T.nilable(Version)]))
+          expect { result = livecheck.latest_version(package, **options) }
+            .to output(a_string_matching(/Throttle: +4 versions/).and(matching(matched))).to_stdout
+          expect(result).to include(latest: Version.new("0.0.5"), latest_throttled: Version.new("0.0.4"))
+        end
       end
     end
 

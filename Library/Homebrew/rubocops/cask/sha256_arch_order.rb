@@ -1,10 +1,12 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "rubocops/shared/helper_functions"
+
 module RuboCop
   module Cop
     module Cask
-      # This cop checks that the architecture keys of a cask's `sha256` stanza are ordered
+      # Checks that the architecture keys of a cask's `sha256` stanza are ordered
       # like the tags of a formula's `bottle` block: macOS before Linux, ARM before Intel.
       #
       # ### Example
@@ -21,6 +23,7 @@ module RuboCop
       class Sha256ArchOrder < Base
         extend AutoCorrector
         include CaskHelp
+        include HelperFunctions
 
         ARCH_ORDER = RuboCop::Cask::Constants::SHA256_ARCH_ORDER
 
@@ -35,20 +38,20 @@ module RuboCop
             next if stanza.stanza_name != :sha256 || !node.is_a?(RuboCop::AST::SendNode)
 
             hash_node = node.last_argument
-            next if hash_node.nil? || !hash_node.hash_type?
+            next unless hash_node.is_a?(RuboCop::AST::HashNode)
 
             pairs = hash_node.pairs
-            next unless pairs.all? { |pair| pair.key.sym_type? && ARCH_ORDER.include?(pair.key.value) }
+            next unless pairs.all? { |pair| ARCH_ORDER.include?(symbol_key(pair)) }
 
             sorted = pairs.each_with_index
-                          .sort_by { |pair, index| [ARCH_ORDER.index(pair.key.value), index] }
+                          .sort_by { |pair, index| [ARCH_ORDER.index(symbol_key(pair)), index] }
                           .map(&:first)
             next if pairs == sorted
 
             add_offense(node, message: MESSAGE) do |corrector|
               next if comments_in_range(node).any?
 
-              corrector.replace(node.source_range, rebuild(node, sorted))
+              corrector.replace(node, rebuild(node, sorted))
             end
           end
         end
@@ -57,7 +60,7 @@ module RuboCop
 
         sig { params(node: RuboCop::AST::SendNode, pairs: T::Array[RuboCop::AST::PairNode]).returns(String) }
         def rebuild(node, pairs)
-          width = pairs.map { |pair| pair.key.source.length }.max.to_i
+          width = pairs.map { |pair| pair.key.source.to_s.length }.max.to_i
           indent = " " * (node.loc.column + STANZA_PREFIX.length)
           pairs.each_with_index.map do |pair, index|
             key = "#{pair.key.source}:".ljust(width + 2)

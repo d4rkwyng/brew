@@ -58,20 +58,72 @@ RSpec.describe Homebrew::Diagnostic::Checks do
 
   context "with unwritable directories" do
     let(:modes) { {} }
-
+    let(:caskroom) { Cask::Caskroom.path }
     let(:dirs) { [HOMEBREW_CACHE, HOMEBREW_CELLAR, HOMEBREW_REPOSITORY, HOMEBREW_LOGS, HOMEBREW_LOCKS] }
 
     before { skip "User is root so everything is writable." if Process.euid.zero? }
 
     after { modes.each { |dir, mode| dir.chmod mode } }
 
+    def make_unwritable(dir)
+      modes[dir] = dir.stat.mode & 0777
+      dir.chmod 0555
+    end
+
     specify "#check_access_directories" do
       dirs.each do |dir|
-        modes[dir] = dir.stat.mode & 0777
-        dir.chmod 0555
+        make_unwritable(dir)
         expect(checks.check_access_directories&.to_s).to match(dir.to_s)
       end
     end
+
+    it "provides ownership and write permission commands for unwritable directories" do
+      make_unwritable(HOMEBREW_CELLAR)
+
+      expect(checks.check_access_directories&.remediation&.commands).to eq([
+        "sudo chown -R #{checks.current_user} #{HOMEBREW_CELLAR}",
+        "chmod u+w #{HOMEBREW_CELLAR}",
+      ])
+    end
+
+    it "explains how to fix unwritable directories" do
+      make_unwritable(HOMEBREW_CELLAR)
+
+      expect(checks.check_access_directories&.remediation&.text).to eq <<~EOS
+        To fix this, run:
+          sudo chown -R #{checks.current_user} #{HOMEBREW_CELLAR}
+          chmod u+w #{HOMEBREW_CELLAR}
+      EOS
+    end
+
+    it "explains how to create missing directories" do
+      missing_dir = HOMEBREW_PREFIX/"missing"
+      allow(Keg).to receive(:must_exist_directories).and_return([missing_dir])
+      make_unwritable(HOMEBREW_PREFIX)
+
+      expect(checks.check_exist_directories&.remediation&.text).to eq <<~EOS
+        To fix this, run:
+          sudo mkdir -p #{missing_dir}
+          sudo chown -R #{checks.current_user} #{missing_dir}
+      EOS
+    end
+
+    it "provides the ownership command for an unwritable Caskroom" do
+      allow(GitHub::Actions).to receive(:env_set?).and_return(false)
+      caskroom.mkpath
+      make_unwritable(caskroom)
+
+      expect(checks.check_cask_staging_location&.remediation&.commands)
+        .to eq(["sudo chown -R #{checks.current_user} #{checks.user_tilde(caskroom.to_s)}"])
+    end
+  end
+
+  it "suggests stashing uncommitted changes without deleting files" do
+    path = mktmpdir
+    allow(Utils).to receive(:popen_read_text).and_return("?? untracked\n")
+
+    expect(checks.__tap_git_status("Homebrew/brew", path)&.remediation&.commands)
+      .to eq(["git -C #{path} stash --include-untracked"])
   end
 
   specify "#check_user_path_1" do
@@ -246,7 +298,10 @@ RSpec.describe Homebrew::Diagnostic::Checks do
       EOS
 
       expect(check_untrusted_taps)
-        .not_to include("brew trust --formula <user>/<tap>/<formula>", "brew trust --cask <user>/<tap>/<cask>")
+        .not_to include(
+          "brew trust --formula <user>/<tap>/<formula>",
+          "brew trust --cask <user>/<tap>/<cask>",
+        )
     end
   end
 
@@ -359,7 +414,7 @@ RSpec.describe Homebrew::Diagnostic::Checks do
 
     context "with an outdated dependent" do
       before do
-        tab = instance_double(Tab, installed_on_request_present?: true, installed_on_request: false)
+        tab = instance_double(Tab, installed_as_dependency?: true)
         keg = instance_double(Keg, tab:)
         deprecated = instance_double(Formula, deprecated?: true, disabled?: false, name: "testball",
                                               full_name: "testball", possible_names: ["testball"],
@@ -383,7 +438,7 @@ RSpec.describe Homebrew::Diagnostic::Checks do
 
     context "when nothing requires a deprecated formula any more" do
       before do
-        tab = instance_double(Tab, installed_on_request_present?: true, installed_on_request: false)
+        tab = instance_double(Tab, installed_as_dependency?: true)
         keg = instance_double(Keg, tab:)
         deprecated = instance_double(Formula, deprecated?: true, disabled?: false, name: "testball",
                                               full_name: "testball", possible_names: ["testball"],
@@ -521,15 +576,14 @@ RSpec.describe Homebrew::Diagnostic::Checks do
         ["openssl@1.1", "1.1.1t", CoreTap.instance],
       ].map do |name, version, tap|
         instance_double(Keg, name:, deleted_formula?: true, scheme_and_version: [0, PkgVersion.parse(version)],
-                             tab: instance_double(Tab, tap:, installed_on_request_present?: false,
-                                                          installed_on_request: false))
+                             tab: instance_double(Tab, tap:, installed_as_dependency?: false))
       end
       allow(Keg).to receive(:all).and_return([*deleted_kegs, instance_double(Keg, deleted_formula?: false)])
     end
 
     specify "#check_deleted_formula" do
       expect(checks.check_deleted_formula&.to_s).to eq <<~EOS.rstrip
-        Some installed kegs have no formulae!
+        Some installed kegs have no formulae.
         You should find replacements for the following formulae.
 
         Deleted from homebrew/core:
@@ -557,8 +611,7 @@ RSpec.describe Homebrew::Diagnostic::Checks do
 
   context "with a deleted formula that `brew autoremove` removes" do
     before do
-      tab = instance_double(Tab, tap: CoreTap.instance, installed_on_request_present?: true,
-                                 installed_on_request: false)
+      tab = instance_double(Tab, tap: CoreTap.instance, installed_as_dependency?: true)
       keg = instance_double(Keg, name: "deleted-dep", deleted_formula?: true,
                                  scheme_and_version: [0, PkgVersion.parse("1.0")], tab:)
       autoremovable = formula("deleted-dep", url: "https://brew.sh/deleted-dep-1.0.tar.gz")
@@ -574,7 +627,7 @@ RSpec.describe Homebrew::Diagnostic::Checks do
   context "with dependents of a deleted formula" do
     before do
       tap = CoreTap.instance
-      tab = instance_double(Tab, tap:, installed_on_request_present?: true, installed_on_request: false)
+      tab = instance_double(Tab, tap:, installed_as_dependency?: true)
       keg = instance_double(Keg, name: "deleted-dep", deleted_formula?: true,
                                  scheme_and_version: [0, PkgVersion.parse("1.0")], tab:)
       dependency = instance_double(Dependency, name: "deleted-dep")
@@ -595,7 +648,7 @@ RSpec.describe Homebrew::Diagnostic::Checks do
 
     it "provides commands to upgrade the dependents" do
       expect(checks.check_deleted_formula&.to_s).to eq <<~EOS.rstrip
-        Some installed kegs have no formulae!
+        Some installed kegs have no formulae.
 
         The following formulae are installed as dependencies:
 

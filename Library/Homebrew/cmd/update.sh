@@ -305,8 +305,8 @@ merge_or_rebase()
       stash save --include-untracked "${QUIET_ARGS[@]}"
     then
       odie <<EOS
-Could not 'git stash' in ${DIR}!
-Please stash/commit manually if you need to keep your changes or, if not, run:
+Could not \`git stash\` in ${DIR}.
+To keep your changes, stash or commit them. To discard them, run:
   cd ${DIR}
   git reset --hard origin/HEAD
 EOS
@@ -402,7 +402,7 @@ EOS
     else
       opoo "$(
         cat <<EOWARN
-Failed to migrate ${DIR} from the deprecated "master" branch to "main"!
+Failed to migrate ${DIR} from the deprecated "master" branch to "main".
 The "master" branch sync will stop and this warning will become an error when
 Homebrew 5.2.0 is released (no earlier than 2026-06-10).
 Re-run \`brew update\` to try again.
@@ -607,9 +607,7 @@ homebrew-update()
   if [[ -e "${HOMEBREW_CELLAR}" && ! -w "${HOMEBREW_CELLAR}" ]]
   then
     odie <<EOS
-${HOMEBREW_CELLAR} is not writable. You should change the
-ownership and permissions of ${HOMEBREW_CELLAR} back to your
-user account:
+${HOMEBREW_CELLAR} is not writable. To fix this, run:
   sudo chown -R ${USER-\$(whoami)} ${HOMEBREW_CELLAR}
 EOS
   fi
@@ -623,9 +621,7 @@ EOS
   if [[ ! -w "${HOMEBREW_REPOSITORY}" ]]
   then
     odie <<EOS
-${HOMEBREW_REPOSITORY} is not writable. You should change the
-ownership and permissions of ${HOMEBREW_REPOSITORY} back to your
-user account:
+${HOMEBREW_REPOSITORY} is not writable. To fix this, run:
   sudo chown -R ${USER-\$(whoami)} ${HOMEBREW_REPOSITORY}
 EOS
   fi
@@ -656,14 +652,6 @@ EOS
 
   shallow_repository "${HOMEBREW_CORE_REPOSITORY}" && HOMEBREW_CORE_SHALLOW=1
   shallow_repository "${HOMEBREW_CASK_REPOSITORY}" && HOMEBREW_CASK_SHALLOW=1
-  if [[ -n "${HOMEBREW_CORE_SHALLOW}" && -n "${HOMEBREW_CASK_SHALLOW}" ]]
-  then
-    SHALLOW_COMMAND_PHRASE="These commands"
-    SHALLOW_REPO_PHRASE="repositories"
-  else
-    SHALLOW_COMMAND_PHRASE="This command"
-    SHALLOW_REPO_PHRASE="repository"
-  fi
 
   if [[ -n "${HOMEBREW_CORE_SHALLOW}" || -n "${HOMEBREW_CASK_SHALLOW}" ]]
   then
@@ -674,7 +662,7 @@ ${HOMEBREW_CORE_SHALLOW:+
 To \`brew update\`, first run:${HOMEBREW_CORE_SHALLOW:+
   git -C "${HOMEBREW_CORE_REPOSITORY}" fetch --unshallow}${HOMEBREW_CASK_SHALLOW:+
   git -C "${HOMEBREW_CASK_REPOSITORY}" fetch --unshallow}
-${SHALLOW_COMMAND_PHRASE} may take a few minutes to run due to the large size of the ${SHALLOW_REPO_PHRASE}.
+Fetching the full history may take several minutes.
 This restriction has been made on GitHub's request because updating shallow
 clones is an extremely expensive operation due to the tree layout and traffic of
 Homebrew/homebrew-core and Homebrew/homebrew-cask. We don't do this for you
@@ -781,7 +769,7 @@ EOS
 
     if ! git config --local --get remote.origin.url &>/dev/null
     then
-      opoo "No remote 'origin' in ${DIR}, skipping update!"
+      opoo "No remote 'origin' in ${DIR}, skipping update."
       continue
     fi
 
@@ -821,10 +809,9 @@ EOS
         ohai 'Auto-updating Homebrew...' >&2
         if [[ -z "${HOMEBREW_NO_ENV_HINTS}" && -z "${HOMEBREW_AUTO_UPDATE_SECS}" ]]
         then
-          # shellcheck disable=SC2016
-          echo 'Adjust how often this is run with `$HOMEBREW_AUTO_UPDATE_SECS` or disable with' >&2
-          # shellcheck disable=SC2016
-          echo '`$HOMEBREW_NO_AUTO_UPDATE=1`. Hide these hints with `$HOMEBREW_NO_ENV_HINTS=1` (see `man brew`).' >&2
+          echo "Set \`HOMEBREW_AUTO_UPDATE_SECS\` to change the update interval or" >&2
+          echo "\`HOMEBREW_NO_AUTO_UPDATE=1\` to disable automatic updates." >&2
+          echo "Hide these hints with \`HOMEBREW_NO_ENV_HINTS=1\` (see \`man brew\`)." >&2
         fi
       else
         ohai 'Updating Homebrew...' >&2
@@ -1108,7 +1095,7 @@ EOS
     # Remove API files (and their sidecars)
     # from previous OS versions, keeping the current OS's so `brew
     # update-report`'s API data load stays or becomes prewarmed. Keep in
-    # sync with `cache_files` in Library/Homebrew/cleanup.rb.
+    # sync with `cache_files` in Library/Homebrew/cleanup/downloads.rb.
     for f in "${HOMEBREW_CACHE}"/api/internal/packages.*.jws.json*
     do
       case "${f}" in

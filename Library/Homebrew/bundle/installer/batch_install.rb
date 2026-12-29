@@ -52,10 +52,13 @@ module Homebrew
              entry.cls.install!(entry.name, **entry.options, preinstall: false, no_upgrade:, verbose:, force:)
             success += 1
           else
-            $stderr.puts Formatter.error("#{entry.verb} #{entry.name} has failed!")
+            $stderr.puts Formatter.error("#{entry.verb} #{entry.name} failed.")
             failure += 1
           end
         end
+        # `brew install` also exits non-zero when every package ends up installed,
+        # e.g. after a failed `post_install`. Its output already says what went wrong.
+        failure = 1 if !batch_succeeded && failure.zero?
         [success, failure]
       end
       private_class_method :batch_install_homebrew!
@@ -102,7 +105,7 @@ module Homebrew
           next unless cls.preinstall!(entry.name, **entry.options, **batch_options, no_upgrade:, verbose: false)
           next if cls.install!(entry.name, **entry.options, preinstall: true, no_upgrade:, verbose:, force:)
 
-          $stderr.puts Formatter.error("#{entry.verb} #{entry.name} has failed!")
+          $stderr.puts Formatter.error("#{entry.verb} #{entry.name} failed.")
           failure += 1
         rescue => e
           report_install_error(entry.name, e)

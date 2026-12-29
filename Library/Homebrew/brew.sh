@@ -221,9 +221,8 @@ check-run-command-as-root()
   [[ "${HOMEBREW_COMMAND}" == "--prefix" ]] && return
 
   odie <<EOS
-Running Homebrew as root is extremely dangerous and no longer supported.
-As Homebrew does not drop privileges on installation you would be giving all
-build scripts full access to your system.
+Most \`brew\` commands cannot run as root. Run this command as a regular user.
+As root, build scripts would have full access to your system.
 EOS
 }
 
@@ -280,8 +279,10 @@ setup-locale
 
 if [[ "${HOMEBREW_PREFIX}" == "/" || "${HOMEBREW_PREFIX}" == "/usr" ]]
 then
-  # it may work, but I only see pain this route and don't want to support it
-  odie "Cowardly refusing to continue at this prefix: ${HOMEBREW_PREFIX}"
+  odie <<EOS
+Homebrew does not support ${HOMEBREW_PREFIX} as its installation directory.
+Use the default location for your platform.
+EOS
 fi
 
 #####
@@ -374,8 +375,8 @@ unset VAR
 # - docs/Installation.md
 # - https://github.com/Homebrew/install/blob/HEAD/install.sh
 # - Library/Homebrew/os/mac.rb (latest_sdk_version)
-# - Library/Homebrew/os/mac/xcode/versions.rb (latest_version), (minimum_version)
-# - Library/Homebrew/os/mac/clt/versions.rb (latest_clang_version)
+# - Library/Homebrew/os/mac/xcode.rb (latest_version), (minimum_version)
+# - Library/Homebrew/os/mac/xcode.rb (latest_clang_version)
 # and, if needed:
 # - MacOSVersion::RELEASES
 HOMEBREW_MACOS_NEWEST_UNSUPPORTED="28"
@@ -434,6 +435,7 @@ export HOMEBREW_CURL_SUPPORTS_ETAGS
 export HOMEBREW_GIT
 export HOMEBREW_MINIMUM_CURL_VERSION
 export HOMEBREW_CURL_HEADER_FILE_MIN_VERSION
+export HOMEBREW_CURL_RETRY_BUG_VERSION
 export HOMEBREW_MINIMUM_GIT_VERSION
 export HOMEBREW_LINUX_MINIMUM_GLIBC_VERSION
 export HOMEBREW_PHYSICAL_PROCESSOR

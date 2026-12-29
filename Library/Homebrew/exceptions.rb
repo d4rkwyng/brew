@@ -139,7 +139,9 @@ class FormulaOrCaskUnavailableError < RuntimeError
     require "api/env"
     require "formula"
 
-    similar_formula_names = Homebrew::API.with_no_api_env_if_needed(@without_api) { Formula.fuzzy_search(name) }
+    similar_formula_names = Homebrew::API.with_no_api_env_if_needed(@without_api) do
+      Utils.fuzzy_search(Formula.full_names, name)
+    end
     return "" if similar_formula_names.blank?
 
     "Did you mean #{Utils::Text.to_sentence(similar_formula_names, conjunction: "or")}?"
@@ -562,12 +564,12 @@ class FormulaConflictError < RuntimeError
     message.concat conflicts.map { |c| conflict_message(c) } << ""
     conflict_names = conflicts.map(&:name) * " "
     message << <<~EOS
-      Please `brew unlink #{conflict_names}` before continuing.
+      To unlink the conflicting formulae, run:
+        brew unlink #{conflict_names}
 
-      Unlinking removes a formula's symlinks from #{HOMEBREW_PREFIX}. You can
-      link the formula again after the install finishes. You can `--force` this
-      install, but the build may fail or cause obscure side effects in the
-      resulting software.
+      This removes their symlinks from #{HOMEBREW_PREFIX}. You can link them
+      again after installation. Forcing installation with `--force` can cause
+      build or runtime failures.
     EOS
     message.join("\n")
   end
@@ -705,7 +707,7 @@ class BuildError < RuntimeError
       puts issue_reporting_message(tap.official? ? :homebrew : tap, tier:), ""
     end
 
-    return unless issues.present?
+    return if issues.blank?
 
     puts "These open issues may also help:"
     puts issues.map { |i| "#{i["title"]} #{i["html_url"]}" }.join("\n")
@@ -753,7 +755,7 @@ class BuildFlagsError < RuntimeError
     message = <<~EOS
       The following #{flag_text}:
         #{flags.join(", ")}
-      #{require_text} building tools, but none are installed.
+      #{require_text} build tools, but none are installed.
       #{DevelopmentTools.installation_instructions} #{bottle_text}
     EOS
 

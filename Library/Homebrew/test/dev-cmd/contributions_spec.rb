@@ -711,7 +711,7 @@ RSpec.describe Homebrew::DevCmd::Contributions do
       it "normalises former usernames" do
         report = Dir.chdir(mktmpdir) do
           command.run
-          CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true).first
+          CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true).grep(CSV::Row).first
         end
 
         expect(report&.values_at("maintainer exempt", "potential new role")).to eq(["true", "Maintainer"])
@@ -740,7 +740,7 @@ RSpec.describe Homebrew::DevCmd::Contributions do
       let(:report) do
         Dir.chdir(mktmpdir) do
           command.run
-          CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true).first
+          CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true).grep(CSV::Row).first
         end
       end
 
@@ -760,7 +760,7 @@ RSpec.describe Homebrew::DevCmd::Contributions do
               .write("username,brew first approvals,brew total,core total,cask total\nAlice,0,10,10,0\n")
           end
           command.run
-          CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true).first
+          CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true).grep(CSV::Row).first
         end
       end
 
@@ -773,10 +773,10 @@ RSpec.describe Homebrew::DevCmd::Contributions do
     it "omits recommendations when a month of the assessment quarter is missing" do
       report = Dir.chdir(mktmpdir) do
         command.run
-        CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true)
+        CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true).grep(CSV::Row).first
       end
 
-      expect(report.headers).not_to include("potential new role")
+      expect(report&.headers).not_to include("potential new role")
     end
 
     context "with an incomplete quarter" do
@@ -786,7 +786,7 @@ RSpec.describe Homebrew::DevCmd::Contributions do
           Pathname("brew-contributions-2026-06-01-to-2026-09-01.csv")
             .write("username,brew first approvals,brew total,core total,cask total\nalice,0,25,25,0\n")
           command.run
-          CSV.read("brew-contributions-2026-09-01-to-2026-10-01.csv", headers: true).first
+          CSV.read("brew-contributions-2026-09-01-to-2026-10-01.csv", headers: true).grep(CSV::Row).first
         end
       end
 
@@ -817,7 +817,7 @@ RSpec.describe Homebrew::DevCmd::Contributions do
           Pathname("brew-contributions-2026-11-01-to-2026-12-01.csv")
             .write("username,brew first approvals,brew total,core total,cask total\nalice,0,50,50,0\n")
           command.run
-          CSV.read("brew-contributions-2026-11-24-to-2026-12-01.csv", headers: true).first
+          CSV.read("brew-contributions-2026-11-24-to-2026-12-01.csv", headers: true).grep(CSV::Row).first
         end
       end
 
@@ -832,7 +832,7 @@ RSpec.describe Homebrew::DevCmd::Contributions do
       let(:report) do
         Dir.chdir(mktmpdir) do
           command.run
-          CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true).first
+          CSV.read("brew-contributions-2026-11-01-to-2026-12-01.csv", headers: true).grep(CSV::Row).first
         end
       end
 
@@ -902,7 +902,9 @@ RSpec.describe Homebrew::DevCmd::Contributions do
         current_quarter_gap = "| alice | 15 | 15 | 0 | 30 | 10 more for Maintainer activity; " \
                               "Lead: reach 20 in 2 more repositories (brew: 5 more, core: 5 more, cask: 20 more) |"
 
-        expect(summary).to include(completed_quarter).and include(current_quarter).and include(current_quarter_gap)
+        expect(summary).to include(completed_quarter)
+          .and include(current_quarter)
+          .and include(current_quarter_gap)
       end
 
       it "marks numerical gaps as lower bounds when any report in the quarter is capped" do
@@ -1982,5 +1984,16 @@ RSpec.describe Homebrew::DevCmd::Contributions do
     allow(GitHub::API).to receive(:open_rest).and_raise(GitHub::API::HTTPNotFoundError, "Not Found")
 
     expect(command.github_identities_for_username("alice", to: "2026-03-01")).to eq(["alice"])
+  end
+
+  it "uses both explicit date bounds for a contribution report" do
+    cmd = described_class.new(["--from=2025-01-02", "--to=2025-04-05"])
+    expect(cmd.report_dates).to eq(["2025-01-02", "2025-04-05"])
+  end
+
+  it "reports a zero total when a user has no contributions" do
+    cmd = described_class.new([])
+    expect { cmd.print_contributions("example", {}, from: "2025-01-01", to: "2025-03-01") }
+      .to output(/example contributed 0 times/).to_stdout
   end
 end

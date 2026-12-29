@@ -5,6 +5,7 @@ require "abstract_command"
 require "formula_installer"
 require "development_tools"
 require "install"
+require "install/fetch_result"
 require "reinstall"
 require "cask/utils"
 require "cask/installer"
@@ -21,11 +22,15 @@ module Homebrew
           Uninstall and then reinstall a <formula> or <cask> using the same options it was
           originally installed with, plus any appended options specific to a <formula>.
 
-          Unless `$HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK` is set, `brew upgrade` or `brew reinstall` will be run for
-          outdated dependents and dependents with broken linkage, respectively.
+          Homebrew upgrades outdated dependants and reinstalls those with broken library
+          links. Set `HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1` to skip this check.
 
-          Unless `$HOMEBREW_NO_INSTALL_CLEANUP` is set, `brew cleanup` will then be run for the
-          reinstalled formulae and casks or, every 30 days, for all packages.
+          Homebrew runs `brew cleanup` for the reinstalled packages and, every
+          `$HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS` days, for all packages.
+          Set `HOMEBREW_NO_INSTALL_CLEANUP=1` to skip automatic cleanup.
+
+          In a terminal, Homebrew asks for confirmation if the plan includes
+          dependencies or dependants. It skips the prompt in non-interactive sessions.
         EOS
         switch "-d", "--debug",
                description: "If brewing fails, open an interactive debugging session with access to IRB " \
@@ -39,14 +44,10 @@ module Homebrew
         switch "-v", "--verbose",
                description: "Print the verification and post-install steps."
         switch "--no-ask", "--yes", "-y",
-               description: "Do not ask for confirmation before downloading and reinstalling. " \
-                            "Ask mode is the default.",
+               description: "Skip the confirmation prompt.",
                env:         :no_ask
         switch "--ask",
-               description: "Ask for confirmation before downloading and reinstalling. " \
-                            "Print what would be reinstalled before prompting. Only prompts if the plan " \
-                            "includes dependencies or dependants. The confirmation prompt is " \
-                            "skipped without a TTY. This is the default unless `$HOMEBREW_NO_ASK` is set.",
+               description: "Ask for confirmation before proceeding.",
                env:         :ask,
                replacement: "the default behaviour",
                odisabled:   true
@@ -120,30 +121,40 @@ module Homebrew
         named_args [:formula, :cask], min: 1
       end
 
+      sig {
+        params(casks: T::Array[Cask::Cask], fetched: T.nilable(Install::FetchResult))
+          .returns(T::Array[Cask::Cask])
+      }
+      def reinstall_casks(casks, fetched)
+        return [] if casks.empty?
+
+        Cask::Reinstall.reinstall_casks(
+          *casks,
+          binaries:        args.binaries?,
+          verbose:         args.verbose?,
+          force:           args.force?,
+          adopt:           args.adopt?,
+          require_sha:     args.cask_require_sha?,
+          skip_cask_deps:  args.skip_cask_deps?,
+          zap:             args.zap?,
+          skip_prefetch:   !fetched.nil?,
+          download_queue:  nil,
+          cask_installers: fetched&.cask_installers,
+        )
+      rescue => e
+        ofail e
+        []
+      end
+
       sig { override.void }
       def run
         args = self.args
         force = args.force?
         verbose = args.verbose?
-        formulae = T.let([], T::Array[Formula])
-        casks = T.let([], T::Array[Cask::Cask])
-        unavailable_errors = T.let(
-          [],
-          T::Array[T.any(FormulaOrCaskUnavailableError, NoSuchKegError)],
-        )
         ask = !args.no_ask?
         Homebrew::Trust.trust_fully_qualified_items!(args.named, type: args.only_formula_or_cask, ask:)
 
-        args.named.to_formulae_and_casks_and_unavailable(method: :resolve).each do |item|
-          case item
-          when FormulaOrCaskUnavailableError, NoSuchKegError
-            unavailable_errors << item
-          when Formula
-            formulae << item
-          when Cask::Cask
-            casks << item
-          end
-        end
+        formulae, casks, unavailable_errors = args.named.to_resolved_packages
 
         if args.build_from_source?
           unless DevelopmentTools.installed?
@@ -153,42 +164,43 @@ module Homebrew
           Install.warn_on_build_from_source
         end
 
-        casks = casks.filter_map do |cask|
-          if cask.pinned?
-            onoe "#{cask.full_name} is pinned. You must unpin it to reinstall."
-            next
-          end
-          cask
+        casks.reject! do |cask|
+          next false unless cask.pinned?
+
+          ofail "#{cask.full_name} is pinned. You must unpin it to reinstall."
+          true
         end
+
         shared_download_queue = T.let(nil, T.nilable(Homebrew::DownloadQueue))
-        casks_prefetched = T.let(false, T::Boolean)
         reinstalled_formulae = T.let([], T::Array[Formula])
-        prefetched_cask_installers = T.let([], T::Array[Cask::Installer])
 
         Install.ask_casks casks, action: "reinstallation", skip_cask_deps: args.skip_cask_deps? if ask
 
         unless formulae.empty?
           Install.perform_preinstall_checks_once
 
+          install_options = {
+            flags:                      args.flags_only,
+            force_bottle:               args.force_bottle?,
+            build_from_source_formulae: args.build_from_source_formulae,
+            interactive:                args.interactive?,
+            keep_tmp:                   args.keep_tmp?,
+            debug_symbols:              args.debug_symbols?,
+            force:,
+            debug:                      args.debug?,
+            quiet:                      args.quiet?,
+            verbose:,
+          }
           reinstall_contexts = formulae.filter_map do |formula|
             if formula.pinned?
-              onoe "#{formula.full_name} is pinned. You must unpin it to reinstall."
+              ofail "#{formula.full_name} is pinned. You must unpin it to reinstall."
               next
             end
             Migrator.migrate_if_needed(formula, force:)
             Homebrew::Reinstall.build_install_context(
               formula.latest_formula,
-              flags:                      args.flags_only,
-              force_bottle:               args.force_bottle?,
-              build_from_source_formulae: args.build_from_source_formulae,
-              interactive:                args.interactive?,
-              keep_tmp:                   args.keep_tmp?,
-              debug_symbols:              args.debug_symbols?,
-              force:,
-              debug:                      args.debug?,
-              quiet:                      args.quiet?,
-              verbose:,
-              git:                        args.git?,
+              **install_options,
+              git: args.git?,
             )
           end
 
@@ -200,20 +212,7 @@ module Homebrew
           end
 
           dependants = begin
-            Upgrade.dependants(
-              formulae,
-              flags:                      args.flags_only,
-              ask:                        ask,
-              force_bottle:               args.force_bottle?,
-              build_from_source_formulae: args.build_from_source_formulae,
-              interactive:                args.interactive?,
-              keep_tmp:                   args.keep_tmp?,
-              debug_symbols:              args.debug_symbols?,
-              force:,
-              debug:                      args.debug?,
-              quiet:                      args.quiet?,
-              verbose:,
-            )
+            Upgrade.dependants(formulae, **install_options, ask:)
           # Ensure the early download queue is shut down on interrupts.
           rescue Exception # rubocop:disable Lint/RescueException
             shared_download_queue&.shutdown
@@ -221,83 +220,32 @@ module Homebrew
           end
 
           # Main block: if asking the user is enabled, show dry-run information.
-          if ask
-            Install.ask_formulae(
-              formulae_installers,
-              dependants,
-              action:                     "reinstallation",
-              flags:                      args.flags_only,
-              force_bottle:               args.force_bottle?,
-              build_from_source_formulae: args.build_from_source_formulae,
-              interactive:                args.interactive?,
-              keep_tmp:                   args.keep_tmp?,
-              debug_symbols:              args.debug_symbols?,
-              force:,
-              debug:                      args.debug?,
-              quiet:                      args.quiet?,
+          Install.ask_formulae(formulae_installers, dependants, action: "reinstallation", **install_options) if ask
+          dependent_formulae_installers = Upgrade.dependent_formula_installers(dependants, formulae,
+                                                                               **install_options)
+
+          download_queue = shared_download_queue || Homebrew::DownloadQueue.new(pour: true)
+          fetched = Install::FetchResult.fetch(formulae_installers, dependent_formulae_installers, casks,
+                                               download_queue:) do |cask|
+            Cask::Installer.new(
+              cask,
+              binaries:       args.binaries?,
               verbose:,
-            )
-          end
-
-          dependent_formulae_installers = Upgrade.dependent_formula_installers(
-            dependants,
-            formulae,
-            flags:                      args.flags_only,
-            force_bottle:               args.force_bottle?,
-            build_from_source_formulae: args.build_from_source_formulae,
-            interactive:                args.interactive?,
-            keep_tmp:                   args.keep_tmp?,
-            debug_symbols:              args.debug_symbols?,
-            force:,
-            debug:                      args.debug?,
-            quiet:                      args.quiet?,
-            verbose:,
-          )
-
-          shared_download_queue ||= Homebrew::DownloadQueue.new(pour: true)
-          download_queue = shared_download_queue
-          begin
-            all_formulae_installers = Install.enqueue_formulae(
-              (formulae_installers + dependent_formulae_installers).uniq { |fi| fi.formula.full_name },
+              force:,
+              adopt:          args.adopt?,
+              skip_cask_deps: args.skip_cask_deps?,
+              require_sha:    args.cask_require_sha?,
+              reinstall:      true,
+              zap:            args.zap?,
               download_queue:,
+              defer_fetch:    true,
             )
-
-            if casks.any?
-              prefetched_cask_installers = casks.map do |cask|
-                Cask::Installer.new(
-                  cask,
-                  binaries:       args.binaries?,
-                  verbose:,
-                  force:,
-                  adopt:          args.adopt?,
-                  skip_cask_deps: args.skip_cask_deps?,
-                  require_sha:    args.cask_require_sha?,
-                  reinstall:      true,
-                  zap:            args.zap?,
-                  download_queue:,
-                  defer_fetch:    true,
-                )
-              end
-              prefetched_cask_installers = Install.enqueue_cask_installers(prefetched_cask_installers)
-            end
-
-            download_queue.fetch(heading: Install.combined_fetch_downloads_heading(
-              formula_names: all_formulae_installers.map { |fi| fi.formula.name },
-              cask_names:    casks.map(&:full_name),
-            ))
-            if casks.any?
-              all_formulae_installers = Install.reject_failed_downloads(all_formulae_installers, download_queue:)
-              Install.fetch_cask_dependencies(prefetched_cask_installers, download_queue:)
-              casks_prefetched = true
-            end
-            all_formulae_installers = Install.reject_failed_downloads(all_formulae_installers, download_queue:)
-            formulae_installers &= all_formulae_installers
-            dependent_formulae_installers &= all_formulae_installers
-          ensure
-            download_queue.shutdown
           end
+          formulae_installers = fetched.formula_installers
+          dependent_formulae_installers = fetched.dependent_formula_installers
 
-          Utils::Analytics.report_installs(formulae: all_formulae_installers, casks: prefetched_cask_installers)
+          Utils::Analytics.report_installs(formulae: formulae_installers | dependent_formulae_installers,
+                                           casks:    fetched.cask_installers)
 
           # Reinstall everything that did download, rather than aborting the
           # whole run; the failures above still exit nonzero at the end.
@@ -315,41 +263,13 @@ module Homebrew
 
           reinstalled_formulae |= Upgrade.upgrade_dependents(
             dependants, formulae,
-            flags:                         args.flags_only,
-            force_bottle:                  args.force_bottle?,
-            build_from_source_formulae:    args.build_from_source_formulae,
-            interactive:                   args.interactive?,
-            keep_tmp:                      args.keep_tmp?,
-            debug_symbols:                 args.debug_symbols?,
-            force:,
-            debug:                         args.debug?,
-            quiet:                         args.quiet?,
-            verbose:,
+            **install_options,
             cleanup:                       false,
             prefetched_formula_installers: dependent_formulae_installers
           )
         end
 
-        reinstalled_casks = T.let([], T::Array[Cask::Cask])
-        if casks.any?
-          begin
-            reinstalled_casks = Cask::Reinstall.reinstall_casks(
-              *casks,
-              binaries:        args.binaries?,
-              verbose:,
-              force:,
-              adopt:           args.adopt?,
-              require_sha:     args.cask_require_sha?,
-              skip_cask_deps:  args.skip_cask_deps?,
-              zap:             args.zap?,
-              skip_prefetch:   casks_prefetched,
-              download_queue:  nil,
-              cask_installers: casks_prefetched ? prefetched_cask_installers : nil,
-            )
-          rescue => e
-            ofail e
-          end
-        end
+        reinstalled_casks = reinstall_casks(casks, fetched)
 
         unavailable_errors.each { |e| ofail e }
 

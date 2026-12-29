@@ -114,6 +114,24 @@ RSpec.describe Utils do
     end
   end
 
+  describe ".fuzzy_search" do
+    it "matches a likely misspelling against names without their tap" do
+      expect(described_class.fuzzy_search(%w[testball foo/bar/twin], "twim")).to eq(["twin"])
+    end
+  end
+
+  describe ".fuzzy_search_full_names" do
+    it "returns every full name that the name is a likely misspelling of" do
+      full_names = %w[testball twin foo/bar/twin foo/baz/twin]
+
+      expect(described_class.fuzzy_search_full_names(full_names, "twim")).to eq(%w[twin foo/bar/twin foo/baz/twin])
+    end
+
+    it "matches a likely misspelling of a full name" do
+      expect(described_class.fuzzy_search_full_names(%w[foo/bar/twin], "foo/bar/twim")).to eq(["foo/bar/twin"])
+    end
+  end
+
   describe ".tap_from_full_name" do
     it "returns the tap for a full name" do
       expect(described_class.tap_from_full_name("homebrew/core/wget")).to eq("homebrew/core")
@@ -235,17 +253,14 @@ RSpec.describe Utils do
   end
 
   describe ".safe_filename?" do
-    test_each_hash({
-      "formula-1.2.3.tar.gz" => true,
-      ""                     => true,
-      "etc/passwd"           => false,
-      "with\nnewline"        => false,
-      "with\0null"           => false,
-      "with\ttab"            => false,
-    }) do |filename, safe|
-      it "checks the safety of #{filename.inspect}" do
-        expect(described_class.safe_filename?(filename)).to be(safe)
-      end
+    specify(:aggregate_failures) do
+      expect(described_class.safe_filename?("formula-1.2.3.tar.gz")).to be(true)
+      expect(described_class.safe_filename?("")).to be(true)
+
+      expect(described_class.safe_filename?("etc/passwd")).to be(false)
+      expect(described_class.safe_filename?("with\nnewline")).to be(false)
+      expect(described_class.safe_filename?("with\0null")).to be(false)
+      expect(described_class.safe_filename?("with\ttab")).to be(false)
     end
 
     # A basename is only unsafe here if it can escape its directory or smuggle a

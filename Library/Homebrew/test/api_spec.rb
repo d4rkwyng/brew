@@ -15,12 +15,10 @@ RSpec.describe Homebrew::API do
   end
 
   describe "::with_no_api_env" do
-    before do
+    it "sets the API environment for the duration of the block" do
       ENV.delete("HOMEBREW_NO_INSTALL_FROM_API")
       ENV.delete("HOMEBREW_AUTOMATICALLY_SET_NO_INSTALL_FROM_API")
-    end
 
-    it "sets the API environment for the duration of the block" do
       values = described_class.with_no_api_env do
         [ENV.fetch("HOMEBREW_NO_INSTALL_FROM_API", nil),
          ENV.fetch("HOMEBREW_AUTOMATICALLY_SET_NO_INSTALL_FROM_API", nil)]
@@ -114,7 +112,7 @@ RSpec.describe Homebrew::API do
         target.write json
 
         expect { described_class.fetch_json_api_file("foo.jws.json", target:) }
-          .to raise_error(SystemExit).and output(/Failed to verify integrity/).to_stderr
+          .to raise_error(SystemExit).and output(/Failed to verify the data/).to_stderr
         expect(target.read).to eq json
       end
     end
@@ -192,7 +190,9 @@ RSpec.describe Homebrew::API do
     def stub_curl(status:, etag: "")
       allow(Utils::Curl).to receive(:curl_download) do |*args, to:, **|
         curl_args.replace(args)
-        File.write(args.fetch(args.index("--etag-save") + 1), etag) if etag && args.include?("--etag-save")
+        if etag && args.include?("--etag-save")
+          File.write(args.drop_while { |arg| arg != "--etag-save" }.fetch(1), etag)
+        end
         to.write json if status == 200
         curl_result(status)
       end
@@ -361,7 +361,7 @@ RSpec.describe Homebrew::API do
         allow(described_class).to receive(:opoo)
         allow(Utils::Curl).to receive(:curl_download) do |*args, to:, **|
           to.write '{"partial":'
-          File.write(args.fetch(args.index("--etag-save") + 1), 'W/"partial"')
+          File.write(args.drop_while { |arg| arg != "--etag-save" }.fetch(1), 'W/"partial"')
           raise ErrorDuringExecution.new(["curl"], status: 18)
         end
 
@@ -568,51 +568,42 @@ RSpec.describe Homebrew::API do
       expect(fetch_target).to eq("foo" => "bar")
     end
 
+    it "accepts an unpadded signature" do
+      target.write envelope_json('{"foo":"bar"}', signature: sign_payload('{"foo":"bar"}').delete("="))
+      expect(fetch_target).to eq("foo" => "bar")
+    end
+
+    it "rejects a signature that is not valid base64" do
+      target.write envelope_json('{"foo":"bar"}', signature: "a")
+      expect { fetch_target }.to raise_error(ArgumentError)
+    end
+
     it "raises when the envelope signature does not verify" do
       target.write envelope_json('{"foo":"bar"}', signature: sign_payload('{"foo":"evil"}'))
       expect { fetch_target }.to raise_error(SystemExit)
-        .and output(/Failed to verify integrity \(signature mismatch\)/).to_stderr
+        .and output(/Failed to verify the data \(signature mismatch\)/).to_stderr
     end
   end
 
   describe "::fetch_api_files!" do
-    context "when the API cache is current" do
-      before do
-        target = mktmpdir/"packages.json"
-        target.write json
-        allow(Homebrew::API::Internal).to receive(:cached_packages_json_file_path).and_return(target)
-        allow(Homebrew::EnvConfig).to receive(:no_auto_update?).and_return(true)
-      end
+    it "does not initialise downloads when the API cache is current" do
+      target = mktmpdir/"packages.json"
+      target.write json
+      allow(Homebrew::API::Internal).to receive(:cached_packages_json_file_path).and_return(target)
+      allow(Homebrew::EnvConfig).to receive(:no_auto_update?).and_return(true)
 
-      it "does not initialise downloads" do
-        expect(Homebrew::API::Internal).not_to receive(:fetch_packages_api!)
-        described_class.fetch_api_files!
-      end
+      expect(Homebrew::API::Internal).not_to receive(:fetch_packages_api!)
+      described_class.fetch_api_files!
     end
 
-    context "with a missing API cache" do
-      before do
-        queue = instance_double(Homebrew::DownloadQueue, fetch: nil, shutdown: nil)
-        allow(Homebrew::DownloadQueue).to receive(:new).and_return(queue)
-        allow(Homebrew::API::Internal).to receive(:cached_packages_json_file_path)
-          .and_return(mktmpdir/"packages.json")
-        allow(Homebrew).to receive(:running_as_root_but_not_owned_by_root?).and_return(true)
-      end
+    it "handles a missing API cache before refusing root downloads" do
+      queue = instance_double(Homebrew::DownloadQueue, fetch: nil, shutdown: nil)
+      allow(Homebrew::DownloadQueue).to receive(:new).and_return(queue)
+      allow(Homebrew::API::Internal).to receive(:cached_packages_json_file_path).and_return(mktmpdir/"packages.json")
+      allow(Homebrew).to receive(:running_as_root_but_not_owned_by_root?).and_return(true)
 
-      it "handles the cache before refusing root downloads" do
-        expect(Homebrew::API::Internal).to receive(:fetch_packages_api!).and_return([{}, false])
-        described_class.fetch_api_files!
-      end
-    end
-  end
-
-  describe "::urlsafe_decode64" do
-    it "decodes unpadded URL-safe base64" do
-      expect(described_class.instance_eval { urlsafe_decode64("SGVsbG8") }).to eq("Hello")
-    end
-
-    it "rejects invalid base64" do
-      expect { described_class.instance_eval { urlsafe_decode64("a") } }.to raise_error(ArgumentError)
+      expect(Homebrew::API::Internal).to receive(:fetch_packages_api!).and_return([{}, false])
+      described_class.fetch_api_files!
     end
   end
 

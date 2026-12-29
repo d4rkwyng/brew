@@ -1,10 +1,12 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "rubocops/shared/helper_functions"
+
 module RuboCop
   module Cop
     module Cask
-      # This cop checks that the keys of a cask's `arch`/`on_arch_conditional` and
+      # Checks that the keys of a cask's `arch`/`on_arch_conditional` and
       # `os`/`on_system_conditional` stanza are ordered like the `on_<system>` blocks:
       # ARM before Intel, and macOS before Linux.
       #
@@ -24,7 +26,7 @@ module RuboCop
       # os_var = on_system_conditional macos: "...", linux: "..."
       # ```
       class ConditionalArgumentsOrder < Base
-        include RangeHelp
+        include HelperFunctions
         extend AutoCorrector
 
         MESSAGE = "`%<stanza>s` keys should be ordered: %<keys>s"
@@ -36,6 +38,8 @@ module RuboCop
         ARCH_ORDER = [:arm, :intel].freeze
         OS_ORDER = [:macos, :linux].freeze
 
+        # Cask DSL calls have no receiver, so they are never `csend` nodes.
+        # rubocop:disable InternalAffairs/OnSendWithoutOnCSend
         sig { params(node: RuboCop::AST::SendNode).void }
         def on_send(node)
           stanza = node.method_name
@@ -44,21 +48,23 @@ module RuboCop
           when *OS_STANZAS then OS_ORDER
           else return
           end
-          return if node.receiver || !(hash = node.first_argument)&.hash_type?
+          return if node.receiver || !(hash = node.first_argument).is_a?(RuboCop::AST::HashNode)
 
           pairs = hash.pairs
-          return unless pairs.all? { |pair| pair.key.sym_type? && order.include?(pair.key.value) }
+          return unless pairs.all? { |pair| order.include?(symbol_key(pair)) }
 
           sorted = pairs.each_with_index
-                        .sort_by { |pair, index| [order.index(pair.key.value), index] }
+                        .sort_by { |pair, index| [order.index(symbol_key(pair)), index] }
                         .map(&:first)
           return if pairs == sorted
 
-          node = node.parent if conditional_variable?(node.parent)
+          parent = node.parent
+          node = parent if parent && conditional_variable?(parent)
           add_offense(node, message: format(MESSAGE, stanza:, keys: order.join(", "))) do |corrector|
-            corrector.replace(hash.source_range, rebuild(sorted))
+            corrector.replace(hash, rebuild(sorted))
           end
         end
+        # rubocop:enable InternalAffairs/OnSendWithoutOnCSend
 
         private
 

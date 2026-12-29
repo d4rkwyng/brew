@@ -41,17 +41,58 @@ RSpec.describe Homebrew::Cmd::Uses do
       allow(Formula).to receive(:core_names).and_return(%w[bar baz foo])
     end
 
-    context "with API data" do
+    it "loads only the formulae whose API data names the used formula" do
+      cmd = described_class.new(["--formula", "foo"])
+      allow(cmd.args.named).to receive(:to_formulae)
+        .and_return([instance_double(Formula, name: "foo", full_name: "foo")])
+      allow(Homebrew::API::Internal).to receive(:formula_names_including)
+        .with(["\"foo\"", "/foo\""])
+        .and_return(["bar"])
+
+      expect(Formula).to receive(:all).with(core_names: ["bar"]).and_return([])
+      cmd.run
+    end
+
+    context "with recursive dependencies" do
+      sig { returns(Homebrew::Cmd::Uses) }
+      let(:cmd) { described_class.new(["--recursive", "foo"]) }
+
       before do
+        allow(CoreCaskTap.instance).to receive_messages(installed?: false, cask_tokens: %w[app other])
         allow(cmd.args.named).to receive(:to_formulae)
           .and_return([instance_double(Formula, name: "foo", full_name: "foo")])
-        allow(Homebrew::API::Internal).to receive(:formula_names_including)
-          .with(["\"foo\"", "/foo\""])
-          .and_return(["bar"])
+        allow(Homebrew::API::Internal).to receive_messages(
+          formula_aliases: { "foo@1" => "foo" },
+          formula_renames: { "oldbar" => "bar" },
+          formula_hashes:  {
+            "foo"       => {},
+            "bar"       => { "stable_dependencies" => ["other", { "foo@1" => ":recommended" }] },
+            "baz"       => { "stable_uses_from_macos" => [["homebrew/core/oldbar"]] },
+            "head"      => { "head_dependencies" => ["baz"] },
+            "unrelated" => { "desc" => "foo", "stable_dependencies" => ["other", { "foo" => ":build" }] },
+          },
+          cask_hashes:     {
+            "app"       => { "depends_on_args" => { ":formula" => ["foo", "baz"] } },
+            "localised" => { "language_variations" => [
+              { ":overrides" => { "depends_on_args" => { ":formula" => ["bar"] } } },
+            ] },
+            "other"     => { "depends_on_args" => { ":macos" => ":any" } },
+          },
+        )
       end
 
-      it "loads only formulae that name the used formula" do
-        expect(Formula).to receive(:all).with(core_names: ["bar"]).and_return([])
+      it "loads only packages that lead to the used formula", :aggregate_failures do
+        expect(Formula).to receive(:all).with(core_names: %w[bar baz head]).and_return([])
+        expect(Cask::Cask).to receive(:all).with(core_tokens: %w[app localised]).and_return([])
+        cmd.run
+      end
+
+      it "loads every core formula when a dependent can be an implicit dependency", :aggregate_failures do
+        allow(DependencyCollector).to receive(:new)
+          .and_return(instance_double(DependencyCollector, implicit_dependency_names: Set["baz"]))
+
+        expect(Formula).to receive(:all).with(core_names: %w[bar baz foo]).and_return([])
+        expect(Cask::Cask).to receive(:all).with(core_tokens: %w[app other]).and_return([])
         cmd.run
       end
     end
@@ -65,18 +106,15 @@ RSpec.describe Homebrew::Cmd::Uses do
       cmd.run
     end
 
-    context "when the used formula can be an implicit dependency" do
-      before do
-        allow(cmd.args.named).to receive(:to_formulae)
-          .and_return([instance_double(Formula, name: "foo", full_name: "foo")])
-        allow(DependencyCollector).to receive(:new)
-          .and_return(instance_double(DependencyCollector, implicit_dependency_names: Set["foo"]))
-      end
+    it "loads every core formula when the used formula can be an implicit dependency" do
+      cmd = described_class.new(["--formula", "foo"])
+      allow(cmd.args.named).to receive(:to_formulae)
+        .and_return([instance_double(Formula, name: "foo", full_name: "foo")])
+      allow(DependencyCollector).to receive(:new)
+        .and_return(instance_double(DependencyCollector, implicit_dependency_names: Set["foo"]))
 
-      it "loads every core formula" do
-        expect(Formula).to receive(:all).with(core_names: %w[bar baz foo]).and_return([])
-        cmd.run
-      end
+      expect(Formula).to receive(:all).with(core_names: %w[bar baz foo]).and_return([])
+      cmd.run
     end
   end
 

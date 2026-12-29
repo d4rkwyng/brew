@@ -77,15 +77,15 @@ class Caveats
       ""
     else
       <<~EOS
-        #{formula.name} is keg-only, which means it was not symlinked into #{HOMEBREW_PREFIX},
-        because #{formula.keg_only_reason.to_s.chomp}.
+        #{formula.name} is keg-only because #{formula.keg_only_reason.to_s.chomp}.
+        It is not symlinked into #{HOMEBREW_PREFIX} by default.
       EOS
     end.dup
 
     if formula.bin.directory? || formula.sbin.directory?
       s << <<~EOS
 
-        If you need to have #{formula.name} first in your PATH, run:
+        To put #{formula.name} first in your PATH, run:
       EOS
       s << "  #{Utils::Shell.prepend_path_in_profile(formula.opt_bin.to_s)}\n" if formula.bin.directory?
       s << "  #{Utils::Shell.prepend_path_in_profile(formula.opt_sbin.to_s)}\n" if formula.sbin.directory?
@@ -94,7 +94,7 @@ class Caveats
     if formula.lib.directory? || formula.include.directory?
       s << <<~EOS
 
-        For compilers to find #{formula.name} you may need to set:
+        If compilers cannot find #{formula.name}, set:
       EOS
 
       s << "  #{Utils::Shell.export_value("LDFLAGS", "-L#{formula.opt_lib}")}\n" if formula.lib.directory?
@@ -105,7 +105,7 @@ class Caveats
          ((formula.lib/"pkgconfig").directory? || (formula.share/"pkgconfig").directory?)
         s << <<~EOS
 
-          For pkgconf to find #{formula.name} you may need to set:
+          If `pkgconf` cannot find #{formula.name}, set:
         EOS
 
         if (formula.lib/"pkgconfig").directory?
@@ -122,7 +122,7 @@ class Caveats
         cmake_path = Utils::Shell.export_value("CMAKE_PREFIX_PATH", formula.opt_prefix.to_s)
         s << <<~EOS
 
-          For cmake to find #{formula.name} you may need to set:
+          If `cmake` cannot find #{formula.name}, set:
             #{cmake_path}
         EOS
       end
@@ -149,28 +149,46 @@ class Caveats
     sibling, external = shadowed.partition { |_, shadower| sibling_keg_name(shadower) }
     blocks = []
 
-    if external.any?
-      blocks << <<~EOS
-        #{shadowed_columns(external)}
-        Running these by name will not invoke the version provided by Homebrew
-        because the shadowing commands come earlier in your PATH.
-      EOS
-    end
+    blocks << "#{shadowed_columns(external)}\n" if external.any?
 
     if sibling.any?
       blocks << <<~EOS
         #{shadowed_columns(sibling)}
-        Running these by name will not invoke the version provided by this formula.
-        Run `brew link #{formula.name}` to switch the active version to this keg.
+        Run `brew link #{formula.name}` to switch to this version.
       EOS
     end
 
     s = blocks.join("\n").dup
     unless Homebrew::EnvConfig.no_env_hints?
-      s << "Disable this behaviour by setting `HOMEBREW_NO_PATH_SHADOW_CHECK=1`.\n"
+      s << "To skip this PATH check, set `HOMEBREW_NO_PATH_SHADOW_CHECK=1`.\n"
       s << "Hide these hints with `HOMEBREW_NO_ENV_HINTS=1` (see `man brew`).\n"
     end
     s
+  end
+
+  # A warning that a linked sibling formula's commands are invoked by name
+  # instead of this pinned formula's.
+  sig { returns(T.nilable(String)) }
+  def pinned_sibling_text
+    siblings = shadowed_path_executables.filter_map { |_, path| path if sibling_keg_name(path) }
+    shadower = siblings.find { |path| Keg.for(path).linked? }
+    return unless shadower
+
+    keg = Keg.for(shadower)
+    name = formula.full_name
+    advice = ["remove the pin, run:\n  brew unpin #{name}"]
+    # `brew link` does not change commands found in a sibling's `opt` directory
+    # and refuses formulae that are keg-only for another reason without `--force`.
+    if siblings.all? { |path| [HOMEBREW_PREFIX/"bin", HOMEBREW_PREFIX/"sbin"].include?(path.dirname) } &&
+       (!formula.keg_only? || formula.keg_only_reason&.versioned_formula?)
+      advice << "switch to #{name}, run:\n  brew link #{name}"
+      # `brew doctor` asks for unlinked formulae to be linked unless they are keg-only.
+      advice.reverse! unless formula.keg_only?
+    end
+    <<~EOS
+      #{name} is pinned, but #{keg.name} (#{keg.version}) is the linked version.
+      To #{advice.join("\nOr to ")}
+    EOS
   end
 
   private
@@ -182,7 +200,7 @@ class Caveats
       names = executables.map { |name, _| name }
       linked_sibling = sibling ? "linked #{sibling} " : ""
       columns = Formatter.columns(names, min_width: names.map(&:length).max.to_i)
-      "The following #{formula.name} executables are shadowed by #{linked_sibling}commands in #{dir}:\n#{columns}"
+      "Your shell uses these #{linked_sibling}commands from #{dir} instead of #{formula.name}'s:\n#{columns}"
     end.join
        .chomp
   end
@@ -298,8 +316,8 @@ class Caveats
 
     # Brew services only works with these two tools
     return <<~EOS if !Utils::Service.systemctl? && !Utils::Service.launchctl? && formula.service.command?
-      #{Formatter.warning("Warning:")} #{formula.name} provides a service which can only be used on macOS or systemd!
-      You can manually execute the service instead with:
+      #{Formatter.warning("Warning:")} Homebrew could not find `launchctl` or `systemctl`.
+      To start #{formula.name} manually, run:
         #{formula.service.manual_command}
     EOS
 
@@ -317,7 +335,7 @@ class Caveats
     end
 
     if formula.service.command?
-      s << "Or, if you don't want/need a background service you can just run:"
+      s << "To start #{formula.full_name} without a background service, run:"
       s << "  #{formula.service.manual_command}"
     end
 
@@ -325,7 +343,7 @@ class Caveats
     # check if this is being run under `tmux` to avoid failing
     if ENV.fetch("HOMEBREW_TMUX",
                  false) && File.executable?("/usr/bin/pbpaste") && !SystemCommand.quiet_system("/usr/bin/pbpaste")
-      s << "" << "WARNING: brew services will fail when run under tmux."
+      s << "" << "Warning: `brew services` does not work under `tmux`. Run it outside this session."
     end
 
     "#{s.join("\n")}\n" unless s.empty?

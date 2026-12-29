@@ -15,8 +15,8 @@ lock()
   if [[ ! -w "${lock_dir}" ]]
   then
     odie <<EOS
-Can't create \`brew ${command_name_and_args}\` lock in ${lock_dir}!
-Fix permissions by running:
+Cannot create a lock for \`brew ${command_name_and_args}\` in ${lock_dir}.
+To fix this, run:
   sudo chown -R ${USER-\$(whoami)} ${HOMEBREW_PREFIX}/var/homebrew
 EOS
   fi

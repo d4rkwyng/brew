@@ -35,7 +35,7 @@ module Cask
           auto_updates:      cask.auto_updates == true,
         ),
         shadowed_by:         shadowed_by&.name,
-        conflicts:           cask.conflicts_with&.dig(:cask).to_a.sort,
+        conflicts:           cask.conflicts_with.to_h.fetch(:cask, []).sort,
         installed_conflicts:,
         installation_status: [installation_info(cask, installed:)],
         source_url:          repo_url(cask),
@@ -82,7 +82,7 @@ module Cask
     sig { params(cask: Cask, installed: T::Boolean).returns(String) }
     def self.installation_info(cask, installed:)
       return "Not installed" unless installed
-      return "No installed version" unless cask.installed_version.present?
+      return "No installed version" if cask.installed_version.blank?
 
       ::Utils::InfoDisplay.installation_status(Tab.for_cask(cask))
     end
@@ -104,7 +104,7 @@ module Cask
       end
       related_casks.sort_by(&:full_name).filter_map do |installed_cask|
         installed_version = installed_cask.installed_version(from_tap: true)
-        next unless installed_version.present?
+        next if installed_version.blank?
 
         versioned_staged_path = installed_cask.caskroom_path.join(installed_version)
         path_exists = versioned_staged_path.exist?
@@ -139,7 +139,7 @@ module Cask
     def self.deps_info(cask, mark_uninstalled: true)
       depends_on = cask.depends_on
 
-      formula_deps = Array(depends_on[:formula]).map do |dep|
+      formula_deps = depends_on.formula.map do |dep|
         name = dep.to_s
         decorate_dependency(
           name,
@@ -148,7 +148,7 @@ module Cask
         )
       end
 
-      cask_deps = Array(depends_on[:cask]).map do |dep|
+      cask_deps = depends_on.cask.map do |dep|
         name = dep.to_s
         decorate_dependency(
           "#{name} (cask)",

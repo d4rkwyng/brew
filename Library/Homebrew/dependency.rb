@@ -73,6 +73,70 @@ class Dependency
   sig { returns(Pathname) }
   def opt_libexec = Utils::Path.formula_opt_libexec(name)
 
+  sig { override.returns(T::Array[String]) }
+  def option_names
+    [Utils.name_from_full_name(name)].freeze
+  end
+
+  sig { overridable.returns(T::Boolean) }
+  def uses_from_macos?
+    false
+  end
+
+  sig { returns(String) }
+  def to_s = name
+
+  sig { returns(String) }
+  def inspect
+    "#<#{self.class.name}: #{name.inspect} #{tags.inspect}>"
+  end
+
+  sig { params(formula: Formula).returns(T.self_type) }
+  def dup_with_formula_name(formula)
+    self.class.new(formula.full_name.to_s, tags)
+  end
+
+  class << self
+    sig { params(key: T.nilable(String), cache_timestamp: T.nilable(Time)).returns(T::Hash[T.any(String, Symbol), T.untyped]) }
+    def cache(key, cache_timestamp: nil)
+      @cache = T.let(@cache, T.nilable(T::Hash[Symbol, T.untyped]))
+      @cache ||= { timestamped: {}, not_timestamped: {} }
+
+      if cache_timestamp
+        @cache[:timestamped][cache_timestamp] ||= {}
+        @cache[:timestamped][cache_timestamp][key] ||= {}
+      else
+        @cache[:not_timestamped][key] ||= {}
+      end
+    end
+
+    sig { void }
+    def clear_cache
+      return unless @cache
+
+      # No need to clear the timestamped cache as it's timestamped, and doing so causes problems in `expand`.
+      # See https://github.com/Homebrew/brew/pull/20896#issuecomment-3419257460
+      @cache[:not_timestamped].clear
+    end
+
+    sig { params(key: T.nilable(String), cache_timestamp: T.nilable(Time)).void }
+    def delete_timestamped_cache_entry(key, cache_timestamp)
+      return unless @cache
+      return unless (timestamp_entry = @cache[:timestamped][cache_timestamp])
+
+      timestamp_entry.delete(key)
+      @cache[:timestamped].delete(cache_timestamp) if timestamp_entry.empty?
+    end
+
+    private
+
+    # CaskDependent may not be initialized yet, so we don't use a runtime sig
+    T::Sig::WithoutRuntime.sig { params(dependent: T.any(Formula, CaskDependent)).returns(String) }
+    def cache_id(dependent)
+      "#{dependent.full_name}_#{dependent.class}"
+    end
+  end
+
   sig { returns(Formula) }
   def to_installed_formula
     raise FormulaUnavailableError, name unless formula_name?
@@ -204,29 +268,6 @@ class Dependency
     required
   end
 
-  sig { override.returns(T::Array[String]) }
-  def option_names
-    [Utils.name_from_full_name(name)].freeze
-  end
-
-  sig { overridable.returns(T::Boolean) }
-  def uses_from_macos?
-    false
-  end
-
-  sig { returns(String) }
-  def to_s = name
-
-  sig { returns(String) }
-  def inspect
-    "#<#{self.class.name}: #{name.inspect} #{tags.inspect}>"
-  end
-
-  sig { params(formula: Formula).returns(T.self_type) }
-  def dup_with_formula_name(formula)
-    self.class.new(formula.full_name.to_s, tags)
-  end
-
   class << self
     sig { returns(T.nilable(T::Array[T.any(String, Symbol)])) }
     attr_reader :expand_stack
@@ -253,7 +294,7 @@ class Dependency
                                                  arg1: Dependency).returns(T.nilable(Symbol))),
       ).returns(T::Array[Dependency])
     }
-    def expand(dependent, deps = dependent.deps, cache_key: nil, root_cache_key: cache_key, cache_timestamp: nil,
+    def expand(dependent, deps = dependent.deps.to_a, cache_key: nil, root_cache_key: cache_key, cache_timestamp: nil,
                formula_cache: nil, &block)
       raise ArgumentError, "formula_cache requires cache_key" if formula_cache && cache_key.blank?
 
@@ -319,6 +360,17 @@ class Dependency
       end
     end
 
+    private
+
+    sig { params(dep: Dependency, formula_cache: T.nilable(T::Hash[Dependency, Formula])).returns(Formula) }
+    def formula_for_dependency(dep, formula_cache)
+      return dep.to_formula unless formula_cache
+
+      formula_cache[dep] ||= dep.to_formula
+    end
+  end
+
+  class << self
     sig { params(all: T::Array[Dependency]).returns(T::Array[Dependency]) }
     def merge_repeats(all)
       grouped = all.group_by(&:name)
@@ -335,51 +387,7 @@ class Dependency
       end
     end
 
-    sig { params(key: T.nilable(String), cache_timestamp: T.nilable(Time)).returns(T::Hash[T.any(String, Symbol), T.untyped]) }
-    def cache(key, cache_timestamp: nil)
-      @cache = T.let(@cache, T.nilable(T::Hash[Symbol, T.untyped]))
-      @cache ||= { timestamped: {}, not_timestamped: {} }
-
-      if cache_timestamp
-        @cache[:timestamped][cache_timestamp] ||= {}
-        @cache[:timestamped][cache_timestamp][key] ||= {}
-      else
-        @cache[:not_timestamped][key] ||= {}
-      end
-    end
-
-    sig { void }
-    def clear_cache
-      return unless @cache
-
-      # No need to clear the timestamped cache as it's timestamped, and doing so causes problems in `expand`.
-      # See https://github.com/Homebrew/brew/pull/20896#issuecomment-3419257460
-      @cache[:not_timestamped].clear
-    end
-
-    sig { params(key: T.nilable(String), cache_timestamp: T.nilable(Time)).void }
-    def delete_timestamped_cache_entry(key, cache_timestamp)
-      return unless @cache
-      return unless (timestamp_entry = @cache[:timestamped][cache_timestamp])
-
-      timestamp_entry.delete(key)
-      @cache[:timestamped].delete(cache_timestamp) if timestamp_entry.empty?
-    end
-
     private
-
-    # CaskDependent may not be initialized yet, so we don't use a runtime sig
-    T::Sig::WithoutRuntime.sig { params(dependent: T.any(Formula, CaskDependent)).returns(String) }
-    def cache_id(dependent)
-      "#{dependent.full_name}_#{dependent.class}"
-    end
-
-    sig { params(dep: Dependency, formula_cache: T.nilable(T::Hash[Dependency, Formula])).returns(Formula) }
-    def formula_for_dependency(dep, formula_cache)
-      return dep.to_formula unless formula_cache
-
-      formula_cache[dep] ||= dep.to_formula
-    end
 
     sig { params(deps: T::Array[Dependency]).returns(T::Array[T.any(String, Symbol)]) }
     def merge_tags(deps)
@@ -409,4 +417,5 @@ class Dependency
     end
   end
 end
+
 require "dependency/uses_from_macos_dependency"

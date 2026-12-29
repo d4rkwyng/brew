@@ -20,82 +20,116 @@ module Homebrew
       GIT_REFERENCE_KEYS = %w[branch tag rev].freeze
       PACKAGE_LIST_REGEX = /\A(?<name>[^\s:]+)\s+v(?<version>[0-9A-Za-z.+-]+)(?:\s+\((?<origin>[^)]+)\))?/
 
+      sig { override.returns(Symbol) }
+      def self.type = :cargo
+
+      sig { override.returns(String) }
+      def self.check_label = "Cargo Package"
+
+      sig { override.returns(String) }
+      def self.banner_name = "Cargo packages"
+
+      sig { override.params(name: String, options: Homebrew::Bundle::EntryInputOptions).returns(Dsl::Entry) }
+      def self.entry(name, options = {})
+        unknown_options = options.keys - [:source]
+        raise "unknown options(#{unknown_options.inspect}) for cargo" if unknown_options.present?
+
+        source = options.fetch(:source, nil)
+        if !source.nil? && !source.is_a?(String)
+          raise "options[:source](#{source.inspect}) should be a String object"
+        end
+
+        normalized_options = {}
+        if source.present?
+          normalized_source = normalize_source(source)
+          raise "options[:source](#{source.inspect}) should be a git URL" if normalized_source.nil?
+
+          selector = normalized_source.partition("?").last
+          if selector.present? && GIT_REFERENCE_KEYS.exclude?(selector.partition("=").first)
+            raise "options[:source](#{source.inspect}) should select a branch, tag or rev"
+          end
+
+          normalized_options[:source] = normalized_source
+        end
+
+        Dsl::Entry.new(:cargo, name, normalized_options)
+      end
+
+      sig { override.void }
+      def self.reset!
+        @packages = T.let(nil, T.nilable(T::Array[Crate]))
+        @installed_packages = T.let(nil, T.nilable(T::Array[Crate]))
+      end
+
+      sig { override.returns(T.nilable(String)) }
+      def self.cleanup_heading
+        banner_name
+      end
+
+      sig { override.returns(String) }
+      def self.package_manager_name
+        "rust"
+      end
+
+      sig { override.returns(T.nilable(Pathname)) }
+      def self.package_manager_executable
+        which("cargo", ORIGINAL_PATHS)
+      end
+
+      sig { override.params(package: Object).returns(String) }
+      def self.dump_name(package)
+        T.cast(package, CrateEntry)[:name]
+      end
+
+      sig { params(package: Object).returns(T.nilable(String)) }
+      def self.dump_source(package)
+        package = T.cast(package, CrateEntry)
+        return package[:source] if package.key?(:source)
+
+        package[:options].fetch(:source, nil)
+      end
+
+      sig { override.params(package: Object).returns(String) }
+      def self.dump_entry(package)
+        line = super
+        source = dump_source(package)
+        line = "#{line}, source: #{quote(source)}" if source.present?
+
+        line
+      end
+
+      sig {
+        override.params(
+          name:   String,
+          with:   T.nilable(T::Array[String]),
+          source: T.nilable(String),
+        ).returns(Object)
+      }
+      def self.package_record(name, with: nil, source: nil)
+        _ = with
+
+        crate_record(name, source:)
+      end
+
+      sig { override.params(entries: T::Array[Dsl::Entry]).returns(T::Array[Object]) }
+      def format_checkable(entries)
+        checkable_entries(entries).map do |entry|
+          { name: entry.name, options: entry.options }
+        end
+      end
+
+      sig { override.params(package: Object, no_upgrade: T::Boolean).returns(T::Boolean) }
+      def installed_and_up_to_date?(package, no_upgrade: false)
+        self.class.package_installed?(
+          self.class.dump_name(package),
+          source: self.class.dump_source(package),
+        ) && (no_upgrade || !self.class.package_outdated?(
+          self.class.dump_name(package),
+          source: self.class.dump_source(package),
+        ))
+      end
+
       class << self
-        sig { override.returns(Symbol) }
-        def type = :cargo
-
-        sig { override.returns(String) }
-        def check_label = "Cargo Package"
-
-        sig { override.returns(String) }
-        def banner_name = "Cargo packages"
-
-        sig { override.params(name: String, options: Homebrew::Bundle::EntryInputOptions).returns(Dsl::Entry) }
-        def entry(name, options = {})
-          unknown_options = options.keys - [:source]
-          raise "unknown options(#{unknown_options.inspect}) for cargo" if unknown_options.present?
-
-          source = options.fetch(:source, nil)
-          if !source.nil? && !source.is_a?(String)
-            raise "options[:source](#{source.inspect}) should be a String object"
-          end
-
-          normalized_options = {}
-          if source.present?
-            normalized_source = normalize_source(source)
-            raise "options[:source](#{source.inspect}) should be a git URL" if normalized_source.nil?
-
-            selector = normalized_source.partition("?").last
-            if selector.present? && GIT_REFERENCE_KEYS.exclude?(selector.partition("=").first)
-              raise "options[:source](#{source.inspect}) should select a branch, tag or rev"
-            end
-
-            normalized_options[:source] = normalized_source
-          end
-
-          Dsl::Entry.new(:cargo, name, normalized_options)
-        end
-
-        sig { override.void }
-        def reset!
-          @packages = T.let(nil, T.nilable(T::Array[Crate]))
-          @installed_packages = T.let(nil, T.nilable(T::Array[Crate]))
-        end
-
-        sig { override.returns(T.nilable(String)) }
-        def cleanup_heading
-          banner_name
-        end
-
-        sig { override.returns(String) }
-        def package_manager_name
-          "rust"
-        end
-
-        sig { override.returns(T.nilable(Pathname)) }
-        def package_manager_executable
-          which("cargo", ORIGINAL_PATHS)
-        end
-
-        sig { override.params(_name: String, _options: Homebrew::Bundle::EntryOptions).returns(T::Boolean) }
-        def batch_installable?(_name, _options = {})
-          true
-        end
-
-        sig { override.params(entries: T::Array[Dsl::Entry], verbose: T::Boolean).returns(T::Boolean) }
-        def install_batch!(entries, verbose: false)
-          cargo = package_manager_executable!
-          success = T.let(true, T::Boolean)
-          entries.group_by { |entry| entry.options[:source] }.each do |source, source_entries|
-            installed = with_env(cargo_env(cargo)) do
-              Bundle.system(cargo.to_s, "install", "--locked", *source_args(T.cast(source, T.nilable(String))),
-                            *source_entries.map(&:name), verbose:)
-            end
-            success &&= installed
-          end
-          success
-        end
-
         sig { override.returns(T::Array[Crate]) }
         def packages
           packages = @packages
@@ -110,46 +144,6 @@ module Homebrew
           return [] if @packages.nil?
 
           @packages
-        end
-
-        sig { override.params(package: Object).returns(String) }
-        def dump_name(package)
-          T.cast(package, CrateEntry)[:name]
-        end
-
-        sig { params(package: Object).returns(T.nilable(String)) }
-        def dump_source(package)
-          package = T.cast(package, CrateEntry)
-          return package[:source] if package.key?(:source)
-
-          package[:options].fetch(:source, nil)
-        end
-
-        sig { override.params(package: Object).returns(String) }
-        def dump_entry(package)
-          line = super
-          source = dump_source(package)
-          line = "#{line}, source: #{quote(source)}" if source.present?
-
-          line
-        end
-
-        sig {
-          override.params(
-            name:    String,
-            with:    T.nilable(T::Array[String]),
-            source:  T.nilable(String),
-            verbose: T::Boolean,
-          ).returns(T::Boolean)
-        }
-        def install_package!(name, with: nil, source: nil, verbose: false)
-          _ = with
-
-          cargo = package_manager_executable!
-
-          with_env(cargo_env(cargo)) do
-            Bundle.system(cargo.to_s, "install", "--locked", *source_args(source), name, verbose:)
-          end
         end
 
         sig { override.returns(T::Array[Crate]) }
@@ -193,23 +187,7 @@ module Homebrew
 
               !revision.start_with?(installed_revision)
             else
-              search = SystemCommand.run(cargo, args: ["search", "--limit", "1", "--color=never", "--", name],
-                                                chdir: HOMEBREW_TEMP, print_stderr: false)
-              latest = search.stdout[/\A#{Regexp.escape(name)} = "(\d+\.\d+\.\d+)"/, 1] if search.success?
-              unless latest
-                version_line = SystemCommand.run!(cargo, args: ["info", "--color=never", name],
-                                                         chdir: HOMEBREW_TEMP, print_stderr: false)
-                                            .stdout
-                                            .lines
-                                            .find { |line| line.start_with?("version: ") }
-                                            .to_s
-                latest = version_line[/\(latest ([^)]+)\)/, 1] || version_line[/\Aversion: (\S+)/, 1]
-                unless latest&.match?(/\A\d+\.\d+\.\d+/)
-                  raise "Invalid Cargo version for #{name}: #{version_line.inspect}"
-                end
-              end
-
-              Version.new(latest) > Version.new(installed[:version].to_s)
+              Version.new(latest_crate_version(cargo, name)) > Version.new(installed[:version].to_s)
             end
           end
         rescue ErrorDuringExecution => e
@@ -217,34 +195,32 @@ module Homebrew
           false
         end
 
+        sig { params(cargo: Pathname, name: String).returns(String) }
+        def latest_crate_version(cargo, name)
+          search = SystemCommand.run(cargo, args: ["search", "--limit", "1", "--color=never", "--", name],
+                                            chdir: HOMEBREW_TEMP, print_stderr: false)
+          latest = search.stdout[/\A#{Regexp.escape(name)} = "(\d+\.\d+\.\d+)"/, 1] if search.success?
+          unless latest
+            version_line = SystemCommand.run!(cargo, args: ["info", "--color=never", name],
+                                                     chdir: HOMEBREW_TEMP, print_stderr: false)
+                                        .stdout
+                                        .lines
+                                        .find { |line| line.start_with?("version: ") }
+                                        .to_s
+            latest = version_line[/\(latest ([^)]+)\)/, 1] || version_line[/\Aversion: (\S+)/, 1]
+            unless latest&.match?(/\A\d+\.\d+\.\d+/)
+              raise "Invalid Cargo version for #{name}: #{version_line.inspect}"
+            end
+          end
+
+          latest
+        end
+
         sig { returns(String) }
         def package_list
           command_output(package_manager_executable!, args: ["install", "--list"], print_stderr: true)
         end
         private :package_list
-
-        sig { override.params(name: String, executable: Pathname).returns(T::Boolean) }
-        def uninstall_package!(name, executable: Pathname.new(""))
-          Bundle.system(executable.to_s, "uninstall", name, verbose: false)
-        end
-
-        sig { override.params(executable: Pathname).returns(T::Hash[String, String]) }
-        def package_manager_env(executable)
-          cargo_env(executable)
-        end
-
-        sig {
-          override.params(
-            name:   String,
-            with:   T.nilable(T::Array[String]),
-            source: T.nilable(String),
-          ).returns(Object)
-        }
-        def package_record(name, with: nil, source: nil)
-          _ = with
-
-          crate_record(name, source:)
-        end
 
         sig { params(name: String, source: T.nilable(String)).returns(Crate) }
         def crate_record(name, source: nil)
@@ -261,6 +237,69 @@ module Homebrew
         }
         def package_installed?(name, with: nil, source: nil)
           installed_packages.include?(package_record(name, with:, source:))
+        end
+
+        sig { params(output: String).returns(T::Array[Crate]) }
+        def parse_package_list(output)
+          output.each_line.filter_map do |line|
+            match = line.match(PACKAGE_LIST_REGEX)
+            next if match.nil?
+
+            name = match[:name]
+            next if name.nil?
+
+            { name:, source: normalize_source(match[:origin]) }
+          end.uniq
+        end
+        private :parse_package_list
+      end
+
+      class << self
+        sig { override.params(_name: String, _options: Homebrew::Bundle::EntryOptions).returns(T::Boolean) }
+        def batch_installable?(_name, _options = {})
+          true
+        end
+
+        sig { override.params(entries: T::Array[Dsl::Entry], verbose: T::Boolean).returns(T::Boolean) }
+        def install_batch!(entries, verbose: false)
+          cargo = package_manager_executable!
+          success = T.let(true, T::Boolean)
+          entries.group_by { |entry| entry.options[:source] }.each do |source, source_entries|
+            installed = with_env(cargo_env(cargo)) do
+              Bundle.system(cargo.to_s, "install", "--locked", *source_args(T.cast(source, T.nilable(String))),
+                            *source_entries.map(&:name), verbose:)
+            end
+            success &&= installed
+          end
+          success
+        end
+
+        sig {
+          override.params(
+            name:    String,
+            with:    T.nilable(T::Array[String]),
+            source:  T.nilable(String),
+            verbose: T::Boolean,
+          ).returns(T::Boolean)
+        }
+        def install_package!(name, with: nil, source: nil, verbose: false)
+          _ = with
+
+          cargo = package_manager_executable!
+
+          with_env(cargo_env(cargo)) do
+            Bundle.system(cargo.to_s, "install", "--locked", *source_args(source), name, verbose:)
+          end
+        end
+
+        sig { override.params(name: String, executable: Pathname).returns(T::Boolean) }
+        def uninstall_package!(name, executable: Pathname.new(""))
+          Bundle.system(executable.to_s, "uninstall", name, verbose: false)
+        end
+
+        sig { override.params(executable: Pathname).returns(T::Hash[String, String]) }
+        def package_manager_env(executable)
+          cargo_env(executable)
         end
 
         sig {
@@ -331,20 +370,6 @@ module Homebrew
         end
         private :source_args
 
-        sig { params(output: String).returns(T::Array[Crate]) }
-        def parse_package_list(output)
-          output.each_line.filter_map do |line|
-            match = line.match(PACKAGE_LIST_REGEX)
-            next if match.nil?
-
-            name = match[:name]
-            next if name.nil?
-
-            { name:, source: normalize_source(match[:origin]) }
-          end.uniq
-        end
-        private :parse_package_list
-
         # The resolved revision that `cargo install --list` appends to a git origin
         # is deliberately dropped: a dumped Brewfile has to compare equal to a
         # hand-written one, which a pinned revision would prevent. Anything that is
@@ -370,24 +395,6 @@ module Homebrew
           }.compact
         end
         private :cargo_env
-      end
-
-      sig { override.params(entries: T::Array[Dsl::Entry]).returns(T::Array[Object]) }
-      def format_checkable(entries)
-        checkable_entries(entries).map do |entry|
-          { name: entry.name, options: entry.options }
-        end
-      end
-
-      sig { override.params(package: Object, no_upgrade: T::Boolean).returns(T::Boolean) }
-      def installed_and_up_to_date?(package, no_upgrade: false)
-        self.class.package_installed?(
-          self.class.dump_name(package),
-          source: self.class.dump_source(package),
-        ) && (no_upgrade || !self.class.package_outdated?(
-          self.class.dump_name(package),
-          source: self.class.dump_source(package),
-        ))
       end
     end
   end

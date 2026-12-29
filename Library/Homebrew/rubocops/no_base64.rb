@@ -79,9 +79,9 @@ module RuboCop
 
         sig { params(corrector: RuboCop::Cop::Corrector, node: RuboCop::AST::SendNode).void }
         def autocorrect_base64_call(corrector, node)
-          return unless node.arguments.one?
+          arg, *others = node.arguments
+          return if arg.nil? || others.any?
 
-          arg = node.first_argument
           replacement = case node.method_name
           when :decode64, :strict_decode64
             directive = node.method?(:decode64) ? "m" : "m0"
@@ -94,7 +94,7 @@ module RuboCop
             "#{arg.source}.unpack1(\"#{directive}\")" if chainable
           when :encode64, :strict_encode64
             directive = node.method?(:encode64) ? "m" : "m0"
-            "[#{arg.source}].pack(\"#{directive}\")" if !arg.splat_type? && !arg.block_pass_type?
+            "[#{arg.source}].pack(\"#{directive}\")" unless arg.type?(:splat, :block_pass)
           end
           return if replacement.nil?
 

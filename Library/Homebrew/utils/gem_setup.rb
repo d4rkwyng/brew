@@ -1,4 +1,4 @@
-# typed: true  # rubocop:disable Sorbet/StrictSigil
+# typed: strict
 # frozen_string_literal: true
 
 # Never `require` anything in this file (except English). It needs to be able to
@@ -96,6 +96,24 @@ module Utils
         ENV["GEM_SPEC_CACHE"] = gem_cache if gem_cache
       end
 
+      # `vendor/bundle/bundler/setup.rb` adds every gem in `Gemfile.lock` to the
+      # front of `$LOAD_PATH`, including development gems that are only installed
+      # on demand. Ruby searches every load path for each statically linked
+      # extension it requires, so leave out the gems that are not installed.
+      def remove_missing_bundler_load_paths!(count)
+        @bundler_load_paths = $LOAD_PATH.shift(count)
+        $LOAD_PATH.unshift(*@bundler_load_paths.select { File.directory?(it) })
+      end
+
+      def add_installed_bundler_load_paths!
+        bundler_load_paths = @bundler_load_paths
+        return if bundler_load_paths.nil?
+
+        index = $LOAD_PATH.index { bundler_load_paths.include?(it) } || 0
+        $LOAD_PATH.reject! { bundler_load_paths.include?(it) }
+        $LOAD_PATH.insert(index, *bundler_load_paths.select { File.directory?(it) })
+      end
+
       def install_gem!(name, version: nil, setup_gem_environment: true)
         setup_gem_environment! if setup_gem_environment
 
@@ -170,7 +188,7 @@ module Utils
 
         # Write the file atomically, in case we're working parallel
         require "tempfile"
-        tmpfile = Tempfile.new([GEM_GROUPS_FILE.basename.to_s, "~"], GEM_GROUPS_FILE.dirname)
+        tmpfile = Tempfile.new([GEM_GROUPS_FILE.basename.to_s, "~"], GEM_GROUPS_FILE.dirname.to_s)
         path = tmpfile.path
         return if path.nil?
 
@@ -239,7 +257,7 @@ module Utils
       bundle_check_output = IO.popen([bundle, "check"], err: [:child, :out], &:read)
       bundle_check_failed = !$CHILD_STATUS.success?
 
-      # for some reason sometimes the exit code lies so check the output too.
+      # `bundle check` can exit successfully with gems missing so check the output too.
       bundle_install_required = bundle_check_failed || bundle_check_output.include?("Install missing gems")
 
       if user_vendor_version != VENDOR_VERSION
@@ -285,6 +303,7 @@ module Utils
       # Even if we have nothing to install, we may have removed gems.
       command = bundle_install_required ? "install" : "clean"
       if system bundle, command, out: :err
+        add_installed_bundler_load_paths!
         # `bundle clean` can remove load paths just as `bundle install` can add them.
         Homebrew::Bootsnap.reset! if defined?(Homebrew::Bootsnap) # Gem setup can run before Bootsnap loads
         write_user_gem_groups(groups)

@@ -88,23 +88,6 @@ class Livecheck
     end
   end
 
-  # Sets the `@regex` instance variable to the provided `Regexp` or returns the
-  # `@regex` instance variable when no argument is provided.
-  sig {
-    params(
-      # Regex to use for matching versions in content.
-      pattern: T.nilable(Regexp),
-    ).returns(T.nilable(Regexp))
-  }
-  def regex(pattern = nil)
-    case pattern
-    when nil
-      @regex
-    when Regexp
-      @regex = pattern
-    end
-  end
-
   # Sets the `@skip` instance variable to `true` and sets the `@skip_msg`
   # instance variable if a `String` is provided. `@skip` is used to indicate
   # that the formula/cask/resource should be skipped and the `skip_msg` very
@@ -126,28 +109,6 @@ class Livecheck
   sig { returns(T::Boolean) }
   def skip?
     @skip
-  end
-
-  # Sets the `@strategy` instance variable to the provided `Symbol` or returns
-  # the `@strategy` instance variable when no argument is provided. The strategy
-  # symbols use snake case (e.g. `:page_match`) and correspond to the strategy
-  # file name.
-  sig {
-    params(
-      # Symbol for the desired strategy.
-      symbol: T.nilable(Symbol),
-      block:  T.nilable(Proc),
-    ).returns(T.nilable(Symbol))
-  }
-  def strategy(symbol = nil, &block)
-    @strategy_block = block if block
-
-    case symbol
-    when nil
-      @strategy
-    when Symbol
-      @strategy = symbol
-    end
   end
 
   # Sets the `@throttle` instance variable to the provided `Integer` or returns
@@ -177,6 +138,67 @@ class Livecheck
       @throttle
     when Integer
       @throttle = rate
+    end
+  end
+
+  delegate arch: :@package_or_resource
+  delegate os: :@package_or_resource
+  delegate version: :@package_or_resource
+  private :arch, :os, :version
+  # Returns a `Hash` of all instance variable values.
+  # @return [Hash]
+  sig { returns(T::Hash[String, T.untyped]) }
+  def to_hash
+    {
+      "options"       => @options.to_hash,
+      "cask"          => @referenced_cask_name,
+      "formula"       => @referenced_formula_name,
+      "regex"         => @regex,
+      "skip"          => @skip,
+      "skip_msg"      => @skip_msg,
+      "strategy"      => @strategy,
+      "throttle"      => @throttle,
+      "throttle_days" => @throttle_days,
+      "url"           => @url,
+    }
+  end
+
+  # Sets the `@regex` instance variable to the provided `Regexp` or returns the
+  # `@regex` instance variable when no argument is provided.
+  sig {
+    params(
+      # Regex to use for matching versions in content.
+      pattern: T.nilable(Regexp),
+    ).returns(T.nilable(Regexp))
+  }
+  def regex(pattern = nil)
+    case pattern
+    when nil
+      @regex
+    when Regexp
+      @regex = pattern
+    end
+  end
+
+  # Sets the `@strategy` instance variable to the provided `Symbol` or returns
+  # the `@strategy` instance variable when no argument is provided. The strategy
+  # symbols use snake case (e.g. `:page_match`) and correspond to the strategy
+  # file name.
+  sig {
+    params(
+      # Symbol for the desired strategy.
+      symbol: T.nilable(Symbol),
+      block:  T.nilable(Proc),
+    ).returns(T.nilable(Symbol))
+  }
+  def strategy(symbol = nil, &block)
+    @strategy_block = block if block
+
+    case symbol
+    when nil
+      @strategy
+    when Symbol
+      @strategy = symbol
     end
   end
 
@@ -269,28 +291,5 @@ class Livecheck
       &block
     )
     T.cast(strategy_data[:matches], T::Hash[String, Version])
-  end
-
-  delegate url_options: :@options
-  delegate arch: :@package_or_resource
-  delegate os: :@package_or_resource
-  delegate version: :@package_or_resource
-  private :arch, :os, :version
-  # Returns a `Hash` of all instance variable values.
-  # @return [Hash]
-  sig { returns(T::Hash[String, T.untyped]) }
-  def to_hash
-    {
-      "options"       => @options.to_hash,
-      "cask"          => @referenced_cask_name,
-      "formula"       => @referenced_formula_name,
-      "regex"         => @regex,
-      "skip"          => @skip,
-      "skip_msg"      => @skip_msg,
-      "strategy"      => @strategy,
-      "throttle"      => @throttle,
-      "throttle_days" => @throttle_days,
-      "url"           => @url,
-    }
   end
 end

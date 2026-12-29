@@ -5,9 +5,6 @@ RSpec.describe "brew wrapper", type: :system do
   sig { returns(SystemCommand::Result) }
   subject(:result) { SystemCommand.run(HOMEBREW_BREW_FILE, args: ["commands", "--quiet"]) }
 
-  sig { returns(Pathname) }
-  let(:wrapper) { HOMEBREW_TEMP/"brew-wrapper" }
-
   before do
     ENV["HOMEBREW_FORCE_BREW_WRAPPER"] = "/wrapper/brew"
     ENV["HOMEBREW_BREW_WRAPPER"] = "/wrapper/brew"
@@ -21,29 +18,25 @@ RSpec.describe "brew wrapper", type: :system do
   it "warns about obsolete wrapper configuration" do
     expect([result.status.exitstatus, result.stderr]).to eq([
       0,
-      "Warning: Calling HOMEBREW_FORCE_BREW_WRAPPER is deprecated! " \
+      "Warning: Calling HOMEBREW_FORCE_BREW_WRAPPER is deprecated. " \
       "Use your wrapper directly instead.\n",
     ])
   end
 
   test_each([nil, "0"]) do |opt_out|
-    context "with a wrapper with opt-out #{opt_out.inspect}" do
-      before do
-        wrapper.write(<<~SH)
-          #!/bin/bash
-          export HOMEBREW_BREW_WRAPPER="$0"
-          exec "#{HOMEBREW_BREW_FILE}" "$@"
-        SH
-        FileUtils.chmod 0755, wrapper
-        ENV["HOMEBREW_FORCE_BREW_WRAPPER"] = wrapper.to_s
-      end
+    it "keeps the Homebrew executable through a wrapper with opt-out #{opt_out.inspect}" do
+      wrapper = HOMEBREW_TEMP/"brew-wrapper"
+      wrapper.write(<<~SH)
+        #!/bin/bash
+        export HOMEBREW_BREW_WRAPPER="$0"
+        exec "#{HOMEBREW_BREW_FILE}" "$@"
+      SH
+      FileUtils.chmod 0755, wrapper
+      ENV["HOMEBREW_FORCE_BREW_WRAPPER"] = wrapper.to_s
+      ENV["HOMEBREW_NO_FORCE_BREW_WRAPPER"] = opt_out
+      result = SystemCommand.run(wrapper, args: ["ruby", "-e", "puts HOMEBREW_BREW_FILE"])
 
-      it "keeps the Homebrew executable" do
-        ENV["HOMEBREW_NO_FORCE_BREW_WRAPPER"] = opt_out
-        result = SystemCommand.run(wrapper, args: ["ruby", "-e", "puts HOMEBREW_BREW_FILE"])
-
-        expect([result.status.exitstatus, result.stdout]).to eq([0, "#{HOMEBREW_BREW_FILE}\n"])
-      end
+      expect([result.status.exitstatus, result.stdout]).to eq([0, "#{HOMEBREW_BREW_FILE}\n"])
     end
   end
 
@@ -52,7 +45,7 @@ RSpec.describe "brew wrapper", type: :system do
 
     expect([result.status.exitstatus, result.stderr.lines.first]).to eq([
       1,
-      "Error: Calling HOMEBREW_FORCE_BREW_WRAPPER is deprecated! Use your wrapper directly instead.\n",
+      "Error: Calling HOMEBREW_FORCE_BREW_WRAPPER is deprecated. Use your wrapper directly instead.\n",
     ])
   end
 
@@ -70,7 +63,7 @@ RSpec.describe "brew wrapper", type: :system do
 
     expect([result.status.exitstatus, result.stderr]).to eq([
       0,
-      "Warning: Calling HOMEBREW_FORCE_BREW_WRAPPER_HELP_MESSAGE is deprecated! " \
+      "Warning: Calling HOMEBREW_FORCE_BREW_WRAPPER_HELP_MESSAGE is deprecated. " \
       "Use custom help in your wrapper instead.\n",
     ])
   end
@@ -81,7 +74,7 @@ RSpec.describe "brew wrapper", type: :system do
 
     expect([result.status.exitstatus, result.stderr]).to eq([
       0,
-      "Warning: Calling HOMEBREW_NO_FORCE_BREW_WRAPPER is deprecated! " \
+      "Warning: Calling HOMEBREW_NO_FORCE_BREW_WRAPPER is deprecated. " \
       "Use an environment without $HOMEBREW_NO_FORCE_BREW_WRAPPER instead.\n",
     ])
   end
@@ -106,23 +99,18 @@ RSpec.describe "brew wrapper", type: :system do
     expect([result.status.exitstatus, result.stderr]).to eq([0, ""])
   end
 
-  context "when an external command displays its own help" do
-    before do
-      command = HOMEBREW_TEMP/"brew-wrapper-test"
-      command.write(<<~SH)
-        #!/bin/bash
-        printf '%s\\n' "$@"
-      SH
-      command.chmod(0755)
-      ENV["HOMEBREW_PATH"] = PATH.new(ENV.fetch("PATH")).prepend(HOMEBREW_TEMP).to_s
-    end
+  it "does not check deprecated settings when an external command displays its own help" do
+    command = HOMEBREW_TEMP/"brew-wrapper-test"
+    command.write(<<~SH)
+      #!/bin/bash
+      printf '%s\\n' "$@"
+    SH
+    command.chmod(0755)
+    ENV["HOMEBREW_PATH"] = PATH.new(ENV.fetch("PATH")).prepend(HOMEBREW_TEMP).to_s
+    ENV["HOMEBREW_DEVELOPER"] = "1"
+    result = SystemCommand.run(HOMEBREW_BREW_FILE, args: ["help", "wrapper-test"])
 
-    it "does not check deprecated settings" do
-      ENV["HOMEBREW_DEVELOPER"] = "1"
-      result = SystemCommand.run(HOMEBREW_BREW_FILE, args: ["help", "wrapper-test"])
-
-      expect([result.status.exitstatus, result.stdout, result.stderr]).to eq([0, "--help\n", ""])
-    end
+    expect([result.status.exitstatus, result.stdout, result.stderr]).to eq([0, "--help\n", ""])
   end
 
   it "reports unknown commands before checking deprecated settings" do

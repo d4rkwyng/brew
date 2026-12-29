@@ -140,7 +140,8 @@ RSpec.describe Homebrew::DevCmd::Verify do
       expect(Homebrew::DownloadQueue).to receive(:new).with(force: true).and_return(download_queue)
       expect(download_queue).to receive(:enqueue).with(manifest).twice
 
-      expect { command.run }.to output(/has a valid attestation/).to_stdout
+      expect { command.run }
+        .to output(/has a valid attestation/).to_stdout
     end
 
     it "reports a bottle whose manifest cannot be fetched and carries on" do
@@ -268,5 +269,12 @@ RSpec.describe Homebrew::DevCmd::Verify do
           .to raise_error(SystemExit).and output(/was generated from thirdparty.tap d4e5f6/).to_stderr
       end
     end
+  end
+
+  it "refuses to compare API bottles with a different checkout" do
+    tap = CoreTap.instance
+    allow(tap).to receive(:git_head).and_return("old")
+    allow(Homebrew::API::Internal).to receive(:formula_tap_git_head).and_return("new")
+    expect { command.check_api_revision(tap) }.to raise_error(SystemExit)
   end
 end

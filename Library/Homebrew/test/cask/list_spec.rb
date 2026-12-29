@@ -39,20 +39,6 @@ RSpec.describe Cask::List, :cask do
         third-party-cask
       EOS
     end
-  end
-
-  context "with installed casks" do
-    before do
-      ENV["HOMEBREW_USER_CONFIG_HOME"] = mktmpdir.to_s
-      Homebrew::Trust.trust!(:tap, "third-party/tap")
-      casks = %w[
-        local-caffeine
-        third-party/tap/third-party-cask
-        local-transmission
-      ].map { |c| Cask::CaskLoader.load(c) }
-
-      casks.each { |c| InstallHelper.install_with_caskfile(c) }
-    end
 
     it "lists full names" do
       expect do
@@ -124,6 +110,11 @@ RSpec.describe Cask::List, :cask do
         ==> App
         Missing App: #{caffeine_app}
       EOS
+    end
+
+    it "warns about a Cask whose installed caskfile cannot be loaded" do
+      expect { described_class.list_casks(Cask::Cask.new("local-caffeine")) }
+        .to output(/Cask 'local-caffeine' is unreadable: try reinstalling it/).to_stderr
     end
   end
 

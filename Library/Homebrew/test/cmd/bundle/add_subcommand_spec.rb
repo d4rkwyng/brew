@@ -40,6 +40,21 @@ RSpec.describe Homebrew::Cmd::Bundle::AddSubcommand do
     end
   end
 
+  context "when the Brewfile does not end with a newline" do
+    before do
+      stub_formula_loader formula("hello", url: "hello-1.0")
+      File.write(file, 'brew "wget"')
+    end
+
+    it "adds entries on a new line" do
+      add
+      expect(File.read(file)).to eq <<~BREWFILE
+        brew "wget"
+        brew "hello"
+      BREWFILE
+    end
+  end
+
   context "when called with a valid cask" do
     let(:args) { ["alacritty"] }
     let(:type) { :cask }
@@ -117,17 +132,15 @@ RSpec.describe Homebrew::Cmd::Bundle::AddSubcommand do
     end
   end
 
-  context "with a cask description" do
-    let(:brewfile) do
-      path = mktmpdir
-      path/"Brewfile"
-    end
-
-    it "adds the cask and its description comment", :aggregate_failures, :cask, :integration_test do
+  it "adds a cask and its description comment", :aggregate_failures, :cask, :integration_test do
+    mktmpdir do |path|
+      brewfile = path/"Brewfile"
       brewfile.write ""
 
       expect { brew "bundle", "add", "local-transmission", "--cask", "--file=#{brewfile}" }
-        .to not_to_output.to_stdout.and not_to_output.to_stderr.and be_a_success
+        .to not_to_output.to_stdout
+        .and not_to_output.to_stderr
+        .and be_a_success
       expect(brewfile.read).to eq <<~BREWFILE
         # BitTorrent client
         cask "local-transmission"

@@ -52,9 +52,26 @@ module Homebrew
 
       BOTTLES_PER_FETCH = 2_000
 
+      sig { params(tap: Tap).void }
+      def check_api_revision(tap)
+        # Every bottle is compared with the JSON API below, which only the revision it was generated from allows.
+        OnSystem::VALID_OS_ARCH_TAGS.each do |tag|
+          api_revision = SimulateSystem.with_tag(tag) { Homebrew::API::Internal.formula_tap_git_head }
+          Homebrew::API::Internal.clear_cache
+          next if api_revision == tap.git_head
+
+          odie <<~EOS
+            The JSON API for #{tag} was generated from #{tap} #{api_revision}
+            and #{tap.git_head} is checked out.
+            Check that revision out to compare every bottle with the API. If the API was
+            regenerated while this read it, remove #{Homebrew::API::HOMEBREW_CACHE_API} first.
+          EOS
+        end
+      end
+
       sig { override.void }
       def run
-        tap = Tap.fetch(args.tap) if args.tap
+        tap = args.tap&.then { |name| Tap.fetch(name) }
         if tap.nil? == args.no_named?
           raise UsageError, "This command requires either a <formula> argument or `--tap`."
         end
@@ -63,21 +80,7 @@ module Homebrew
         bottles = if tap
           raise TapUnavailableError, tap.name unless tap.installed?
 
-          if tap.core_tap?
-            # Every bottle is compared with the JSON API below, which only the revision it was generated from allows.
-            OnSystem::VALID_OS_ARCH_TAGS.each do |tag|
-              api_revision = SimulateSystem.with_tag(tag) { Homebrew::API::Internal.formula_tap_git_head }
-              Homebrew::API::Internal.clear_cache
-              next if api_revision == tap.git_head
-
-              odie <<~EOS
-                The JSON API for #{tag} was generated from #{tap} #{api_revision}
-                and #{tap.git_head} is checked out.
-                Check that revision out to compare every bottle with the API. If the API was
-                regenerated while this read it, remove #{Homebrew::API::HOMEBREW_CACHE_API} first.
-              EOS
-            end
-          end
+          check_api_revision(tap) if tap.core_tap?
 
           # The JSON API has only this system's bottle of each formula and not the index that the tap pins.
           Homebrew::API.with_no_api_env do
@@ -93,20 +96,7 @@ module Homebrew
             end
           end
         else
-          formulae = args.named.to_formulae
-          if args.deps?
-            formulae = formulae.flat_map { |formula| [formula, *formula.recursive_dependencies.map(&:to_formula)] }
-          end
-          formulae.uniq.flat_map do |formula|
-            args.os_arch_combinations.filter_map do |os, arch|
-              SimulateSystem.with(os:, arch:) do
-                bottle_tag = Utils::Bottles::Tag.from_arg(args.bottle_tag&.to_sym, os:, arch:)
-                bottle = formula.bottle_for_tag(bottle_tag)
-                opoo "Bottle for tag #{bottle_tag.to_sym.inspect} is unavailable." if bottle.nil?
-                bottle
-              end
-            end
-          end
+          requested_bottles
         end
 
         download_queue = Homebrew::DownloadQueue.new(force: args.force?)
@@ -118,37 +108,13 @@ module Homebrew
         failures = {}
         # The bottle and manifest checksums that the tap and the registry give for each formula and tag.
         checksums = {}
-        # Its own manifest holds a bottle's attestation; a bottle block names only the
-        # index listing it, which has to be there before that manifest can be named.
-        manifest_resources = [:github_packages_manifest_resource, :github_packages_platform_manifest_resource]
         bottles.each_slice(BOTTLES_PER_FETCH) do |slice|
-          fetched_manifests = {}
           fetch_started = Time.now
-          manifest_resources.each do |manifest_resource|
-            slice.each do |bottle|
-              manifest = bottle.public_send(manifest_resource)
-              next if manifest.nil? || (!args.force? && manifest.downloaded_and_valid?)
-
-              download_queue.enqueue(manifest)
-              fetched_manifests[manifest.cached_download] = manifest
-            rescue Resource::BottleManifest::Error, ChecksumMismatchError
-              # Reported for the bottle below.
-              next
-            end
-            # A manifest that cannot be fetched fails its bottle below and not the run.
-            download_queue.fetch(allow_failures: true)
-          end
+          fetched_manifests = fetch_manifests(slice, download_queue)
           fetch_seconds += Time.now - fetch_started
 
           slice.each do |bottle|
-            manifest = bottle.github_packages_platform_manifest_resource
-            # Without its index, a bottle that a bottle block names has no manifest to name either.
-            if bottle.github_packages_manifest_resource && !manifest&.downloaded_and_valid?
-              raise Resource::BottleManifest::Error, "The manifest that holds its attestation could not be fetched."
-            end
-
-            checksums[[bottle.name, bottle.tag.to_sym]] = [bottle.resource.checksum.to_s, manifest&.checksum.to_s]
-            attestation = Homebrew::Attestation.check_formula_attestation(bottle)
+            attestation = verify_bottle(bottle, checksums)
             verified += 1
             # A catalogue of statements does not fit in memory either.
             attestations << attestation if tap.nil?
@@ -172,16 +138,11 @@ module Homebrew
 
               #{e}
             ERR
-          ensure
-            # A catalogue of manifests, each with its tab or bundle, does not fit in memory.
-            [manifest, bottle.github_packages_manifest_resource].each do |resource|
-              resource&.manifest_annotations = nil
-            end
           end
 
           manifests_fetched += fetched_manifests.count
           # Every lookup of a download lists the cache, which a catalogue of manifests makes slow.
-          fetched_manifests.each_value(&:clear_cache) if tap
+          fetched_manifests.each(&:clear_cache) if tap
         end
         download_queue.shutdown
 
@@ -193,8 +154,8 @@ module Homebrew
                 bottle_tag = api_bottle["bottle_tag"]&.delete_prefix(":")&.to_sym || tag.to_sym
                 # A formula whose one bottle is for every platform has it for this one, whatever the API has.
                 registry_checksums = checksums.fetch([name, bottle_tag]) { checksums.fetch([name, :all], [nil, nil]) }
-                next if registry_checksums.nil? ||
-                        registry_checksums == api_bottle.values_at("bottle_checksum", "bottle_manifest_checksum")
+                next if registry_checksums.nil?
+                next if registry_checksums == api_bottle.values_at("bottle_checksum", "bottle_manifest_checksum")
 
                 failures["#{name} (#{tag} API)"] =
                   "The JSON API names another bottle or manifest than the tap and the registry do."
@@ -223,6 +184,70 @@ module Homebrew
           EOS
         end
         Homebrew.failed = true if failures.any?
+      end
+
+      private
+
+      sig {
+        params(slice: T::Array[::Bottle], download_queue: Homebrew::DownloadQueue)
+          .returns(T::Array[Resource::BottleManifest])
+      }
+      def fetch_manifests(slice, download_queue)
+        # Its own manifest holds a bottle's attestation; a bottle block names only the
+        # index listing it, which has to be there before that manifest can be named.
+        manifest_resources = [:github_packages_manifest_resource, :github_packages_platform_manifest_resource]
+        fetched_manifests = {}
+        manifest_resources.each do |manifest_resource|
+          slice.each do |bottle|
+            manifest = bottle.public_send(manifest_resource)
+            next if manifest.nil? || (!args.force? && manifest.downloaded_and_valid?)
+
+            download_queue.enqueue(manifest)
+            fetched_manifests[manifest.cached_download] = manifest
+          rescue Resource::BottleManifest::Error, ChecksumMismatchError
+            # Reported for the bottle below.
+            next
+          end
+          # A manifest that cannot be fetched fails its bottle below and not the run.
+          download_queue.fetch(allow_failures: true)
+        end
+        fetched_manifests.values
+      end
+
+      sig {
+        params(bottle: ::Bottle, checksums: T::Hash[[String, Symbol], T.nilable([String, String])])
+          .returns(T::Hash[String, T.anything])
+      }
+      def verify_bottle(bottle, checksums)
+        manifest = bottle.github_packages_platform_manifest_resource
+        # Without its index, a bottle that a bottle block names has no manifest to name either.
+        if bottle.github_packages_manifest_resource && !manifest&.downloaded_and_valid?
+          raise Resource::BottleManifest::Error, "The manifest that holds its attestation could not be fetched."
+        end
+
+        checksums[[bottle.name, bottle.tag.to_sym]] = [bottle.resource.checksum.to_s, manifest&.checksum.to_s]
+        Homebrew::Attestation.check_formula_attestation(bottle)
+      ensure
+        # A catalogue of manifests, each with its tab or bundle, does not fit in memory.
+        [manifest, bottle.github_packages_manifest_resource].each do |resource|
+          resource&.manifest_annotations = nil
+        end
+      end
+
+      sig { returns(T::Array[::Bottle]) }
+      def requested_bottles
+        formulae = args.named.to_formulae
+        formulae = formulae.flat_map { |f| [f, *f.recursive_dependencies.map(&:to_formula)] } if args.deps?
+        formulae.uniq.flat_map do |formula|
+          args.os_arch_combinations.filter_map do |os, arch|
+            SimulateSystem.with(os:, arch:) do
+              bottle_tag = Utils::Bottles::Tag.from_arg(args.bottle_tag&.to_sym, os:, arch:)
+              bottle = formula.bottle_for_tag(bottle_tag)
+              opoo "Bottle for tag #{bottle_tag.to_sym.inspect} is unavailable." if bottle.nil?
+              bottle
+            end
+          end
+        end
       end
     end
   end

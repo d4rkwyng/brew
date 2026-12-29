@@ -45,15 +45,11 @@ module Homebrew
           Utils::GemSetup.install_bundler_gems!(setup_path: true)
 
           prompt = "brew ruby"
-          notice = unless Homebrew::EnvConfig.no_env_hints?
-            <<~EOS
-              Your shell has been configured to use Homebrew's Ruby environment.
-              This includes the correct Ruby version, GEM_HOME, and bundle configuration.
-              Tools like RuboCop, Sorbet, and RSpec are available via `bundle exec`.
-              Hide these hints with `HOMEBREW_NO_ENV_HINTS=1` (see `man brew`).
-              When done, type `exit`.
-            EOS
-          end
+          notice = <<~EOS
+            Your shell has been configured to use Homebrew's Ruby environment.
+            This includes the correct Ruby version, GEM_HOME, and bundle configuration.
+            Tools like RuboCop, Sorbet, and RSpec are available via `bundle exec`.
+          EOS
         else
           ENV.activate_extensions!(env: args.env)
 
@@ -71,17 +67,10 @@ module Homebrew
           ENV["VERBOSE"] = "1" if args.verbose?
 
           prompt = "brew"
-          notice = unless Homebrew::EnvConfig.no_env_hints?
-            <<~EOS
-              Your shell has been configured to use Homebrew's build environment;
-              this should help you build stuff. Notably though, the system versions of
-              gem and pip will ignore our configuration and insist on using the
-              environment they were built under (mostly). Sadly, scons will also
-              ignore our configuration.
-              Hide these hints with `HOMEBREW_NO_ENV_HINTS=1` (see `man brew`).
-              When done, type `exit`.
-            EOS
-          end
+          notice = <<~EOS
+            This shell uses Homebrew's build environment.
+            `scons` and the system versions of `gem` and `pip` may ignore its settings.
+          EOS
         end
 
         preferred_path = Utils::Shell.preferred_path(default: "/bin/bash")

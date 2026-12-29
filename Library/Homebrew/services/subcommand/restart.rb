@@ -13,7 +13,7 @@ module Homebrew
 
         subcommand_args aliases: %w[relaunch reload r] do
           usage_banner <<~EOS
-            [`sudo`] `brew services restart` (<formula>|`--all`) [`--file=`]:
+            [`sudo`] `brew services restart` (<formula>|`--all`) [`--file=`<path>]:
             Stop (if necessary) and start the service <formula> immediately and register it to launch at login (or boot).
           EOS
           named_args :service
@@ -36,7 +36,7 @@ module Homebrew
               # group not-started services with started ones for restart
               started << service
             end
-            Homebrew::Services::Cli.stop([service], verbose: args.verbose?) if service.loaded?
+            Homebrew::Services::Cli.stop_service(service) if service.loaded?
           end
 
           Homebrew::Services::Cli.run(targets, args.file, verbose: args.verbose?) if ran.present?

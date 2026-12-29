@@ -14,21 +14,19 @@ module Homebrew
     class Doctor < AbstractCommand
       cmd_args do
         description <<~EOS
-          Check your system for potential problems. Will exit with a non-zero status
-          if any potential problems are found.
+          Check your system for potential problems. Exit with a non-zero status if
+          any checks report problems.
 
-          Please note that these warnings are just used to help the Homebrew maintainers
-          with debugging if you file an issue. If everything you use Homebrew for
-          is working fine: please don't worry or file an issue; just ignore this.
+          These warnings help Homebrew's maintainers debug issues. If everything is
+          working, ignore them and please do not file an issue.
         EOS
         switch "--list-checks",
-               description: "List all audit methods, which can be run individually " \
-                            "if provided as arguments."
+               description: "List available checks. Pass their names to `brew doctor` to run them individually."
         switch "--json",
                description: "Print a JSON representation.",
                hidden:      true
         switch "-D", "--audit-debug",
-               description: "Enable debugging and profiling of audit methods."
+               description: "Enable debugging and profiling of checks."
 
         named_args :diagnostic_check
       end
@@ -60,7 +58,7 @@ module Homebrew
         methods.each do |method|
           $stderr.puts Formatter.headline("Checking #{method}", color: :magenta) if args.debug?
           unless checks.respond_to?(method)
-            ofail "No check available by the name: #{method}"
+            ofail "Unknown check '#{method}'. Run `brew doctor --list-checks` to see available checks."
             next
           end
 
@@ -74,9 +72,8 @@ module Homebrew
 
           if first_warning && !args.quiet?
             $stderr.puts <<~EOS
-              #{Tty.bold}Please note that these warnings are just used to help the Homebrew maintainers
-              with debugging if you file an issue. If everything you use Homebrew for is
-              working fine: please don't worry or file an issue; just ignore this. Thanks!#{Tty.reset}
+              #{Tty.bold}These warnings help Homebrew's maintainers debug issues.
+              If everything is working, ignore them and please do not file an issue.#{Tty.reset}
             EOS
           end
 

@@ -9,7 +9,6 @@ require "autobump/dsl"
 require "deprecate_disable/dsl"
 require "homepage/dsl"
 require "cache_store"
-require "did_you_mean"
 require "keg_only_reason"
 require "lock_file"
 require "formula_pin"
@@ -263,8 +262,8 @@ class Formula # rubocop:disable Metrics/ClassLength
 
   # The {BuildOptions} or {Tab} for this {Formula}. Lists the arguments passed
   # and any {.option}s in the {Formula}. Note that these may differ at
-  # different times during the installation of a {Formula}. This is annoying
-  # but is the result of state that we're trying to eliminate.
+  # different times during the installation of a {Formula}. This is the result
+  # of state that we're trying to eliminate.
   sig { returns(T.any(BuildOptions, Tab)) }
   attr_reader :build
 
@@ -485,7 +484,7 @@ class Formula # rubocop:disable Metrics/ClassLength
     url = active_spec.url
     raise FormulaValidationError.new(full_name, :url, url) if url.blank? || url.match?(/\s/)
 
-    val = version.respond_to?(:to_str) ? version.to_str : version
+    val = active_spec.version&.to_s
     return if val.present? && !val.match?(/\s/) && Utils.safe_filename?(val)
 
     raise FormulaValidationError.new(full_name, :version, val)
@@ -636,11 +635,6 @@ class Formula # rubocop:disable Metrics/ClassLength
   # @see .livecheck_defined?
   delegate livecheck_defined?: :"self.class"
 
-  # This is a legacy alias for `#livecheck_defined?`.
-  # @!method livecheckable?
-  # @see .livecheckable?
-  delegate livecheckable?: :"self.class"
-
   # Exclude the formula from the autobump list.
   # @!method no_autobump!
   # @see .no_autobump!
@@ -696,8 +690,8 @@ class Formula # rubocop:disable Metrics/ClassLength
   def update_head_version
     return unless head?
     return unless (head_spec = head)
-    return unless head_spec.downloader.is_a?(VCSDownloadStrategy)
-    return unless head_spec.downloader.cached_location.exist?
+    return unless (downloader = head_spec.downloader).is_a?(VCSDownloadStrategy)
+    return unless downloader.cached_location.exist?
 
     path = if ENV["HOMEBREW_ENV"]
       ENV.fetch("PATH")
@@ -706,7 +700,7 @@ class Formula # rubocop:disable Metrics/ClassLength
     end
 
     with_env(PATH: path) do
-      head_spec.version.update_commit(head_spec.downloader.last_commit)
+      head_spec.version&.update_commit(downloader.last_commit)
     end
   end
 
@@ -772,7 +766,8 @@ class Formula # rubocop:disable Metrics/ClassLength
               .map { |path| path.basename(".rb").to_s }
               .sort
     else
-      raise "Either tap or path is required to list sibling formulae"
+      # A local bottle's formula path in the Cellar does not exist until it is poured.
+      Formula.installed_formula_names.select { |sibling| File.fnmatch?(glob, "#{sibling}.rb") }.sort
     end
   end
   private :formula_names_for_glob
@@ -946,8 +941,8 @@ class Formula # rubocop:disable Metrics/ClassLength
   end
 
   # The {Resource}s for the currently active {SoftwareSpec}.
-  # @!method resources
-  def_delegator :"active_spec.resources", :values, :resources
+  sig { returns(T::Array[Resource]) }
+  def resources = active_spec.resources.values
 
   # The direct dependencies for the active {SoftwareSpec}.
   # An optionally versioned name or regular expression filters by both the
@@ -1008,7 +1003,8 @@ class Formula # rubocop:disable Metrics/ClassLength
   delegate clear_cache: :active_spec
 
   # The list of patches for the currently active {SoftwareSpec}.
-  def_delegator :active_spec, :patches, :patchlist
+  sig { returns(T::Array[T.any(EmbeddedPatch, ExternalPatch)]) }
+  def patchlist = active_spec.patches
 
   # The options for the currently active {SoftwareSpec}.
   delegate options: :active_spec
@@ -1113,7 +1109,8 @@ class Formula # rubocop:disable Metrics/ClassLength
   def latest_installed_prefix
     if head && (head_version = latest_head_version) && !head_version_outdated?(head_version)
       prefix(head_version)
-    elsif (stable_spec = stable) && (stable_prefix = prefix(PkgVersion.new(stable_spec.version, revision))).directory?
+    elsif (stable_version = stable&.version) &&
+          (stable_prefix = prefix(PkgVersion.new(stable_version, revision))).directory?
       stable_prefix
     else
       prefix
@@ -1872,9 +1869,9 @@ class Formula # rubocop:disable Metrics/ClassLength
   # @api internal
   sig { returns(T::Boolean) }
   def keg_only?
-    return false unless keg_only_reason
+    return false unless (reason = keg_only_reason)
 
-    keg_only_reason.applicable?
+    reason.applicable?
   end
 
   delegate keg_only_reason: :"self.class"
@@ -2033,14 +2030,14 @@ class Formula # rubocop:disable Metrics/ClassLength
   end
 
   # Yields `|self,staging|` with current working directory set to the uncompressed tarball
-  # where staging is a {Mktemp} staging context.
+  # where staging is a {ResourceStageContext}.
   # With `staging_path`, the tarball is uncompressed into that directory rather
   # than a fresh temporary one and, with `staged`, its already uncompressed and
   # patched contents are reused so the fetch and build phases share it.
   sig(:final) {
     params(fetch: T::Boolean, keep_tmp: T::Boolean, debug_symbols: T::Boolean, interactive: T::Boolean,
            staging_path: T.nilable(Pathname), staged: T::Boolean,
-           _blk: T.proc.params(arg0: Formula, arg1: Mktemp).void).void
+           _blk: T.proc.params(arg0: Formula, arg1: ResourceStageContext).void).void
   }
   def brew(fetch: true, keep_tmp: false, debug_symbols: false, interactive: false, staging_path: nil,
            staged: false, &_blk)
@@ -2103,9 +2100,9 @@ class Formula # rubocop:disable Metrics/ClassLength
     oldnames.select do |oldname|
       old_rack = HOMEBREW_CELLAR/oldname
       next false unless old_rack.directory?
-      next false if old_rack.subdirs.empty?
+      next false unless (old_prefix = old_rack.subdirs.min)
 
-      tap == Tab.for_keg(old_rack.subdirs.min).tap
+      tap == Tab.for_keg(old_prefix).tap
     end
   end
 
@@ -2223,7 +2220,7 @@ class Formula # rubocop:disable Metrics/ClassLength
     true
   end
 
-  def_delegators :@pin, :pinnable?, :pinned_version, :pin, :unpin
+  delegate [:pinnable?, :pinned_version, :pin, :unpin] => :@pin
 
   # @!attribute [r] pinned?
   # @api internal
@@ -2546,7 +2543,7 @@ class Formula # rubocop:disable Metrics/ClassLength
   # @api public
   sig { params(source: Pathname, target: Pathname).returns(String) }
   def rpath(source: bin, target: lib)
-    unless target.to_s.start_with?(HOMEBREW_PREFIX)
+    unless target.to_s.start_with?(HOMEBREW_PREFIX.to_s)
       raise "rpath `target` should only be used for paths inside `$HOMEBREW_PREFIX`!"
     end
 
@@ -2929,17 +2926,6 @@ class Formula # rubocop:disable Metrics/ClassLength
     @alias_full_names ||= core_aliases + tap_aliases
   end
 
-  # Returns a list of approximately matching formula names, but not the complete match.
-  sig { params(name: String).returns(T::Array[String]) }
-  def self.fuzzy_search(name)
-    checker = @spell_checker
-    unless checker
-      checker = DidYouMean::SpellChecker.new(dictionary: (names + full_names).uniq)
-      @spell_checker = T.let(checker, T.nilable(DidYouMean::SpellChecker))
-    end
-    T.cast(checker.correct(name), T::Array[String])
-  end
-
   T::Sig::WithoutRuntime.sig { params(name: String).returns(Formula) }
   def self.[](name)
     Formulary.factory(name)
@@ -3308,7 +3294,9 @@ class Formula # rubocop:disable Metrics/ClassLength
       "pour_bottle_only_if"             => self.class.pour_bottle_only_if&.to_s,
       "keg_only"                        => keg_only?,
       "keg_only_reason"                 => keg_only_reason&.to_hash,
-      "options"                         => [],
+      "options"                         => options.map do |opt|
+        { "option" => opt.flag, "description" => opt.description }
+      end,
       "build_dependencies"              => [],
       "dependencies"                    => [],
       "test_dependencies"               => [],
@@ -3347,10 +3335,6 @@ class Formula # rubocop:disable Metrics/ClassLength
     }
 
     hsh["bottle"]["stable"] = bottle_hash if stable && bottle_defined?
-
-    hsh["options"] = options.map do |opt|
-      { "option" => opt.flag, "description" => opt.description }
-    end
 
     hsh.merge!(dependencies_hash)
 
@@ -3536,8 +3520,8 @@ class Formula # rubocop:disable Metrics/ClassLength
 
   sig { returns(T.nilable(String)) }
   def caveats_with_placeholders
-    caveats&.gsub(HOMEBREW_PREFIX, HOMEBREW_PREFIX_PLACEHOLDER)
-           &.gsub(HOMEBREW_CELLAR, HOMEBREW_CELLAR_PLACEHOLDER)
+    caveats&.gsub(HOMEBREW_PREFIX.to_s, HOMEBREW_PREFIX_PLACEHOLDER)
+           &.gsub(HOMEBREW_CELLAR.to_s, HOMEBREW_CELLAR_PLACEHOLDER)
   end
 
   sig { returns(T::Hash[String, T.untyped]) }
@@ -3554,54 +3538,33 @@ class Formula # rubocop:disable Metrics/ClassLength
 
     dependencies.each do |spec_sym, spec_deps|
       next if spec_deps.nil?
+      next if spec_sym != :stable && spec_deps == dependencies[:stable]
 
-      dep_hash = if spec_sym == :stable
-        hash
+      macos_deps, deps = spec_deps.partition(&:uses_from_macos?)
+      macos_deps.uniq!
+      dep_hash = {
+        "build_dependencies"       => deps.select(&:build?).map(&:name).uniq,
+        "dependencies"             => deps.select(&:required?).map(&:name).uniq,
+        "test_dependencies"        => deps.select(&:test?).map(&:name).uniq,
+        "recommended_dependencies" => deps.select(&:recommended?).map(&:name).uniq,
+        "optional_dependencies"    => deps.select(&:optional?).map(&:name).uniq,
+        "no_linkage_dependencies"  => deps.select(&:no_linkage?).map(&:name).uniq,
+        "uses_from_macos"          => macos_deps.map do |dep|
+          if dep.tags.length >= 2
+            { dep.name => dep.tags }
+          elsif dep.tags.present?
+            { dep.name => dep.tags.first }
+          else
+            dep.name
+          end
+        end,
+        "uses_from_macos_bounds"   => macos_deps.map(&:bounds),
+      }
+      if spec_sym == :stable
+        hash.merge!(dep_hash)
       else
-        next if spec_deps == dependencies[:stable]
-
-        hash["#{spec_sym}_dependencies"] ||= {}
+        hash["#{spec_sym}_dependencies"] = dep_hash
       end
-
-      dep_hash["build_dependencies"] = spec_deps.select(&:build?)
-                                                .reject(&:uses_from_macos?)
-                                                .map(&:name)
-                                                .uniq
-      dep_hash["dependencies"] = spec_deps.reject(&:optional?)
-                                          .reject(&:recommended?)
-                                          .reject(&:build?)
-                                          .reject(&:test?)
-                                          .reject(&:uses_from_macos?)
-                                          .map(&:name)
-                                          .uniq
-      dep_hash["test_dependencies"] = spec_deps.select(&:test?)
-                                               .reject(&:uses_from_macos?)
-                                               .map(&:name)
-                                               .uniq
-      dep_hash["recommended_dependencies"] = spec_deps.select(&:recommended?)
-                                                      .reject(&:uses_from_macos?)
-                                                      .map(&:name)
-                                                      .uniq
-      dep_hash["optional_dependencies"] = spec_deps.select(&:optional?)
-                                                   .reject(&:uses_from_macos?)
-                                                   .map(&:name)
-                                                   .uniq
-      dep_hash["no_linkage_dependencies"] = spec_deps.select(&:no_linkage?)
-                                                     .reject(&:uses_from_macos?)
-                                                     .map(&:name)
-                                                     .uniq
-
-      uses_from_macos_deps = spec_deps.select(&:uses_from_macos?).uniq
-      dep_hash["uses_from_macos"] = uses_from_macos_deps.map do |dep|
-        if dep.tags.length >= 2
-          { dep.name => dep.tags }
-        elsif dep.tags.present?
-          { dep.name => dep.tags.first }
-        else
-          dep.name
-        end
-      end
-      dep_hash["uses_from_macos_bounds"] = uses_from_macos_deps.map(&:bounds)
     end
 
     hash
@@ -3894,41 +3857,10 @@ class Formula # rubocop:disable Metrics/ClassLength
       log.puts Time.now, "", cmd, args, ""
       log.flush
 
-      if verbose?
-        rd, wr = IO.pipe
-        begin
-          pid = fork do
-            rd.close
-            log.close
-            exec_cmd(cmd, args, wr, log_filename)
-          end
-          wr.close
-
-          if verbose_using_dots
-            last_dot = Time.at(0)
-            while (buf = rd.gets)
-              log.puts buf
-              # make sure dots printed with interval of at least 1 min.
-              next if (Time.now - last_dot) <= 60
-
-              print "."
-              $stdout.flush
-              last_dot = Time.now
-            end
-            puts
-          else
-            while (buf = rd.gets)
-              log.puts buf
-              puts buf
-            end
-          end
-        ensure
-          rd.close
-        end
+      pid = if verbose?
+        exec_with_output(cmd, args, log, verbose_using_dots)
       else
-        pid = fork do
-          exec_cmd(cmd, args, log, log_filename)
-        end
+        fork { exec_cmd(cmd, args, log, log_filename) }
       end
 
       Process.wait(pid)
@@ -3958,6 +3890,41 @@ class Formula # rubocop:disable Metrics/ClassLength
       end
     end
   end
+
+  sig {
+    params(cmd: T.any(String, Pathname), args: T::Array[T.any(String, Integer, Pathname, Symbol)], log: File,
+           verbose_using_dots: T::Boolean)
+      .returns(Integer)
+  }
+  def exec_with_output(cmd, args, log, verbose_using_dots)
+    log_filename = log.path
+    rd, wr = IO.pipe
+    pid = fork do
+      rd.close
+      log.close
+      exec_cmd(cmd, args, wr, log_filename)
+    end
+    wr.close
+
+    last_dot = Time.at(0)
+    rd.each_line do |buf|
+      log.puts buf
+      if verbose_using_dots
+        next if (Time.now - last_dot) <= 60
+
+        print "."
+        $stdout.flush
+        last_dot = Time.now
+      else
+        puts buf
+      end
+    end
+    puts if verbose_using_dots
+    pid
+  ensure
+    rd&.close
+  end
+  private :exec_with_output
 
   sig { params(quiet: T::Boolean).returns(T::Array[Keg]) }
   def eligible_kegs_for_cleanup(quiet: false)
@@ -4055,16 +4022,16 @@ class Formula # rubocop:disable Metrics/ClassLength
       next if resource.test? != test
 
       download_queue.enqueue(resource)
-      resource.patches.select(&:external?).each { |patch| download_queue.enqueue(patch.resource) }
+      resource.patches.grep(ExternalPatch).each { |patch| download_queue.enqueue(patch.resource) }
     end
     return if test
 
-    patchlist.select(&:external?).each { |patch| download_queue.enqueue(patch.resource) }
+    patchlist.grep(ExternalPatch).each { |patch| download_queue.enqueue(patch.resource) }
   end
 
   sig { void }
   def fetch_patches
-    patchlist.select(&:external?).each(&:fetch)
+    patchlist.grep(ExternalPatch).each(&:fetch)
   end
 
   sig { params(quiet: T::Boolean).void }
@@ -4131,7 +4098,7 @@ class Formula # rubocop:disable Metrics/ClassLength
     # Turn on argument filtering in the superenv compiler wrapper.
     # We should probably have a better mechanism for this than adding
     # special cases to this method.
-    if cmd == "python"
+    if cmd.to_s == "python"
       setup_py_in_args = %w[setup.py build.py].include?(args.first)
       setuptools_shim_in_args = args.any? { |a| a.to_s.start_with? "import setuptools" }
       ENV.refurbish_args if setup_py_in_args || setuptools_shim_in_args
@@ -4152,7 +4119,7 @@ class Formula # rubocop:disable Metrics/ClassLength
 
   sig {
     params(interactive: T::Boolean, debug_symbols: T::Boolean, staging_path: T.nilable(Pathname), staged: T::Boolean,
-           _block: T.proc.params(arg0: Mktemp).void).void
+           _block: T.proc.params(arg0: ResourceStageContext).void).void
   }
   def stage(interactive: false, debug_symbols: false, staging_path: nil, staged: false, &_block)
     active_spec.stage(debug_symbols:, staging_path:, staged:) do |staging|
@@ -4785,7 +4752,7 @@ class Formula # rubocop:disable Metrics/ClassLength
       exclude_packages: nil,
       dependencies: nil
     )
-      # Sadly `v1, v2, v3 = [v1, v2, v3].map { |x| Array(x) }` does not work
+      # `v1, v2, v3 = [v1, v2, v3].map { |x| Array(x) }` does not work
       # for typechecker
       extra_packages = Array(extra_packages)
       exclude_packages = Array(exclude_packages)
@@ -5103,11 +5070,11 @@ class Formula # rubocop:disable Metrics/ClassLength
     # ```
     #
     # ```ruby
-    # keg_only :versioned_formulae
+    # keg_only :versioned_formula
     # ```
     #
     # ```ruby
-    # keg_only "because I want it so"
+    # keg_only "it conflicts with foo"
     # ```
     #
     # @api public
@@ -5152,7 +5119,7 @@ class Formula # rubocop:disable Metrics/ClassLength
       specs.each { |spec| spec.fails_with(compiler, &block) }
     end
 
-    # A test is required for new formulae and makes us happy.
+    # A test is required for new formulae.
     #
     # The block will create, run in and delete a temporary directory.
     #

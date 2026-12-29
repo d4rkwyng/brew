@@ -56,7 +56,7 @@ module Language
         python = "python3.7"
       end
 
-      if (python == "pypy") || (python == "pypy3")
+      if ["pypy", "pypy3"].include?(python.to_s)
         "site-packages"
       else
         "lib/python#{major_minor_version python}/site-packages"
@@ -247,7 +247,7 @@ module Language
       def needs_python?(python)
         return true if build.with?(python)
 
-        (requirements.to_a | deps).any? { |r| Utils.name_from_full_name(r.name) == python && r.required? }
+        (requirements.to_a | deps.to_a).any? { |r| Utils.name_from_full_name(r.name) == python && r.required? }
       end
 
       # Helper method for the common case of installing a Python application.
@@ -342,9 +342,7 @@ module Language
         end
 
         sig { returns(Pathname) }
-        def root
-          @venv_root
-        end
+        def root = @venv_root
 
         sig { returns(Pathname) }
         def site_packages
@@ -366,7 +364,7 @@ module Language
           # Robustify symlinks to survive python patch upgrades
           @venv_root.find do |f|
             next unless f.symlink?
-            next unless f.readlink.expand_path.to_s.start_with? HOMEBREW_CELLAR
+            next unless f.readlink.expand_path.to_s.start_with? HOMEBREW_CELLAR.to_s
 
             rp = f.realpath.to_s
             version = rp.match %r{^#{HOMEBREW_CELLAR}/python@(.*?)/}o

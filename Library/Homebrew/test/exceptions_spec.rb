@@ -73,6 +73,14 @@ RSpec.describe "Exception" do
       end
     end
 
+    describe "#did_you_mean" do
+      it "suggests a similar formula name once when several taps have it" do
+        allow(Formula).to receive(:full_names).and_return(%w[foo/bar/twin foo/baz/twin])
+
+        expect(described_class.new("twim").did_you_mean).to eq("Did you mean twin?")
+      end
+    end
+
     context "without a dependent" do
       it(:to_s) { expect(error.to_s).to match(/^No available formula with the name "foo"\./) }
     end
@@ -221,7 +229,7 @@ RSpec.describe "Exception" do
     let(:formula) { instance_double(Formula, full_name: "foo/qux") }
     let(:conflict) { instance_double(Formula::FormulaConflict, name: "bar", reason: "I decided to") }
 
-    it(:to_s) { expect(error.to_s).to include("Please `brew unlink bar` before continuing.") }
+    it(:to_s) { expect(error.to_s).to include("brew unlink bar") }
   end
 
   describe CompilerSelectionError do
@@ -263,22 +271,24 @@ RSpec.describe "Exception" do
     it(:to_s) { expect(error.to_s).to include("SHA-256 mismatch") }
     it(:actual) { expect(error.actual).to eq(actual_checksum) }
 
-    def checksum_error(contents)
+    it "does not add an HTML hint for non-HTML downloads" do
       Tempfile.create("brew-checksum-test") do |file|
         file.binmode
-        file.write(contents)
+        file.write("PK\x03\x04binary-content")
         file.flush
-        described_class.new(Pathname(file.path), expected_checksum, actual_checksum).to_s
+        message = described_class.new(Pathname(file.path), expected_checksum, actual_checksum).to_s
+        expect(message).not_to include("HTML/XML")
       end
     end
 
-    it "does not add an HTML hint for non-HTML downloads" do
-      expect(checksum_error("PK\x03\x04binary-content")).not_to include("HTML/XML")
-    end
-
     it "adds an HTML hint when the download is an HTML page" do
-      expect(checksum_error('<!doctype html><html lang="en"><head><title>Oh noes!</title>'))
-        .to include("HTML/XML, not a binary")
+      Tempfile.create("brew-checksum-test") do |file|
+        file.binmode
+        file.write('<!doctype html><html lang="en"><head><title>Oh noes!</title>')
+        file.flush
+        message = described_class.new(Pathname(file.path), expected_checksum, actual_checksum).to_s
+        expect(message).to include("HTML/XML, not a binary")
+      end
     end
   end
 
@@ -310,6 +320,6 @@ RSpec.describe "Exception" do
   describe BuildFlagsError do
     subject(:error) { described_class.new(["-s"]) }
 
-    it(:to_s) { expect(error.to_s).to match(/flag:\s+-s\nrequires building tools/) }
+    it(:to_s) { expect(error.to_s).to match(/flag:\s+-s\nrequires build tools/) }
   end
 end

@@ -119,6 +119,14 @@ class MacOSVersion < Version
     end
   end
 
+  null_version = MacOSVersion.new("11")
+  null_version.instance_variable_set(:@version, nil)
+
+  # Represents the absence of a version.
+  #
+  # NOTE: Constructor needs to called with an arbitrary macOS-like version which is then set to `nil`.
+  NULL = T.let(null_version.freeze, MacOSVersion)
+
   sig { returns(String) }
   def release_version
     version = strip_patch.to_s
@@ -191,12 +199,4 @@ class MacOSVersion < Version
   alias requires_sse41? requires_nehalem_cpu?
   alias requires_sse42? requires_nehalem_cpu?
   alias requires_popcnt? requires_nehalem_cpu?
-
-  null_version = MacOSVersion.new("11")
-  null_version.instance_variable_set(:@version, nil)
-
-  # Represents the absence of a version.
-  #
-  # NOTE: Constructor needs to called with an arbitrary macOS-like version which is then set to `nil`.
-  NULL = T.let(null_version.freeze, MacOSVersion)
 end

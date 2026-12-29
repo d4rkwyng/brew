@@ -130,13 +130,13 @@ RSpec.describe Cask::Info, :cask do
 
   it "shows deprecation after the homepage and before installation status" do
     cask = Cask::CaskLoader.load("local-transmission")
-    allow(DeprecateDisable).to receive(:message).with(cask) { +"deprecated!\nReplacement:\n  example\n" }
+    allow(DeprecateDisable).to receive(:message).with(cask) { +"deprecated.\nReplacement:\n  example\n" }
 
     expect { described_class.info(cask, args:) }.to output(<<~EOS).to_stdout
       ==> local-transmission (Transmission): 2.61 (Cask)
       BitTorrent client
       https://transmissionbt.com/
-      Deprecated!
+      Deprecated.
       Replacement:
         example
       Not installed
@@ -297,7 +297,8 @@ RSpec.describe Cask::Info, :cask do
           Installed using the internal formulae.brew.sh API on #{installed_at}
       EOS
       expect { described_class.info(cask, args: verbose_args) }
-        .to output(expected_output).to_stdout.and not_to_output.to_stderr
+        .to output(expected_output).to_stdout
+        .and not_to_output.to_stderr
     end
 
     it "shows the available version for an outdated sibling" do
@@ -364,7 +365,7 @@ RSpec.describe Cask::Info, :cask do
       (Cask::Caskroom.path/"example/1.0").mkpath
       write_test_file(installed_cask.metadata_main_container_path/"1.0/20250101000000.000/Casks/example.json", "{}")
       (installed_cask.metadata_main_container_path/AbstractTab::FILENAME)
-        .write({ source: { tap: installed_cask.tap.name } }.to_json)
+        .write({ source: { tap: installed_cask.tap&.name } }.to_json)
       allow(Cask::Caskroom).to receive(:casks).and_return([installed_cask])
       allow(described_class).to receive(:repo_url).with(cask).and_return(nil)
     end
@@ -665,8 +666,8 @@ RSpec.describe Cask::Info, :cask do
       Cask token: with-caveats
 
       Custom text via puts followed by DSL-generated text:
-      To use with-caveats, you may need to add the /custom/path/bin directory
-      to your PATH environment variable, e.g. (for Bash shell):
+      If your shell cannot find with-caveats, add /custom/path/bin to your PATH.
+      In Bash, run:
         export PATH=/custom/path/bin:"$PATH"
 
     EOS

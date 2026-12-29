@@ -51,6 +51,13 @@ RSpec.describe Homebrew::Cmd::Link do
     expect { cmd.run }.to raise_error(Cask::CaskError, /brew link --cask --overwrite with-binary/)
   end
 
+  it "fails for a Cask whose installed caskfile cannot be loaded", :cask, :no_api do
+    InstallHelper.stub_cask_installation(cask)
+    cask.installed_caskfile&.write("not json")
+
+    expect { cmd.run }.to raise_error(Cask::CaskUnreadableError, /try reinstalling it/)
+  end
+
   context "with an installed formula" do
     before do
       setup_test_formula "testball", tab_attributes: { installed_on_request: true }
@@ -95,7 +102,7 @@ RSpec.describe Homebrew::Cmd::Link do
       it "does not print keg-only output when linking" do
         cmd = link_command(keg, keg_only: true)
         unexpected_output = /unexpected caveat output|unexpected post_install output|
-                             If you need to have this software first in your PATH|keg-only/x
+                             To\sput\skeg-only\sfirst\sin\syour\sPATH|keg-only/x
 
         expect { cmd.run }.to not_to_output(unexpected_output).to_stdout.and not_to_output.to_stderr
       end

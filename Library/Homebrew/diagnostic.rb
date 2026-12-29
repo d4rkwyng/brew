@@ -352,7 +352,7 @@ module Homebrew
         commands = ["rm -rf \"#{tap.path}\"",
                     "brew tap #{tap.name}"]
         finding = Finding.new(
-          "#{tap.full_name} was not tapped properly!",
+          "#{tap.full_name} was not tapped properly.",
           remediation: Finding::Remediation.new(
             text:     append_indented_list(commands, <<~EOS),
               You can solve this by tapping again:
@@ -380,8 +380,8 @@ module Homebrew
         )
       end
 
-      sig { params(dir: String, pattern: String, allow_list: T::Array[String], message: String).returns(T.nilable(String)) }
-      def __check_stray_files(dir, pattern, allow_list, message)
+      sig { params(dir: String, pattern: String, allow_list: T::Array[String], file_type: String).returns(T.nilable(Finding)) }
+      def __check_stray_files(dir, pattern, allow_list, file_type)
         return unless File.directory?(dir)
 
         files = Dir.chdir(dir) do
@@ -396,7 +396,12 @@ module Homebrew
         end
         return if files.empty?
 
-        append_indented_list files, message
+        Finding.new(append_indented_list(files, <<~EOS))
+          Files in #{dir} may affect Homebrew builds. If a build fails,
+          check which software installed these files before moving or removing them.
+
+          Unexpected #{file_type}:
+        EOS
       end
 
       sig { returns(T.nilable(Finding)) }
@@ -427,14 +432,7 @@ module Homebrew
           "JPKI*.dylib", # JPKI (Japanese My Number Card) client
         ]
 
-        msg = __check_stray_files "/usr/local/lib", "*.dylib", allow_list, <<~EOS
-          Unbrewed dylibs were found in /usr/local/lib.
-          If you didn't put them there on purpose they could cause problems when
-          building Homebrew formulae and may need to be deleted.
-
-          Unexpected dylibs:
-        EOS
-        Finding.new(msg) if msg.present?
+        __check_stray_files("/usr/local/lib", "*.dylib", allow_list, "dylibs")
       end
 
       sig { returns(T.nilable(Finding)) }
@@ -456,14 +454,7 @@ module Homebrew
           "libtrustedcomponents.a", # Symantec Endpoint Protection
         ]
 
-        msg = __check_stray_files "/usr/local/lib", "*.a", allow_list, <<~EOS
-          Unbrewed static libraries were found in /usr/local/lib.
-          If you didn't put them there on purpose they could cause problems when
-          building Homebrew formulae and may need to be deleted.
-
-          Unexpected static libraries:
-        EOS
-        Finding.new(msg) if msg.present?
+        __check_stray_files("/usr/local/lib", "*.a", allow_list, "static libraries")
       end
 
       sig { returns(T.nilable(Finding)) }
@@ -480,14 +471,7 @@ module Homebrew
           "libublio.pc", # NTFS-3G
         ]
 
-        msg = __check_stray_files "/usr/local/lib/pkgconfig", "*.pc", allow_list, <<~EOS
-          Unbrewed '.pc' files were found in /usr/local/lib/pkgconfig.
-          If you didn't put them there on purpose they could cause problems when
-          building Homebrew formulae and may need to be deleted.
-
-          Unexpected '.pc' files:
-        EOS
-        Finding.new(msg) if msg.present?
+        __check_stray_files("/usr/local/lib/pkgconfig", "*.pc", allow_list, "'.pc' files")
       end
 
       sig { returns(T.nilable(Finding)) }
@@ -503,14 +487,7 @@ module Homebrew
           "libublio.la", # NTFS-3G
         ]
 
-        msg = __check_stray_files "/usr/local/lib", "*.la", allow_list, <<~EOS
-          Unbrewed '.la' files were found in /usr/local/lib.
-          If you didn't put them there on purpose they could cause problems when
-          building Homebrew formulae and may need to be deleted.
-
-          Unexpected '.la' files:
-        EOS
-        Finding.new(msg) if msg.present?
+        __check_stray_files("/usr/local/lib", "*.la", allow_list, "'.la' files")
       end
 
       sig { returns(T.nilable(Finding)) }
@@ -525,14 +502,7 @@ module Homebrew
           "ntfs-3g/**/*.h", # NTFS-3G
         ]
 
-        msg = __check_stray_files "/usr/local/include", "**/*.h", allow_list, <<~EOS
-          Unbrewed header files were found in /usr/local/include.
-          If you didn't put them there on purpose they could cause problems when
-          building Homebrew formulae and may need to be deleted.
-
-          Unexpected header files:
-        EOS
-        Finding.new(msg) if msg.present?
+        __check_stray_files("/usr/local/include", "**/*.h", allow_list, "header files")
       end
 
       sig { returns(T.nilable(Finding)) }
@@ -590,18 +560,14 @@ module Homebrew
         not_exist_dirs = Keg.must_exist_directories.reject(&:exist?)
         return if not_exist_dirs.empty?
 
-        commands = ["sudo mkdir -p #{not_exist_dirs.join(" ")}",
-                    "sudo chown -R #{current_user} #{not_exist_dirs.join(" ")}"]
         Finding.new(
           append_indented_list(not_exist_dirs, <<~EOS),
             The following directories do not exist:
           EOS
-          remediation: Finding::Remediation.new(
-            text:     append_indented_list(commands, <<~EOS),
-              You should create these directories and change their ownership to your user.
-            EOS
-            commands:,
-          ),
+          remediation: ownership_remediation([
+            "sudo mkdir -p #{not_exist_dirs.join(" ")}",
+            "sudo chown -R #{current_user} #{not_exist_dirs.join(" ")}",
+          ]),
         )
       end
 
@@ -613,36 +579,35 @@ module Homebrew
              .reject(&:writable?)
         return if not_writable_dirs.empty?
 
-        commands = ["sudo chown -R #{current_user} #{not_writable_dirs.join(" ")}",
-                    "chmod u+w #{not_writable_dirs.join(" ")}"]
         Finding.new(
           append_indented_list(not_writable_dirs, <<~EOS),
             The following directories are not writable by your user:
           EOS
-          remediation: Finding::Remediation.new(
-            text:     append_indented_list(commands, <<~EOS),
-              You should change the ownership of these directories to your user,
-              and make sure that you have write permission.
-            EOS
-            commands:,
-          ),
+          remediation: ownership_remediation([
+            "sudo chown -R #{current_user} #{not_writable_dirs.join(" ")}",
+            "chmod u+w #{not_writable_dirs.join(" ")}",
+          ]),
         )
       end
 
       sig { returns(T.nilable(Finding)) }
       def check_multiple_cellars
-        return if HOMEBREW_PREFIX.to_s == HOMEBREW_REPOSITORY.to_s
-        return unless (HOMEBREW_REPOSITORY/"Cellar").exist?
-        return unless (HOMEBREW_PREFIX/"Cellar").exist?
+        prefix_cellar = HOMEBREW_PREFIX/"Cellar"
+        repository_cellar = HOMEBREW_REPOSITORY/"Cellar"
+        return if !prefix_cellar.directory? || !repository_cellar.directory?
+        return if File.identical?(prefix_cellar, repository_cellar)
 
-        commands = ["rm -rf #{HOMEBREW_REPOSITORY}/Cellar"]
+        # `brew.sh` uses the repository Cellar whenever it exists.
+        commands = ["ls #{repository_cellar}", "rm -rf #{repository_cellar}"]
         Finding.new(
           <<~EOS,
-            You have multiple Cellars.
+            There are two Cellars.
+            Homebrew is using #{repository_cellar} and ignoring #{prefix_cellar}.
           EOS
           remediation: Finding::Remediation.new(
             text:     append_indented_list(commands, <<~EOS),
-              You should delete #{HOMEBREW_REPOSITORY}/Cellar:
+              You should delete #{repository_cellar} so Homebrew uses #{prefix_cellar}.
+              This deletes the formulae Homebrew is using now, so list them first and reinstall any you still need afterwards:
             EOS
             commands:,
           ),
@@ -725,7 +690,7 @@ module Homebrew
         sbin = HOMEBREW_PREFIX/"sbin"
         return unless sbin.directory?
         return if sbin.children.empty?
-        return if sbin.children.one? && sbin.children.first.basename.to_s == ".keepme"
+        return if sbin.children.one? && sbin.children.first&.basename.to_s == ".keepme"
 
         Finding.new(
           <<~EOS,
@@ -1286,7 +1251,7 @@ module Homebrew
         installed_dependency_names = installed_formula_dependency_names(installed_formulae)
         dependency_formulae, replacement_formulae = deprecated_or_disabled.partition do |formula|
           tab = formula.any_installed_keg&.tab
-          tab && installed_as_dependency?(tab) &&
+          tab&.installed_as_dependency? &&
             installed_dependency_names.intersect?(formula.possible_names)
         end
 
@@ -1362,13 +1327,11 @@ module Homebrew
         message = <<~EOS
           You have uncommitted modifications to #{tap}.
         EOS
-        commands = ["git -C \"#{path}\" stash -u && git -C \"#{path}\" clean -d -f"]
+        commands = ["git -C #{path.to_s.shellescape} stash --include-untracked"]
         remediation = Finding::Remediation.new(
           text:     append_indented_list(commands, <<~EOS),
-            If this is a surprise to you, then you should stash these modifications.
-            Stashing returns Homebrew to a pristine state but can be undone
-            should you later need to do so for some reason.
-
+            Review the changes above. To save them for later, including untracked
+            files, run:
           EOS
           commands:,
         )
@@ -1484,9 +1447,8 @@ module Homebrew
 
         Finding.new(
           <<~EOS,
-            You have unlinked kegs in your Cellar.
-            Leaving kegs unlinked can lead to build-trouble and cause formulae that depend on
-            those kegs to fail to run properly once built.
+            Some kegs in your Cellar are not linked.
+            Formulae that depend on them will fail to build or run.
           EOS
           affects:     unlinked.map(&:to_s),
           remediation: Finding::Remediation.new(
@@ -1578,7 +1540,7 @@ module Homebrew
 
         kegs_by_tap = deleted_kegs.group_by { |keg| keg.tab.tap }
         official_taps, other_taps = kegs_by_tap.keys.sort_by(&:to_s).partition { |tap| tap&.official? }
-        potential_dependency_kegs = deleted_kegs.select { |keg| installed_as_dependency?(keg.tab) }
+        potential_dependency_kegs = deleted_kegs.select { |keg| keg.tab.installed_as_dependency? }
         installed_formulae = Formula.installed if potential_dependency_kegs.present?
         installed_dependency_names = installed_formula_dependency_names(installed_formulae || [])
         dependency_keg_names = potential_dependency_kegs.map(&:name) & installed_dependency_names.to_a
@@ -1608,7 +1570,7 @@ module Homebrew
           end
         end
 
-        text = +"Some installed kegs have no formulae!\n"
+        text = +"Some installed kegs have no formulae.\n"
         remediation = []
         if direct_kegs.present?
           text << "You should find replacements for the following formulae.\n"
@@ -1643,7 +1605,7 @@ module Homebrew
         commands = ["brew untap #{CoreTap.instance.name}"]
         Finding.new(
           <<~EOS,
-            You have an unnecessary local Core tap!
+            You have an unnecessary local Core tap.
             This can cause problems installing up-to-date formulae.
           EOS
           remediation: Finding::Remediation.new(
@@ -1735,17 +1697,9 @@ module Homebrew
 
         return if !path.exist? || path.writable?
 
-        commands = ["sudo chown -R #{current_user} #{user_tilde(path.to_s)}"]
         Finding.new(
-          <<~EOS,
-            The staging path #{user_tilde(path.to_s)} is not writable by the current user.
-          EOS
-          remediation: Finding::Remediation.new(
-            text:     append_indented_list(commands, <<~EOS),
-              To fix this, run:
-            EOS
-            commands:,
-          ),
+          "The staging directory #{user_tilde(path.to_s)} is not writable.",
+          remediation: ownership_remediation(["sudo chown -R #{current_user} #{user_tilde(path.to_s)}"]),
         )
       end
 
@@ -1790,7 +1744,7 @@ module Homebrew
         add_info "Cask Taps:", taps_info
 
         taps_string = Utils.pluralize("tap", error_tap_paths.count)
-        return unless error_tap_paths.present?
+        return if error_tap_paths.blank?
 
         Finding.new("Unable to read from cask #{taps_string}: #{Utils::Text.to_sentence(error_tap_paths)}")
       end
@@ -1853,7 +1807,7 @@ module Homebrew
               EOS
               remediation: Finding::Remediation.new(
                 text:     append_indented_list(commands, <<~EOS),
-                  To this fix, reinstall macOS or run:
+                  To fix this, reinstall macOS or run:
                 EOS
                 commands:,
               ),
@@ -1973,11 +1927,6 @@ module Homebrew
 
       private
 
-      sig { params(tab: AbstractTab).returns(T::Boolean) }
-      def installed_as_dependency?(tab)
-        tab.installed_on_request_present? && !tab.installed_on_request
-      end
-
       sig { params(formulae: T::Array[Formula]).returns(T::Set[String]) }
       def installed_formula_dependency_names(formulae)
         # What `brew autoremove` removes is a dependency too, even when no install receipt lists it any more.
@@ -2019,6 +1968,11 @@ module Homebrew
           EOS
         end
         guidance.join("\n\n")
+      end
+
+      sig { params(commands: T::Array[String]).returns(Finding::Remediation) }
+      def ownership_remediation(commands)
+        Finding::Remediation.new(text: append_indented_list(commands, "To fix this, run:\n"), commands:)
       end
 
       sig { params(path: String).returns(Finding::Remediation) }

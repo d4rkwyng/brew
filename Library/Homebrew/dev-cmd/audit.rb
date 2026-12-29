@@ -102,14 +102,31 @@ module Homebrew
         named_args [:formula, :cask], without_api: true
       end
 
+      sig { params(total: Integer, corrected: Integer, sources: T::Hash[Symbol, Integer]).returns(String) }
+      def format_problem_summary(total, corrected, sources)
+        errors_summary = Utils.pluralize("problem", total, include_count: true)
+
+        error_sources = sources.filter_map do |type, count|
+          Utils.pluralize(type.to_s, count, include_count: true) unless count.zero?
+        end
+
+        errors_summary += " in #{Utils::Text.to_sentence(error_sources)}" if error_sources.any?
+
+        errors_summary += " detected"
+
+        if corrected.positive?
+          corrected_problems = Utils.pluralize("problem", corrected, include_count: true)
+          errors_summary += ", #{corrected_problems} corrected"
+        end
+
+        errors_summary
+      end
+
       sig { override.void }
       def run
-        args = self.args
         Formulary.enable_factory_cache!
 
         os_arch_combinations = args.os_arch_combinations
-        cask_audit_os, cask_audit_arch =
-          os_arch_combinations.find { |os, _arch| os != :linux } || os_arch_combinations.fetch(0)
 
         Homebrew.auditing = true
         Utils::Profiling.inject_stats!(FormulaAuditor, /^audit_/) if args.audit_debug?
@@ -119,8 +136,8 @@ module Homebrew
         strict = new_formula || args.strict?
         online = new_formula || args.online?
         tap_audit = tap_name.present?
-        skip_style = args.skip_style? || args.no_named? || tap_audit
-        no_named_args = args.changed? || (tap_name.blank? && (args.installed? || args.no_named?)) || false
+        skip_style = skip_style?(tap_audit:)
+        no_named_args = args.changed? || ((args.installed? || args.no_named?) && !tap_audit)
 
         gem_groups = ["audit", "ast"]
         gem_groups << "style" unless skip_style
@@ -130,84 +147,22 @@ module Homebrew
         ENV.activate_extensions!
         ENV.setup_build_environment
 
-        audit_formulae, audit_casks = Homebrew::API.with_no_api_env do # audit requires full Ruby source
-          if args.changed?
-            tap = Tap.from_path(Dir.pwd)
-            odie "`brew audit --changed` must be run inside a tap!" if tap.blank?
-
-            audit_formulae = []
-            audit_casks = []
-
-            Utils::Git.changed_files(tap.path).each do |file|
-              next unless file.end_with?(".rb")
-
-              absolute_file = File.expand_path(file, tap.path)
-              next unless File.exist?(absolute_file)
-
-              if tap.formula_file?(file)
-                audit_formulae << Formulary.from_tap_path(absolute_file)
-              elsif tap.cask_file?(file) && (cask = cask_for_audit(absolute_file, cask_audit_os, cask_audit_arch))
-                audit_casks << cask
-              end
-            end
-
-            [audit_formulae, audit_casks]
-          elsif tap_name
-            Tap.fetch(tap_name).then do |tap|
-              [
-                tap.formula_files.map { |path| Formulary.from_path(path) },
-                tap.cask_files.filter_map { |path| cask_for_audit(path, cask_audit_os, cask_audit_arch) },
-              ]
-            end
-          elsif args.installed?
-            [Formula.installed, Cask::Caskroom.casks]
-          elsif args.no_named?
-            [Formula.all, Cask::Cask.all]
-          else
-            if args.named.any? { |named_arg| named_arg.end_with?(".rb") }
-              # This odisabled should probably stick around indefinitely,
-              # until at least we have a way to exclude error on these in the CLI parser.
-              odisabled "`brew audit [path ...]`",
-                        "`brew audit [name ...]`"
-            end
-
-            args.named
-                .to_formulae_and_casks_with_taps
-                .partition { |formula_or_cask| formula_or_cask.is_a?(Formula) }
-          end
-        end
+        audit_formulae, audit_casks = audit_targets
 
         return ofail "No matching formulae or casks to audit!" if
           audit_formulae.empty? && audit_casks.empty? && !tap_name
 
         style_files = args.named.to_paths unless skip_style
 
-        only_cops = args.only_cops
-        except_cops = if !only_cops && !new_formula
-          args.except_cops || (%w[FormulaAuditStrict] unless strict)
-        end
-
         # Run tap audits first
-        named_arg_taps = [*audit_formulae, *audit_casks].map(&:tap).uniq if !tap_name && !no_named_args
-        tap_problems = Tap.installed.each_with_object({}) do |tap, problems|
-          next if tap_name && tap != tap_name
-          next if named_arg_taps&.exclude?(tap)
-
+        named_packages = [*audit_formulae, *audit_casks] if !tap_name && !no_named_args
+        tap_problems = taps_to_audit(named_packages).each_with_object({}) do |tap, problems|
           errors = TapAuditor.new(tap, strict: args.strict?).tap(&:audit).problems
           problems[[tap.name, tap.path]] = errors if errors.any?
         end
 
-        # Check style in a single batch run up front for performance
-        if style_files
-          style_offenses = Style.check_style_json(
-            style_files,
-            fix:         args.fix?,
-            except_cops:,
-            only_cops:,
-            debug:       args.debug?,
-            verbose:     args.verbose?,
-          )
-        end
+        style_offenses = check_style(style_files, new_formula:, strict:)
+
         # load licenses
         spdx_license_data = SPDX.license_data
         spdx_exception_data = SPDX.exception_data
@@ -219,34 +174,22 @@ module Homebrew
             SimulateSystem.with(os:, arch:) do
               odebug "Auditing Formula #{f} on os #{os} and arch #{arch}"
 
-              audit_proc = proc do
+              # Audit requires full Ruby source so disable API. We shouldn't do this for taps however so that we
+              # don't unnecessarily require a full Homebrew/core clone.
+              fa = Homebrew::API.with_api_env(allow_api: !f.core_formula?) do
                 FormulaAuditor.new(
                   Formulary.from_path(path),
                   new_formula:,
                   strict:,
                   online:,
                   git:                 args.git?,
-                  only:                only_cops ? ["style"] : args.only,
+                  only:                args.only_cops ? ["style"] : args.only,
                   except:              args.except,
                   style_offenses:      style_offenses&.for_path(path),
                   tap_audit:,
                   spdx_license_data:,
                   spdx_exception_data:,
                 ).tap(&:audit)
-              end
-
-              # Audit requires full Ruby source so disable API. We shouldn't do this for taps however so that we
-              # don't unnecessarily require a full Homebrew/core clone.
-              fa = if f.core_formula?
-                Homebrew::API.with_no_api_env(&audit_proc)
-              elsif Homebrew::EnvConfig.automatically_set_no_install_from_api?
-                with_env(
-                  HOMEBREW_NO_INSTALL_FROM_API:                   nil,
-                  HOMEBREW_AUTOMATICALLY_SET_NO_INSTALL_FROM_API: nil,
-                  &audit_proc
-                )
-              else
-                audit_proc.call
               end
 
               fa.problems + fa.new_formula_problems
@@ -259,15 +202,12 @@ module Homebrew
         require "cask/auditor" if audit_casks.any?
 
         cask_problems = audit_casks.each_with_object({}) do |cask, problems|
-          path = cask.sourcefile_path
-
           errors = audit_cask(cask, os_arch_combinations, no_named_args:)
 
-          problems[[cask.full_name, path]] = errors if errors.any?
+          problems[[cask.full_name, cask.sourcefile_path]] = errors if errors.any?
         end
 
         [tap_problems, formula_problems, cask_problems].each { |problems| print_problems(problems) }
-
         problem_groups = { formula: formula_problems, cask: cask_problems, tap: tap_problems }
 
         corrected_count = (formula_problems.values + cask_problems.values)
@@ -304,24 +244,52 @@ module Homebrew
         end
       end
 
-      sig { params(total: Integer, corrected: Integer, sources: T::Hash[Symbol, Integer]).returns(String) }
-      def format_problem_summary(total, corrected, sources)
-        errors_summary = Utils.pluralize("problem", total, include_count: true)
-
-        error_sources = sources.filter_map do |type, count|
-          Utils.pluralize(type.to_s, count, include_count: true) unless count.zero?
+      # Only audit the taps containing the requested packages for a named audit.
+      sig { params(packages: T.nilable(T::Array[T.any(Formula, Cask::Cask)])).returns(T::Array[Tap]) }
+      def taps_to_audit(packages)
+        if (tap_name = args.tap)
+          Tap.installed.select { |tap| tap == tap_name }
+        elsif packages
+          Tap.installed & packages.filter_map(&:tap)
+        else
+          Tap.installed
         end
+      end
 
-        errors_summary += " in #{Utils::Text.to_sentence(error_sources)}" if error_sources.any?
+      sig { returns([T::Array[Formula], T::Array[Cask::Cask]]) }
+      def audit_targets
+        tap_name = args.tap
+        os_arch_combinations = args.os_arch_combinations
+        cask_audit_os, cask_audit_arch =
+          os_arch_combinations.find { |os, _arch| os != :linux } || os_arch_combinations.fetch(0)
 
-        errors_summary += " detected"
+        Homebrew::API.with_no_api_env do # audit requires full Ruby source
+          if args.changed?
+            changed_packages(cask_audit_os, cask_audit_arch)
+          elsif tap_name
+            Tap.fetch(tap_name).then do |tap|
+              [
+                tap.formula_files.map { |path| Formulary.from_path(path) },
+                tap.cask_files.filter_map { |path| cask_for_audit(path, cask_audit_os, cask_audit_arch) },
+              ]
+            end
+          elsif args.installed?
+            [Formula.installed, Cask::Caskroom.casks]
+          elsif args.no_named?
+            [Formula.all, Cask::Cask.all]
+          else
+            if args.named.any? { |named_arg| named_arg.end_with?(".rb") }
+              # This odisabled should probably stick around indefinitely,
+              # until at least we have a way to exclude error on these in the CLI parser.
+              odisabled "`brew audit [path ...]`",
+                        "`brew audit [name ...]`"
+            end
 
-        if corrected.positive?
-          corrected_problems = Utils.pluralize("problem", corrected, include_count: true)
-          errors_summary += ", #{corrected_problems} corrected"
+            args.named
+                .to_formulae_and_casks_with_taps
+                .partition { |formula_or_cask| formula_or_cask.is_a?(Formula) }
+          end
         end
-
-        errors_summary
       end
 
       sig {
@@ -364,6 +332,58 @@ module Homebrew
       end
 
       private
+
+      sig { params(tap_audit: T::Boolean).returns(T::Boolean) }
+      def skip_style?(tap_audit:)
+        return true if args.skip_style? || args.no_named? || tap_audit
+
+        # Cask audits don't report style offenses, so only check their style to fix it.
+        args.cask? && !args.fix?
+      end
+
+      # Check style in a single batch run up front for performance.
+      sig {
+        params(style_files: T.nilable(T::Array[Pathname]), new_formula: T::Boolean, strict: T::Boolean)
+          .returns(T.nilable(Style::Offenses))
+      }
+      def check_style(style_files, new_formula:, strict:)
+        return if style_files.nil?
+
+        only_cops = args.only_cops
+        except_cops = if !only_cops && !new_formula
+          args.except_cops || (%w[FormulaAuditStrict] unless strict)
+        end
+
+        Style.check_style_json(style_files, fix: args.fix?, except_cops:, only_cops:, debug: args.debug?,
+                               verbose: args.verbose?)
+      end
+
+      sig {
+        params(cask_audit_os: Symbol, cask_audit_arch: Symbol)
+          .returns([T::Array[Formula], T::Array[Cask::Cask]])
+      }
+      def changed_packages(cask_audit_os, cask_audit_arch)
+        tap = Tap.from_path(Dir.pwd)
+        odie "`brew audit --changed` must be run inside a tap!" if tap.blank?
+
+        audit_formulae = []
+        audit_casks = []
+
+        Utils::Git.changed_files(tap.path).each do |file|
+          next unless file.end_with?(".rb")
+
+          absolute_file = File.expand_path(file, tap.path)
+          next unless File.exist?(absolute_file)
+
+          if tap.formula_file?(file)
+            audit_formulae << Formulary.from_tap_path(absolute_file)
+          elsif tap.cask_file?(file) && (cask = cask_for_audit(absolute_file, cask_audit_os, cask_audit_arch))
+            audit_casks << cask
+          end
+        end
+
+        [audit_formulae, audit_casks]
+      end
 
       sig { params(cask: Cask::Cask).returns(Cask::Cask) }
       def reload_cask(cask)

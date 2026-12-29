@@ -74,6 +74,7 @@ module Homebrew
 
         if untrusted_skipped.any?
           kegs = Utils.pluralize("installed keg", untrusted_skipped.size, include_count: true)
+          $stderr.puts
           opoo <<~EOS
             #{kegs} from an untrusted tap not scanned:
               #{untrusted_skipped.join("\n  ")}
@@ -82,21 +83,49 @@ module Homebrew
           Homebrew.failed = true
         end
         if results.outdated_without_sbom.any?
-          package_names = results.outdated_without_sbom.sort.join(", ")
+          package_names = results.outdated_without_sbom.sort.join("\n  ")
+          $stderr.puts
           opoo <<~EOS
-            The installed source of #{package_names} could not be determined
-            (older than the current formula and no SBOM was written at install time). Results above reflect
-            the current formula version, not what is installed. Run `brew upgrade` for accurate results.
+            The installed source of these formulae could not be determined:
+              #{package_names}
+            They are older than the current formula and no SBOM was written at install time. \
+            Results above reflect the current formula version, not what is installed. \
+            Run `brew upgrade` for accurate results.
           EOS
           Homebrew.failed = true
         end
         if unscanned_formulae.value?("resolution_error")
+          $stderr.puts
           ofail <<~EOS
             Some installed formulae could not be resolved.
             Reconcile scan coverage with `brew info --installed`.
           EOS
         end
         Homebrew.failed = true if results.any_open?
+      end
+
+      sig { returns(Integer) }
+      def max_summary
+        raw = args.max_summary
+        return Homebrew::Vulns::Output::DEFAULT_MAX_SUMMARY if raw.nil?
+
+        raise UsageError, "`--max-summary` must be a non-negative integer" unless raw.match?(/\A\d+\z/)
+
+        raw.to_i
+      end
+
+      sig { returns(T.nilable(Symbol)) }
+      def fix_type
+        if args.fix_available?
+          :released
+        elsif args.no_fix_available?
+          :unreleased
+        elsif (raw = args.fix_type)
+          raw = raw.downcase
+          raise UsageError, "`--fix-type` must be one of: #{FIX_TYPES.join(", ")}" unless FIX_TYPES.include?(raw)
+
+          raw.to_sym
+        end
       end
 
       sig { returns(T::Array[Formula]) }
@@ -145,30 +174,6 @@ module Homebrew
       sig { returns(T::Hash[String, String]) }
       def unscanned_formulae
         @unscanned_formulae ||= T.let({}, T.nilable(T::Hash[String, String]))
-      end
-
-      sig { returns(Integer) }
-      def max_summary
-        raw = args.max_summary
-        return Homebrew::Vulns::Output::DEFAULT_MAX_SUMMARY if raw.nil?
-
-        raise UsageError, "`--max-summary` must be a non-negative integer" unless raw.match?(/\A\d+\z/)
-
-        raw.to_i
-      end
-
-      sig { returns(T.nilable(Symbol)) }
-      def fix_type
-        if args.fix_available?
-          :released
-        elsif args.no_fix_available?
-          :unreleased
-        elsif (raw = args.fix_type)
-          raw = raw.downcase
-          raise UsageError, "`--fix-type` must be one of: #{FIX_TYPES.join(", ")}" unless FIX_TYPES.include?(raw)
-
-          raw.to_sym
-        end
       end
     end
   end

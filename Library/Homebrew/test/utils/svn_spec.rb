@@ -42,17 +42,19 @@ RSpec.describe Utils::Svn do
       end
     end
 
-    let(:probe) do
-      receive(:system_command).with(HOMEBREW_SHIMS_PATH/"shared/svn", args: ["--version"], print_stderr: false)
-    end
+    it "returns svn version or nil", :aggregate_failures do
+      expect(described_class).to receive(:system_command)
+        .with(HOMEBREW_SHIMS_PATH/"shared/svn", args: ["--version"], print_stderr: false)
+        .and_return(svn_result("svn, version 1.14.5\n", success: true))
 
-    test_each([["svn, version 1.14.5\n", "1.14.5"], ["", nil]]) do |stdout, expected|
-      it "returns #{expected.inspect} for #{stdout.inspect}" do
-        aggregate_failures do
-          expect(described_class).to probe.and_return(svn_result(stdout, success: !expected.nil?))
-          expect(described_class.version).to eq(expected)
-        end
-      end
+      expect(described_class.version).to eq("1.14.5")
+
+      clear_version_cache
+      expect(described_class).to receive(:system_command)
+        .with(HOMEBREW_SHIMS_PATH/"shared/svn", args: ["--version"], print_stderr: false)
+        .and_return(svn_result("", success: false))
+
+      expect(described_class.version).to be_nil
     end
   end
 
@@ -75,8 +77,10 @@ RSpec.describe Utils::Svn do
         expect(described_class).not_to be_remote_exists("blah")
       end
 
-      it "returns true when remote exists", :needs_network, :needs_svn do
-        expect(described_class).to be_remote_exists("https://svn.code.sf.net/p/ctags/code/trunk")
+      it "returns true when remote exists", :needs_svnadmin do
+        repo = mktmpdir
+        SystemCommand.safe_system "svnadmin", "create", repo
+        expect(described_class).to be_remote_exists("file://#{repo}")
       end
     end
   end

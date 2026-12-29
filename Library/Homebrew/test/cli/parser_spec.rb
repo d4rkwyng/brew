@@ -186,10 +186,12 @@ RSpec.describe Homebrew::CLI::Parser do
 
     it "lets --no-ask, --yes and -y override default ask mode", :aggregate_failures do
       expect(parser.parse(["--no-ask"]).no_ask?).to be(true)
-      expect(described_class.new(Cmd) { switch "--no-ask", "--yes", "-y", env: :no_ask }.parse(["--yes"]))
-        .to have_attributes(no_ask?: true)
-      expect(described_class.new(Cmd) { switch "--no-ask", "--yes", "-y", env: :no_ask }.parse(["-y"]))
-        .to have_attributes(no_ask?: true)
+      expect(described_class.new(Cmd) do
+        switch "--no-ask", "--yes", "-y", env: :no_ask
+      end.parse(["--yes"])).to have_attributes(no_ask?: true)
+      expect(described_class.new(Cmd) do
+        switch "--no-ask", "--yes", "-y", env: :no_ask
+      end.parse(["-y"])).to have_attributes(no_ask?: true)
     end
   end
 
@@ -451,41 +453,30 @@ RSpec.describe Homebrew::CLI::Parser do
       parser.parse(["--cas", "thirdparty/foo/bar"])
     end
 
-    context "for multiple formulae" do
-      let(:reads) { Hash.new(0) }
-
-      before do
-        (api_cache/"formula_names.txt").write("foo\n")
-        (api_cache/"formula_aliases.txt").write("bar|foo\n")
-
-        allow_any_instance_of(Pathname).to receive(:read).and_wrap_original do |method|
-          reads[method.receiver.basename.to_s] += 1
-          method.call
-        end
+    it "reads API cache files once for multiple formulae", :aggregate_failures do
+      (api_cache/"formula_names.txt").write("foo\n")
+      (api_cache/"formula_aliases.txt").write("bar|foo\n")
+      reads = Hash.new(0)
+      allow_any_instance_of(Pathname).to receive(:read).and_wrap_original do |method|
+        reads[method.receiver.basename.to_s] += 1
+        method.call
       end
 
-      it "reads API cache files once", :aggregate_failures do
-        expect(Formulary).not_to receive(:factory)
-        parser.parse(%w[foo bar])
-        expect(reads).to eq("formula_names.txt" => 1, "formula_aliases.txt" => 1)
-      end
+      expect(Formulary).not_to receive(:factory)
+      parser.parse(%w[foo bar])
+      expect(reads).to eq("formula_names.txt" => 1, "formula_aliases.txt" => 1)
     end
 
-    context "when commands access them" do
-      let(:full_formula) do
-        formula "foo", path: api_cache/"foo.rb", tap: Tap.fetch("user/repo") do
-          T.bind(self, T.class_of(Formula))
-          url "https://brew.sh/foo-1.0.tar.gz"
-          version "1.0"
-        end
+    it "inflates API-backed formulae when commands access them", :aggregate_failures do
+      (api_cache/"formula_names.txt").write("foo\n")
+      full_formula = formula "foo", path: api_cache/"foo.rb", tap: Tap.fetch("user/repo") do
+        T.bind(self, T.class_of(Formula))
+        url "https://brew.sh/foo-1.0.tar.gz"
+        version "1.0"
       end
 
-      before { (api_cache/"formula_names.txt").write("foo\n") }
-
-      it "inflates API-backed formulae", :aggregate_failures do
-        expect(Formulary).to receive(:factory).once.and_return(full_formula)
-        expect(parser.parse(["foo"]).named.to_formulae).to eq([full_formula])
-      end
+      expect(Formulary).to receive(:factory).once.and_return(full_formula)
+      expect(parser.parse(["foo"]).named.to_formulae).to eq([full_formula])
     end
 
     it "does not inflate API-backed formula aliases or renames" do
@@ -531,18 +522,13 @@ RSpec.describe Homebrew::CLI::Parser do
   end
 
   describe "usage banner generation" do
-    context "if more than two non-global options are available" do
-      let(:parser) do
-        described_class.new(Cmd) do
-          switch "--foo"
-          switch "--baz"
-          switch "--bar"
-        end
+    it "includes `[options]` if more than two non-global options are available" do
+      parser = described_class.new(Cmd) do
+        switch "--foo"
+        switch "--baz"
+        switch "--bar"
       end
-
-      it "includes `[options]`" do
-        expect(parser.generate_help_text).to include("[options]")
-      end
+      expect(parser.generate_help_text).to include("[options]")
     end
 
     it "includes individual options if less than two non-global options are available" do
@@ -699,39 +685,54 @@ RSpec.describe Homebrew::CLI::Parser do
     end
 
     it "displays the correct error message with no arg types and min" do
-      parser = described_class.new(Cmd) { named_args min: 2 }
-      expect { parser.parse([]) }
-        .to raise_error(Homebrew::CLI::MinNamedArgumentsError, /This command requires at least 2 named arguments/)
+      parser = described_class.new(Cmd) do
+        named_args min: 2
+      end
+      expect { parser.parse([]) }.to raise_error(
+        Homebrew::CLI::MinNamedArgumentsError, /This command requires at least 2 named arguments/
+      )
     end
 
     it "displays the correct error message with no arg types and number" do
-      parser = described_class.new(Cmd) { named_args number: 2 }
-      expect { parser.parse([]) }
-        .to raise_error(Homebrew::CLI::NumberOfNamedArgumentsError, /This command requires exactly 2 named arguments/)
+      parser = described_class.new(Cmd) do
+        named_args number: 2
+      end
+      expect { parser.parse([]) }.to raise_error(
+        Homebrew::CLI::NumberOfNamedArgumentsError, /This command requires exactly 2 named arguments/
+      )
     end
 
     it "displays the correct error message with no arg types and max" do
-      parser = described_class.new(Cmd) { named_args max: 1 }
+      parser = described_class.new(Cmd) do
+        named_args max: 1
+      end
       expect { parser.parse(%w[foo bar]) }.to raise_error(
         Homebrew::CLI::MaxNamedArgumentsError, /This command does not take more than 1 named argument/
       )
     end
 
     it "displays the correct error message with an array of strings" do
-      parser = described_class.new(Cmd) { named_args %w[on off], number: 1 }
-      expect { parser.parse([]) }
-        .to raise_error(Homebrew::CLI::NumberOfNamedArgumentsError, /This command requires exactly 1 subcommand/)
+      parser = described_class.new(Cmd) do
+        named_args %w[on off], number: 1
+      end
+      expect { parser.parse([]) }.to raise_error(
+        Homebrew::CLI::NumberOfNamedArgumentsError, /This command requires exactly 1 subcommand/
+      )
     end
 
     it "displays the correct error message with an array of symbols" do
-      parser = described_class.new(Cmd) { named_args [:formula, :cask], min: 1 }
+      parser = described_class.new(Cmd) do
+        named_args [:formula, :cask], min: 1
+      end
       expect { parser.parse([]) }.to raise_error(
         Homebrew::CLI::MinNamedArgumentsError, /This command requires at least 1 formula or cask argument/
       )
     end
 
     it "displays the correct error message with an array of symbols and max" do
-      parser = described_class.new(Cmd) { named_args [:formula, :cask], max: 1 }
+      parser = described_class.new(Cmd) do
+        named_args [:formula, :cask], max: 1
+      end
       expect { parser.parse(%w[foo bar]) }.to raise_error(
         Homebrew::CLI::MaxNamedArgumentsError, /This command does not take more than 1 formula or cask argument/
       )
@@ -761,7 +762,7 @@ RSpec.describe Homebrew::CLI::Parser do
 
         subcommand "install", default: true do
           usage_banner <<~EOS
-            `test install`:
+            `brew test install`:
             Install dependencies.
           EOS
           switch "--force"
@@ -770,7 +771,7 @@ RSpec.describe Homebrew::CLI::Parser do
 
         subcommand "info", aliases: ["i"] do
           usage_banner <<~EOS
-            `test info` <service>:
+            `brew test info` <service>:
             Show service information.
           EOS
           switch "--json"
@@ -787,7 +788,7 @@ RSpec.describe Homebrew::CLI::Parser do
         expect(parser.subcommands.map(&:name)).to eq(%w[install info])
         expect(parser.subcommands.last.aliases).to eq(["i"])
         expect(parser.subcommands.last.description).to eq("Show service information.")
-        expect(parser.subcommands.last.usage_banner).to include("`test info` <service>:")
+        expect(parser.subcommands.last.usage_banner).to include("`brew test info` <service>:")
       end
     end
 
@@ -798,7 +799,7 @@ RSpec.describe Homebrew::CLI::Parser do
 
           subcommand "install", default: true do
             usage_banner <<~EOS
-              `test install`:
+              `brew test install`:
               Install dependencies.
             EOS
             named_args :none
@@ -806,7 +807,7 @@ RSpec.describe Homebrew::CLI::Parser do
 
           subcommand "legacy" do
             usage_banner <<~EOS
-              `test legacy`:
+              `brew test legacy`:
               Do nothing.
             EOS
             named_args :none
@@ -824,7 +825,7 @@ RSpec.describe Homebrew::CLI::Parser do
     end
 
     it "combines subcommand usage banners with the main usage banner" do
-      expect(subcommand_parser.usage_banner_text).to include("`test install`:", "Show service information.")
+      expect(subcommand_parser.usage_banner_text).to include("`brew test install`:", "Show service information.")
     end
 
     it "generates usage-error help for the matched subcommand", :aggregate_failures do

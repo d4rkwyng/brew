@@ -38,11 +38,11 @@ module RuboCop
 
           return unless regex_match_group(checksum, /[^a-f0-9]+/i)
 
-          add_offense(@offensive_source_range, message: "`sha256` contains invalid characters")
+          add_offense(offensive_source_range, message: "`sha256` contains invalid characters")
         end
       end
 
-      # This cop makes sure that checksum strings are lowercase.
+      # Makes sure that checksum strings are lowercase.
       class ChecksumCase < FormulaCop
         extend AutoCorrector
 
@@ -54,10 +54,10 @@ module RuboCop
             next if checksum.nil?
             next unless regex_match_group(checksum, /[A-F]+/)
 
-            add_offense(@offensive_source_range, message: "`sha256` should be lowercase") do |corrector|
-              correction = checksum.source.downcase
-              corrector.insert_before(checksum.source_range, correction)
-              corrector.remove(checksum.source_range)
+            add_offense(offensive_source_range, message: "`sha256` should be lowercase") do |corrector|
+              correction = checksum.source.to_s.downcase
+              corrector.insert_before(checksum, correction)
+              corrector.remove(checksum)
             end
           end
         end

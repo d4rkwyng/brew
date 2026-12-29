@@ -3,8 +3,6 @@
 
 require "utils/output"
 require "bundle/extensions"
-require "env_config/deprecations"
-require "env_config/overrides"
 
 module Homebrew
   # Helper module for querying Homebrew-specific environment variables.
@@ -295,9 +293,7 @@ module Homebrew
                      "Homebrew may prefer another executable for security or reliability.",
       },
       HOMEBREW_CURL_RETRIES:                     {
-        description: "Pass the given retry count to `--retry` when invoking `curl`(1). " \
-                     "curl 8.14 gets `--retry 0` because it can report failed transfers as successful " \
-                     "when retrying is enabled.",
+        description: "Pass the given retry count to `--retry` when invoking `curl`(1).",
         default:     3,
       },
       HOMEBREW_CURL_VERBOSE:                     {
@@ -349,11 +345,8 @@ module Homebrew
         default:     "auto",
       },
       HOMEBREW_EDITOR:                           {
-        description:  "Use this editor when editing a single formula, or several formulae in the " \
-                      "same directory." \
-                      "\n\n    *Note:* `brew edit` will open all of Homebrew as discontinuous files " \
-                      "and directories. Visual Studio Code can handle this correctly in project mode, but many " \
-                      "editors will do strange things in this case.",
+        description:  "Choose an editor for `brew edit`. To edit Homebrew itself, use an editor " \
+                      "that can open a project directory.",
         default_text: "`$EDITOR` or `$VISUAL`.",
       },
       HOMEBREW_ENV_SYNC_STRICT:                  {
@@ -535,12 +528,12 @@ module Homebrew
         },
       },
       HOMEBREW_NO_ANALYTICS:                     {
-        description: "If set, do not send analytics. Google Analytics were destroyed. " \
+        description: "If set, do not send analytics. " \
                      "For more information, see: <https://docs.brew.sh/Analytics>",
         boolean:     :set,
       },
       HOMEBREW_NO_ASK:                           {
-        description: "If set, do not enable default ask mode. This does not disable an explicit `--ask`.",
+        description: "If set, skip the default confirmation prompts for `install`, `reinstall` and `upgrade`.",
         boolean:     :set,
       },
       HOMEBREW_NO_AUTOREMOVE:                    {
@@ -626,8 +619,8 @@ module Homebrew
         boolean:     true,
       },
       HOMEBREW_NO_PATH_SHADOW_CHECK:             {
-        description: "If set, `brew info` and `brew install` will not warn when a formula's executables are " \
-                     "shadowed by other commands earlier on `$PATH`.",
+        description: "If set, `brew info`, `brew install` and `brew pin` will not warn when a formula's " \
+                     "executables are shadowed by other commands earlier on `$PATH`.",
         boolean:     true,
       },
       HOMEBREW_NO_RELOCATE_BUILD_PREFIX:         {
@@ -677,6 +670,7 @@ module Homebrew
         description: "If set, Homebrew will not verify cryptographic attestations of build provenance for bottles " \
                      "from `homebrew/core`.",
         boolean:     :set,
+        # odeprecated: true,
       },
       HOMEBREW_PIP_INDEX_URL:                    {
         description:  "If set, `brew install` <formula> will use this URL to download PyPI package resources.",
@@ -802,10 +796,11 @@ module Homebrew
         boolean:     true,
       },
       HOMEBREW_VERIFY_ATTESTATIONS:              {
-        description: "If set, Homebrew will verify cryptographic attestations of build provenance for bottles " \
-                     "from `homebrew/core`.",
+        description: "Ignored. Homebrew verifies cryptographic attestations of build provenance for bottles " \
+                     "from `homebrew/core` unless `$HOMEBREW_NO_VERIFY_ATTESTATIONS` is set.",
         boolean:     :set,
-        disabled_by: :HOMEBREW_NO_VERIFY_ATTESTATIONS,
+        hidden:      true,
+        # odeprecated: true,
       },
       SUDO_ASKPASS:                              {
         description: "If set, pass the `-A` option when calling `sudo`(8).",
@@ -918,32 +913,155 @@ module Homebrew
       method_name = env_method_name(env, hash)
       env = env.to_s
 
-      if hash[:boolean]
-        define_method(method_name) do
-          return false if hash[:disabled_by] &&
-                          Homebrew::EnvConfig.public_send(
-                            env_method_name(hash[:disabled_by], ENVS.fetch(hash[:disabled_by])),
-                          )
+      define_method(method_name) do
+        if hash[:boolean]
+          if (disabled_by = hash[:disabled_by])
+            disabled_method = env_method_name(disabled_by, ENVS.fetch(disabled_by))
+            return false if Homebrew::EnvConfig.public_send(disabled_method)
+          end
 
           env_value = env_value(env, hash)
           return true if hash[:default] == true && env_value.blank?
 
           env_value.present? && (hash[:boolean] == :set || FALSY_VALUES.exclude?(env_value.downcase))
-        end
-      elsif hash[:default].present?
-        define_method(method_name) do
+        elsif hash[:default].present?
           value = env_value(env, hash).presence
           next value if value
 
           default = hash.fetch(:default)
           default = default.call if default.respond_to?(:call)
           default.to_s
-        end
-      else
-        define_method(method_name) do
+        else
           env_value(env, hash).presence
         end
       end
+    end
+
+    # This tracks process-local warnings, so it must remain mutable.
+    WARNED_DEPRECATED_ENVS = T.let(Set.new, T::Set[String]) # rubocop:disable Style/MutableConstant
+
+    sig { void }
+    def self.check_deprecated_bash_variables
+      force_brew_wrapper
+      force_brew_wrapper_help_message
+      no_force_brew_wrapper?
+
+      nil
+    end
+
+    sig { params(env: T.any(String, Symbol), hash: T::Hash[Symbol, T.untyped]).returns(T.nilable(String)) }
+    def env_value(env, hash)
+      env = env.to_s
+      env_value = ENV.fetch(env, nil)
+      return if env_value.nil?
+
+      if env_value.present? && (hash[:default] != true || FALSY_VALUES.exclude?(env_value.downcase))
+        odeprecated_env(env, hash)
+      end
+      if (replacement = hash[:replacement]).is_a?(Symbol)
+        ENV[replacement.to_s] ||= env_value
+      end
+      env_value
+    end
+
+    sig { params(env: String, hash: T::Hash[Symbol, T.untyped]).void }
+    def odeprecated_env(env, hash)
+      return if !hash[:odeprecated] && !hash[:odisabled]
+      return unless env_deprecation_applies?(hash)
+
+      replacement = hash[:replacement] if hash.key?(:replacement)
+      return if !Homebrew.raise_deprecation_exceptions? && ENV["HOMEBREW_TESTS"].blank? &&
+                !WARNED_DEPRECATED_ENVS.add?(env)
+
+      odeprecated env, replacement, disable: hash.fetch(:odisabled, false)
+    end
+
+    sig { params(hash: T::Hash[Symbol, T.untyped]).returns(T::Boolean) }
+    def env_deprecation_applies?(hash)
+      commands = Array(hash[:commands]).map(&:to_s)
+      command = ENV.fetch("HOMEBREW_COMMAND", nil)
+      return false if commands.present? && command.present? && commands.exclude?(command)
+
+      subcommands = Array(hash[:subcommands]).map(&:to_s)
+      subcommand = ENV.fetch("HOMEBREW_SUBCOMMAND", nil)
+      return false if subcommands.present? && subcommand.present? && subcommands.exclude?(subcommand)
+
+      true
+    end
+
+    sig { returns(T::Boolean) }
+    def bottle_domain_custom?
+      Homebrew::EnvConfig.bottle_domain != HOMEBREW_BOTTLE_DEFAULT_DOMAIN
+    end
+
+    sig { returns(String) }
+    def make_jobs
+      jobs = ENV["HOMEBREW_MAKE_JOBS"].to_i
+      return jobs.to_s if jobs.positive?
+
+      ENVS.fetch(:HOMEBREW_MAKE_JOBS)
+          .fetch(:default)
+          .call
+          .to_s
+    end
+
+    sig { returns(T::Array[String]) }
+    def cask_opts
+      Shellwords.shellsplit(ENV.fetch("HOMEBREW_CASK_OPTS", ""))
+    rescue ArgumentError => e
+      odie "HOMEBREW_CASK_OPTS is not valid shell syntax: #{e.message}"
+    end
+
+    sig { returns(T::Boolean) }
+    def self.cask_opts_binaries?
+      cask_opts.reverse_each do |opt|
+        return true if opt == "--binaries"
+        return false if opt == "--no-binaries"
+      end
+
+      method_name = :cask_opts_binaries
+      env_value = T.cast(Homebrew::EnvConfig.public_send(method_name), T.nilable(String))
+      return FALSY_VALUES.exclude?(env_value.downcase) if env_value.present?
+
+      true
+    end
+
+    sig { returns(T::Boolean) }
+    def cask_opts_require_sha?
+      return true if cask_opts.include?("--require-sha")
+
+      method_name = :cask_opts_require_sha
+      env_value = T.cast(Homebrew::EnvConfig.public_send(method_name), T.nilable(String))
+      env_value.present? && FALSY_VALUES.exclude?(env_value.downcase)
+    end
+
+    sig { returns(T::Boolean) }
+    def forbid_packages_from_paths?
+      true
+    end
+
+    sig { returns(T::Boolean) }
+    def automatically_set_no_install_from_api?
+      ENV["HOMEBREW_AUTOMATICALLY_SET_NO_INSTALL_FROM_API"].present?
+    end
+
+    sig { returns(T::Boolean) }
+    def devcmdrun?
+      Homebrew::Settings.read("devcmdrun") == "true"
+    end
+
+    sig { returns(Integer) }
+    def download_concurrency
+      concurrency = ENV.fetch("HOMEBREW_DOWNLOAD_CONCURRENCY", "auto")
+      concurrency = if concurrency == "auto"
+        require "os"
+        require "hardware"
+        Hardware::CPU.cores * 2
+      else
+        concurrency.to_i
+      end
+
+      [concurrency, 1].max
     end
   end
 end

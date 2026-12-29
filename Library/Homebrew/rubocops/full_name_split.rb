@@ -67,7 +67,7 @@ module RuboCop
           return unless full_name_receiver?(receiver)
 
           add_offense(node) do |corrector|
-            corrector.replace(node.source_range, replacement(node, receiver))
+            corrector.replace(node, replacement(node, receiver))
           end
         end
 
@@ -97,11 +97,12 @@ module RuboCop
 
         sig { params(receiver: RuboCop::AST::Node).returns(T::Boolean) }
         def full_name_receiver?(receiver)
-          return false if receiver.source.match?(/(?:\A|[.])tap(?:\.|&\.)full_name\z/)
+          source = receiver.source.to_s
+          return false if source.match?(/(?:\A|[.])tap(?:\.|&\.)full_name\z/)
 
           identifier = case receiver.type
           when :lvar, :ivar, :cvar, :gvar
-            receiver.source.delete_prefix("@@").delete_prefix("@").delete_prefix("$")
+            source.delete_prefix("@@").delete_prefix("@").delete_prefix("$")
           when :send, :csend
             receiver_method_name(T.cast(receiver, RuboCop::AST::SendNode))
           end

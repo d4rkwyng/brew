@@ -42,7 +42,11 @@ homebrew-update-reset()
     fi
 
     case "${option}" in
-      -*) homebrew-command-common-short-options "${option}" ;;
+      -*)
+        onoe "Unknown option: ${option}"
+        brew help update-reset
+        exit 1
+        ;;
       *)
         if [[ -d "${option}/.git" ]]
         then
@@ -70,7 +74,7 @@ homebrew-update-reset()
     [[ -d "${DIR}/.git" ]] || continue
     if ! git -C "${DIR}" config --local --get remote.origin.url &>/dev/null
     then
-      opoo "No remote 'origin' in ${DIR}, skipping update and reset!"
+      opoo "No remote 'origin' in ${DIR}, skipping update and reset."
       continue
     fi
     git -C "${DIR}" config --bool core.autocrlf false

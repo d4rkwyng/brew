@@ -74,12 +74,12 @@ homebrew-which-formula()
 
       if [[ ${#filtered_formulae[@]} -eq 1 ]]
       then
-        echo "The program '${cmd}' is currently not installed. You can install it by typing:"
+        echo "\`${cmd}\` is not installed. To install it with Homebrew, run:"
         echo "  brew install ${filtered_formulae[0]}"
       else
-        echo "The program '${cmd}' can be found in the following formulae:"
+        echo "\`${cmd}\` is in these formulae:"
         printf "  * %s\n" "${filtered_formulae[@]}"
-        echo "Try: brew install <selected formula>"
+        echo "To install one, run \`brew install <formula>\`."
       fi
     else
       for formula in "${formulae[@]}"

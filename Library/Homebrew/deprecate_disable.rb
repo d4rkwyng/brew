@@ -92,31 +92,27 @@ module DeprecateDisable
       )
     end
 
-    reason = if formula_or_cask.is_a?(Formula) && FORMULA_DEPRECATE_DISABLE_REASONS.key?(reason)
-      FORMULA_DEPRECATE_DISABLE_REASONS[reason]
-    elsif formula_or_cask.is_a?(Cask::Cask) && CASK_DEPRECATE_DISABLE_REASONS.key?(reason)
-      CASK_DEPRECATE_DISABLE_REASONS[reason]
-    else
-      reason
+    if reason.is_a?(Symbol)
+      reasons = formula_or_cask.is_a?(Formula) ? FORMULA_DEPRECATE_DISABLE_REASONS : CASK_DEPRECATE_DISABLE_REASONS
+      reason = reasons.fetch(reason, reason)
     end
 
     message = if reason.present?
-      "#{status} because it #{reason}!"
+      "#{status} because it #{reason}."
     else
-      "#{status}!"
+      "#{status}."
     end
 
     disable_date = formula_or_cask.disable_date
-    if !disable_date && formula_or_cask.deprecation_date
-      estimated_disable_date = formula_or_cask.deprecation_date >> REMOVE_DISABLED_TIME_WINDOW
-      disable_date = estimated_disable_date if estimated_disable_date >= Date.today
-    end
     if disable_date
       message += if status == :disabled
         " It was disabled on #{disable_date}."
       else
         " It will be disabled on #{disable_date}."
       end
+    elsif (deprecation_date = formula_or_cask.deprecation_date)
+      estimated_disable_date = deprecation_date >> REMOVE_DISABLED_TIME_WINDOW
+      message += " The estimated disable date is #{estimated_disable_date}." if estimated_disable_date >= Date.today
     end
 
     if replacement.present?

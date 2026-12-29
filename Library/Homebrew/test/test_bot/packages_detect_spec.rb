@@ -38,6 +38,14 @@ RSpec.describe Homebrew::TestBot::PackagesDetect do
     ENV["GITHUB_OUTPUT"] = (tap.path/"output").to_s
   end
 
+  it "identifies an unknown CI provider" do
+    ENV.update("CI" => "1", "GITHUB_ACTIONS" => nil, "GITHUB_SHA" => nil)
+    mktmpdir.cd do
+      expect { Homebrew::TestBot::TestRunner.run!(nil, git: "git", args:) }
+        .to output(/Unknown CI provider/).to_stderr
+    end
+  end
+
   context "with formula and cask changes in a pull request" do
     sig { returns(Tap) }
     let(:tap) { Tap.fetch("thirdparty/mixed") }
@@ -54,8 +62,6 @@ RSpec.describe Homebrew::TestBot::PackagesDetect do
       (tap.cask_dir/"new.rb").write("# new")
       write_test_file(tap.path/"Formula/new.rb", "# formula")
       commit_tap(tap, "Change both packages")
-
-      github_event(tap, "pull_request", "refs/pull/1/merge")
     end
 
     after do
@@ -63,6 +69,8 @@ RSpec.describe Homebrew::TestBot::PackagesDetect do
     end
 
     it "reports changed formulae and casks with separate lists for additions and deletions", :aggregate_failures do
+      github_event(tap, "pull_request", "refs/pull/1/merge")
+
       mktmpdir.cd do
         expect { expect(Homebrew::TestBot::TestRunner.run!(tap, git: "git", args:)).to be(true) }
           .to output(%r{deleted_casks +thirdparty/mixed/removed}).to_stdout
@@ -74,6 +82,49 @@ RSpec.describe Homebrew::TestBot::PackagesDetect do
         added_casks=thirdparty/mixed/new
         deleted_casks=thirdparty/mixed/removed
       ])
+    end
+  end
+
+  describe "::changed_packages" do
+    sig { returns(Tap) }
+    let(:tap) { Tap.fetch("thirdparty/names") }
+
+    before do
+      allow(tap).to receive(:path).and_return(path)
+      commit_tap(tap, "Initial tap", initial: true, empty: true)
+    end
+
+    it "rejects file names containing control characters" do
+      write_test_file(tap.cask_dir/"app\nother.rb", "# cask")
+      commit_tap(tap, "Add a cask")
+
+      expect { described_class.changed_packages(tap, "HEAD~..HEAD") }.to raise_error(/Invalid file name/)
+    end
+
+    test_each(%w[Casks Formula]) do |directory|
+      it "rejects package names containing a comma in #{directory}" do
+        write_test_file(path/directory/"foo,bar.rb", "# package")
+        commit_tap(tap, "Add a package")
+
+        expect { described_class.changed_packages(tap, "HEAD~..HEAD") }.to raise_error(/Invalid package name/)
+      end
+    end
+
+    it "allows deleting a package with a comma in its name" do
+      write_test_file(path/"Casks/foo,bar.rb", "# package")
+      commit_tap(tap, "Add a package")
+      (path/"Casks/foo,bar.rb").unlink
+      commit_tap(tap, "Delete a package")
+
+      expect(described_class.changed_packages(tap, "HEAD~..HEAD")).to include(cask: [[], [], [/foo,bar\z/]])
+    end
+
+    it "escapes misplaced file names in annotations" do
+      write_test_file(path/"app,other.rb", "# misplaced")
+      commit_tap(tap, "Add a misplaced cask")
+
+      expect { described_class.changed_packages(tap, "HEAD~..HEAD", check_cask_paths: true) }
+        .to raise_error(/wrong directory/).and output(/^::error file=app%2Cother\.rb::/).to_stdout
     end
   end
 
@@ -143,5 +194,12 @@ RSpec.describe Homebrew::TestBot::PackagesDetect do
       expect(casks).to receive(:run!).with(["thirdparty/local/other"], added_casks: ["other"], args:)
       path.cd { Homebrew::TestBot::TestRunner.run!(local_tap, git: "git", args:) }
     end
+  end
+
+  it "uses the current commit for both endpoints without a tap or CI" do
+    ENV.update("CI" => nil, "GITHUB_ACTIONS" => nil, "GITHUB_REPOSITORY" => nil)
+    detect = described_class.new("HEAD", tap: nil, git: "git", dry_run: true, fail_fast: false, verbose: false)
+    allow(detect).to receive(:current_sha1).and_return("abc")
+    expect(detect.revision_range).to eq([nil, "origin/HEAD", "abc", "abc"])
   end
 end

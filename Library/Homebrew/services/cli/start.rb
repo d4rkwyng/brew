@@ -17,7 +17,7 @@ module Homebrew
 
         if service_file.present?
           file = Pathname.new service_file
-          raise UsageError, "Provided service file does not exist." unless file.exist?
+          raise UsageError, "Service file #{file} does not exist." unless file.exist?
         end
 
         targets.each do |service|
@@ -84,11 +84,11 @@ module Homebrew
       def self.service_load(service, file, enable:)
         if System.root? && !service.service_startup? && !sudo_service_user
           opoo <<~EOS
-            `#{service.name}` must be run as non-root to start at user login!
+            `#{service.name}` must be run as non-root to start at user login.
             The service will run as root unless configured otherwise.
           EOS
         elsif !System.root? && service.service_startup?
-          opoo "`#{service.name}` must be run as root to start at system startup!"
+          opoo "`#{service.name}` must be run as root to start at system startup."
         end
 
         if (service_user = sudo_service_user) && !System.user_exists?(service_user)

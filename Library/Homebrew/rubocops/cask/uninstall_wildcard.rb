@@ -4,7 +4,7 @@
 module RuboCop
   module Cop
     module Cask
-      # This cop checks for `uninstall`/`zap` wildcards which match too much,
+      # Checks for `uninstall`/`zap` wildcards which match too much,
       # e.g. `quit: "*"`, which would target every running application.
       class UninstallWildcard < Base
         # The fewest parts of an ID any cask uses with a wildcard, e.g. the three of
@@ -16,6 +16,8 @@ module RuboCop
 
         RESTRICT_ON_SEND = [:uninstall, :zap].freeze
 
+        # Cask DSL calls have no receiver, so they are never `csend` nodes.
+        # rubocop:disable InternalAffairs/OnSendWithoutOnCSend
         sig { params(node: RuboCop::AST::SendNode).void }
         def on_send(node)
           node.each_descendant(:pair) do |pair|
@@ -23,12 +25,13 @@ module RuboCop
             next unless WILDCARD_DIRECTIVES.include?(pair.key.value)
 
             id_values(pair.value).each do |value|
-              next unless too_broad_wildcard?(value.source)
+              next unless too_broad_wildcard?(value.source.to_s)
 
               add_offense(value, message: format(MESSAGE, minimum: MINIMUM_ID_PARTS))
             end
           end
         end
+        # rubocop:enable InternalAffairs/OnSendWithoutOnCSend
 
         private
 

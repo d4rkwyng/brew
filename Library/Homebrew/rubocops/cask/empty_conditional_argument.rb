@@ -1,10 +1,12 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "rubocops/shared/helper_functions"
+
 module RuboCop
   module Cop
     module Cask
-      # This cop checks for empty strings in conditional stanzas.
+      # Checks for empty strings in conditional stanzas.
       #
       # ### Example
       #
@@ -22,7 +24,7 @@ module RuboCop
       # os_var = on_system_conditional linux: "-gnu"
       # ```
       class EmptyConditionalArgument < Base
-        include RangeHelp
+        include HelperFunctions
         extend AutoCorrector
 
         MSG_KEY = "Remove the empty `%<key>s:` argument from the `%<stanza>s` stanza."
@@ -35,11 +37,13 @@ module RuboCop
           T::Array[Symbol],
         )
 
+        # Cask DSL calls have no receiver, so they are never `csend` nodes.
+        # rubocop:disable InternalAffairs/OnSendWithoutOnCSend
         sig { params(node: RuboCop::AST::SendNode).void }
         def on_send(node)
           stanza = node.method_name
           return if !CONDITIONAL_STANZAS.include?(stanza) || node.receiver
-          return unless (hash = node.first_argument)&.hash_type?
+          return unless (hash = node.first_argument).is_a?(RuboCop::AST::HashNode)
 
           pairs = hash.pairs
           return if pairs.none? { |pair| empty_string_value?(pair) }
@@ -50,13 +54,14 @@ module RuboCop
             end
             return
           elsif ON_CONDITIONAL_STANZAS.include?(stanza) && pairs.all? { |pair| empty_string_value?(pair) }
-            if conditional_variable?(node.parent)
-              add_offense(node.parent, message: format(MSG_STANZA, stanza:)) do |corrector|
-                corrector.remove(range_by_whole_lines(node.parent.source_range, include_final_newline: true))
+            parent = node.parent
+            if parent && conditional_variable?(parent)
+              add_offense(parent, message: format(MSG_STANZA, stanza:)) do |corrector|
+                corrector.remove(range_by_whole_lines(parent.source_range, include_final_newline: true))
               end
             else
               add_offense(node, message: format(MSG_STANZA, stanza:)) do |corrector|
-                corrector.replace(node.source_range, '""')
+                corrector.replace(node, '""')
               end
             end
             return
@@ -65,28 +70,29 @@ module RuboCop
           pairs.each_with_index do |pair, index|
             next unless empty_string_value?(pair)
 
-            key = if pair.key.sym_type? || pair.key.str_type?
-              pair.key.value
+            key = if pair.key.type?(:sym, :str)
+              pair.key.children.first
             else
               pair.key.source
             end
 
             add_offense(pair, message: format(MSG_KEY, stanza:, key:)) do |corrector|
               range = if index.zero?
-                pair.source_range.join(pairs.fetch(1).source_range.begin)
+                node_range(pair).join(node_range(pairs.fetch(1)).begin)
               else
-                pairs.fetch(index - 1).source_range.end.join(pair.source_range.end)
+                node_range(pairs.fetch(index - 1)).end.join(node_range(pair).end)
               end
               corrector.remove(range)
             end
           end
         end
+        # rubocop:enable InternalAffairs/OnSendWithoutOnCSend
 
         private
 
         sig { params(pair: RuboCop::AST::PairNode).returns(T::Boolean) }
         def empty_string_value?(pair)
-          !!(pair.value.str_type? && pair.value.value.empty?)
+          pair.value.str_content == ""
         end
 
         stanza_names = ON_CONDITIONAL_STANZAS.map(&:inspect).join(" ")

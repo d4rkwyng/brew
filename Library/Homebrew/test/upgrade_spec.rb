@@ -48,26 +48,20 @@ RSpec.describe Homebrew::Upgrade do
   end
 
   describe "::upgrade_formulae" do
-    context "with a batch installation" do
-      sig { returns(FormulaInstaller) }
-      let(:formula_installer) { instance_double(FormulaInstaller, formula: Testball.new) }
+    it "can defer cleanup until the batch has finished installing", :aggregate_failures do
+      formula_installer = instance_double(FormulaInstaller, formula: Testball.new)
 
-      before do
-        allow(described_class).to receive(:upgrade_formula).with(
-          formula_installer,
-          dry_run:            false,
-          verbose:            false,
-          skip_formula_names: [],
-          dependency_summary: nil,
-        ).and_return(true)
-      end
+      allow(described_class).to receive(:upgrade_formula).with(
+        formula_installer,
+        dry_run:            false,
+        verbose:            false,
+        skip_formula_names: [],
+        dependency_summary: nil,
+      ).and_return(true)
+      expect(Homebrew::Cleanup).not_to receive(:install_formula_clean!)
 
-      it "can defer cleanup until the batch has finished", :aggregate_failures do
-        expect(Homebrew::Cleanup).not_to receive(:install_formula_clean!)
-
-        expect(described_class.upgrade_formulae([formula_installer], fetch: false, cleanup: false))
-          .to eq([formula_installer])
-      end
+      expect(described_class.upgrade_formulae([formula_installer], fetch: false, cleanup: false))
+        .to eq([formula_installer])
     end
 
     it "does not report formulae its caller prefetched" do
@@ -140,6 +134,17 @@ RSpec.describe Homebrew::Upgrade do
         installers = described_class.formula_installers([test_formula], flags: [])
 
         expect(installers.map(&:link_keg)).to eq([false])
+      end
+
+      test_each([true, false]) do |on_request|
+        it "preserves on_request=#{on_request} from the keg's receipt" do
+          tab = Tab.create(test_formula)
+          tab.installed_on_request = on_request
+          tab.write
+
+          installers = described_class.formula_installers([test_formula], flags: [])
+          expect(installers.map(&:installed_on_request?)).to eq([on_request])
+        end
       end
     end
 

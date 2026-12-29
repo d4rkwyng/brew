@@ -22,21 +22,17 @@ RSpec.describe Caveats do
       expect(caveats).to be_empty
     end
 
-    context "if the Formula has caveats" do
-      let(:test_f) do
-        formula do
-          T.bind(self, T.class_of(Formula))
-          url "foo-1.0"
+    it "returns false if the Formula has caveats" do
+      f = formula do
+        T.bind(self, T.class_of(Formula))
+        url "foo-1.0"
 
-          def caveats
-            "something"
-          end
+        def caveats
+          "something"
         end
       end
 
-      it "returns false" do
-        expect(described_class.new(test_f)).not_to be_empty
-      end
+      expect(described_class.new(f)).not_to be_empty
     end
   end
 
@@ -115,7 +111,7 @@ RSpec.describe Caveats do
         allow(Utils::Service).to receive_messages(running?: false, systemctl?: true)
         expect(caveats).to include("something else")
         expect(caveats).to include("keg-only")
-        expect(caveats).to include("if you don't want/need a background service")
+        expect(caveats).to include("without a background service, run:")
         expect(caveats.count("\n")).to eq(9)
       end
     end
@@ -188,7 +184,7 @@ RSpec.describe Caveats do
 
         expect(test_f.service?).to be(true)
         expect(caveats).to include("#{test_f.bin}/php test")
-        expect(caveats).to include("background service")
+        expect(caveats).to include("To start #{test_f.full_name} without a background service, run:")
       end
     end
 
@@ -207,7 +203,7 @@ RSpec.describe Caveats do
       it "prints warning", :aggregate_failures do
         expect(Utils::Service).to receive(:launchctl?).and_return(false)
         expect(Utils::Service).to receive(:systemctl?).and_return(false)
-        expect(described_class.new(test_f).caveats).to include("service which can only be used on macOS or systemd!")
+        expect(described_class.new(test_f).caveats).to include("Homebrew could not find `launchctl` or `systemctl`.")
       end
     end
 
@@ -343,7 +339,7 @@ RSpec.describe Caveats do
         cmd = "#{HOMEBREW_CELLAR}/formula_name/1.0/bin/cmd"
         caveats = described_class.new(test_f).caveats
 
-        expect(caveats).to include("if you don't want/need a background service", "VAR=\"foo\" #{cmd} start")
+        expect(caveats).to include("without a background service, run:", "VAR=\"foo\" #{cmd} start")
       end
     end
 
@@ -397,10 +393,8 @@ RSpec.describe Caveats do
 
       it "groups them by directory in alphabetical order" do
         expect(described_class.new(f).shadowed_path_text)
-          .to include("commands in /usr/local/bin:\nbar\nfoo\n" \
-                      "The following #{f.name} executables are shadowed by commands in /opt/local/bin:\nbaz\n" \
-                      "Running these by name will not invoke the version provided by Homebrew\n" \
-                      "because the shadowing commands come earlier in your PATH.\n")
+          .to include("commands from /usr/local/bin instead of #{f.name}'s:\nbar\nfoo\n" \
+                      "Your shell uses these commands from /opt/local/bin instead of #{f.name}'s:\nbaz\n")
       end
     end
 
@@ -419,7 +413,8 @@ RSpec.describe Caveats do
         allow($stdout).to receive(:tty?).and_return(true)
         allow(Tty).to receive(:width).and_return(80)
 
-        expect(described_class.new(f).shadowed_path_text).to include("commands in /usr/local/bin:\nbar  foo\n")
+        expect(described_class.new(f).shadowed_path_text)
+          .to include("commands from /usr/local/bin instead of #{f.name}'s:\nbar  foo\n")
       end
     end
 
@@ -428,6 +423,14 @@ RSpec.describe Caveats do
       allow_any_instance_of(Object).to receive(:which).with("foo", ORIGINAL_PATHS).and_return(own)
 
       expect(described_class.new(f).shadowed_path_text).to be_nil
+    end
+
+    it "has no pinned sibling text when PATH resolves to an unrelated command" do
+      shadower = Pathname.new("/usr/local/bin/foo")
+      allow_any_instance_of(Object).to receive(:which).with("foo", ORIGINAL_PATHS).and_return(shadower)
+      allow(shadower).to receive(:realpath).and_return(shadower)
+
+      expect(described_class.new(f).pinned_sibling_text).to be_nil
     end
 
     context "with a keg-only formula" do
@@ -487,7 +490,9 @@ RSpec.describe Caveats do
       end
 
       let(:sibling_shadower) do
-        write_test_file(HOMEBREW_CELLAR/"foo@2.0/2.0/bin/foo", "#!/bin/sh\n")
+        linked_command = HOMEBREW_PREFIX/"bin/foo"
+        linked_command.make_relative_symlink(write_test_file(HOMEBREW_CELLAR/"foo@2.0/2.0/bin/foo", "#!/bin/sh\n"))
+        linked_command
       end
 
       before do
@@ -499,14 +504,76 @@ RSpec.describe Caveats do
                                               unversioned_formula_name: "foo",
                                               any_version_installed?:   true)
         allow_any_instance_of(Object).to receive(:which).with("foo", ORIGINAL_PATHS).and_return(sibling_shadower)
+        HOMEBREW_LINKED_KEGS.mkpath
+        (HOMEBREW_LINKED_KEGS/"foo@2.0").make_relative_symlink(HOMEBREW_CELLAR/"foo@2.0/2.0")
       end
 
       it "warns for a keg-only formula" do
         text = described_class.new(keg_only_f).shadowed_path_text
         expect(text).to include(
-          "linked foo@2.0 commands in #{sibling_shadower.dirname}:\nfoo\n",
+          "linked foo@2.0 commands from #{sibling_shadower.dirname} instead of foo@1.0's:\nfoo\n",
           "Run `brew link foo@1.0`",
         )
+      end
+
+      it "suggests removing the pin first for a pinned keg-only formula" do
+        expect(described_class.new(keg_only_f).pinned_sibling_text).to eq(<<~EOS)
+          foo@1.0 is pinned, but foo@2.0 (2.0) is the linked version.
+          To remove the pin, run:
+            brew unpin foo@1.0
+          Or to switch to foo@1.0, run:
+            brew link foo@1.0
+        EOS
+      end
+
+      it "suggests linking first for a pinned formula that is not keg-only" do
+        allow(keg_only_f).to receive(:keg_only?).and_return(false)
+
+        expect(described_class.new(keg_only_f).pinned_sibling_text).to eq(<<~EOS)
+          foo@1.0 is pinned, but foo@2.0 (2.0) is the linked version.
+          To switch to foo@1.0, run:
+            brew link foo@1.0
+          Or to remove the pin, run:
+            brew unpin foo@1.0
+        EOS
+      end
+
+      it "suggests only removing the pin when `brew link` would need `--force`" do
+        allow(keg_only_f).to receive(:keg_only_reason).and_return(KegOnlyReason.new("it conflicts with bar", ""))
+
+        expect(described_class.new(keg_only_f).pinned_sibling_text).to eq(<<~EOS)
+          foo@1.0 is pinned, but foo@2.0 (2.0) is the linked version.
+          To remove the pin, run:
+            brew unpin foo@1.0
+        EOS
+      end
+
+      it "suggests only removing the pin when a command is found through the sibling's `opt` directory" do
+        write_test_file(keg_only_f.opt_bin/"zoo", "").chmod(0755)
+        (HOMEBREW_PREFIX/"opt/foo@2.0").make_relative_symlink(HOMEBREW_CELLAR/"foo@2.0/2.0")
+        opt_command = write_test_file(HOMEBREW_PREFIX/"opt/foo@2.0/bin/zoo", "")
+        allow_any_instance_of(Object).to receive(:which).with("zoo", ORIGINAL_PATHS).and_return(opt_command)
+
+        expect(described_class.new(keg_only_f).pinned_sibling_text).to eq(<<~EOS)
+          foo@1.0 is pinned, but foo@2.0 (2.0) is the linked version.
+          To remove the pin, run:
+            brew unpin foo@1.0
+        EOS
+      end
+
+      it "has no pinned sibling text when the sibling is not linked" do
+        (HOMEBREW_LINKED_KEGS/"foo@2.0").unlink
+
+        expect(described_class.new(keg_only_f).pinned_sibling_text).to be_nil
+      end
+
+      it "skips an unlinked sibling that shadows an earlier executable" do
+        write_test_file(keg_only_f.opt_bin/"bar", "").chmod(0755)
+        unlinked_shadower = write_test_file(HOMEBREW_CELLAR/"foo@3.0/3.0/bin/bar", "")
+        allow(keg_only_f).to receive(:versioned_formulae_names).and_return(["foo@2.0", "foo@3.0"])
+        allow_any_instance_of(Object).to receive(:which).with("bar", ORIGINAL_PATHS).and_return(unlinked_shadower)
+
+        expect(described_class.new(keg_only_f).pinned_sibling_text).to include("but foo@2.0 (2.0) is the linked")
       end
     end
 
@@ -532,7 +599,7 @@ RSpec.describe Caveats do
         allow(shadower).to receive(:realpath).and_return(shadower)
 
         expect(described_class.new(keg_only_f).shadowed_path_text)
-          .to include("commands in #{shadower.dirname}:\nfoo\n")
+          .to include("commands from #{shadower.dirname} instead of #{f.name}'s:\nfoo\n")
       end
     end
 
@@ -562,7 +629,8 @@ RSpec.describe Caveats do
       allow_any_instance_of(Object).to receive(:which).with("foo", ORIGINAL_PATHS).and_return(shadower)
       allow(shadower).to receive(:realpath).and_return(shadower)
 
-      expect(described_class.new(f).caveats).to include("shadowed by commands in /usr/local/bin:\nfoo\n")
+      expect(described_class.new(f).caveats)
+        .to include("Your shell uses these commands from /usr/local/bin instead of #{f.name}'s:\nfoo\n")
     end
 
     it "is not included in the caveats when `shadowed_path` is false" do
@@ -608,8 +676,8 @@ RSpec.describe Caveats do
       it "annotates sibling-keg shadowers" do
         text = described_class.new(f).shadowed_path_text
         expect(text)
-          .to include("linked #{f.name}@1.0 commands in #{sibling_shadower.dirname}:\nfoo\n")
-          .and include("Run `brew link #{f.name}`").and exclude("shadowed by commands")
+          .to include("linked #{f.name}@1.0 commands from #{sibling_shadower.dirname} instead of #{f.name}'s:\nfoo\n")
+          .and include("Run `brew link #{f.name}`").and exclude("Your shell uses these commands")
       end
     end
 
@@ -636,8 +704,8 @@ RSpec.describe Caveats do
 
       it "annotates only the sibling line" do
         expect(text).to include(
-          "linked #{f.name}@1.0 commands in #{sibling_shadower.dirname}:\nfoo\n",
-          "shadowed by commands in #{bar_shadower.dirname}:\nbar\n",
+          "linked #{f.name}@1.0 commands from #{sibling_shadower.dirname} instead of #{f.name}'s:\nfoo\n",
+          "Your shell uses these commands from #{bar_shadower.dirname} instead of #{f.name}'s:\nbar\n",
           "Run `brew link #{f.name}`",
         )
       end

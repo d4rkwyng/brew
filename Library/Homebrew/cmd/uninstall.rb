@@ -24,7 +24,7 @@ module Homebrew
                description: "Delete all installed versions of <formula>. Uninstall even if <cask> is not " \
                             "installed, overwrite existing files and ignore errors when removing files."
         switch "-n", "--dry-run",
-               description: "Show what would be uninstalled and autoremoved, but do not actually remove anything."
+               description: "Show what would be uninstalled and autoremoved without removing anything."
         switch "--zap",
                description: "Remove all files associated with a <cask>. " \
                             "*May remove files which are shared between applications.*"
@@ -59,15 +59,11 @@ module Homebrew
           when Cask::Cask
             casks << item
             trusted_items_to_remove << [:cask, item.full_name]
-          when Keg
-            all_kegs << item
-            single_keg_tap = item.tab.tap
-            trusted_items_to_remove << [:formula, "#{single_keg_tap.name}/#{item.name}"] if single_keg_tap
-          when Array
-            all_kegs += item
-            item.each do |keg|
-              array_keg_tap = keg.tab.tap
-              trusted_items_to_remove << [:formula, "#{array_keg_tap.name}/#{keg.name}"] if array_keg_tap
+          when Keg, Array
+            Array(item).each do |keg|
+              all_kegs << keg
+              tap = keg.tab.tap
+              trusted_items_to_remove << [:formula, "#{tap.name}/#{keg.name}"] if tap
             end
           end
         end
@@ -91,38 +87,7 @@ module Homebrew
         casks_to_uninstall = T.let([], T::Array[Cask::Cask])
         begin
           if args.zap?
-            caught_exceptions = []
-
-            casks.each do |cask|
-              odebug "Zapping Cask #{cask}"
-
-              if !cask.installed? && !args.force?
-                if dry_run
-                  ofail Cask::CaskNotInstalledError.new(cask)
-                  next
-                end
-
-                raise Cask::CaskNotInstalledError, cask
-              end
-
-              next unless Cask::Uninstall.unpin_for_removal?(cask, force: args.force?, dry_run:)
-
-              Cask::Installer.new(cask, verbose: args.verbose?, force: args.force?).zap(dry_run:)
-              casks_to_uninstall << cask
-            rescue => e
-              if dry_run
-                ofail e
-              else
-                caught_exceptions << e
-              end
-              next
-            end
-
-            if caught_exceptions.count > 1
-              raise Cask::MultipleCaskErrors, caught_exceptions
-            elsif caught_exceptions.one?
-              raise caught_exceptions.fetch(0)
-            end
+            zap_casks(casks, casks_to_uninstall, dry_run:)
           else
             casks_to_uninstall = Cask::Uninstall.uninstall_casks(
               *casks,
@@ -135,12 +100,17 @@ module Homebrew
           ofail e
         end
 
+        # Pinned packages are skipped without stopping the others or autoremove,
+        # which removes nothing once `Homebrew.failed` is set.
+        skipped = (all_kegs - kegs_to_uninstall.to_a) + (casks - casks_to_uninstall.to_a)
+
         if dry_run
           if (kegs_to_uninstall.present? || casks_to_uninstall.present?) && !Homebrew::EnvConfig.no_autoremove?
             require "cleanup"
             Cleanup.autoremove(dry_run: true, removed_kegs: kegs_to_uninstall, removed_casks: casks_to_uninstall)
           end
 
+          Homebrew.failed = true if skipped.any?
           unavailable_errors.each { |e| ofail e } unless args.force?
           return
         end
@@ -153,15 +123,46 @@ module Homebrew
         end
 
         if ENV["HOMEBREW_AUTOREMOVE"].present?
-          opoo "`$HOMEBREW_AUTOREMOVE` is now a no-op as it is the default behaviour. " \
-               "Set `HOMEBREW_NO_AUTOREMOVE=1` to disable it."
+          opoo "Homebrew removes unused dependencies by default. You can unset `HOMEBREW_AUTOREMOVE`.\n" \
+               "To keep unused dependencies, set `HOMEBREW_NO_AUTOREMOVE=1`."
         end
         unless Homebrew::EnvConfig.no_autoremove?
           require "cleanup"
           Cleanup.autoremove
         end
 
+        Homebrew.failed = true if skipped.any?
         unavailable_errors.each { |e| ofail e } unless args.force?
+      end
+
+      private
+
+      sig { params(casks: T::Array[Cask::Cask], casks_to_uninstall: T::Array[Cask::Cask], dry_run: T::Boolean).void }
+      def zap_casks(casks, casks_to_uninstall, dry_run:)
+        caught_exceptions = []
+
+        casks.each do |cask|
+          odebug "Zapping Cask #{cask}"
+
+          raise Cask::CaskNotInstalledError, cask if !cask.installed? && !args.force?
+
+          next unless Cask::Uninstall.unpin_for_removal?(cask, force: args.force?, dry_run:)
+
+          Cask::Installer.new(cask, verbose: args.verbose?, force: args.force?).zap(dry_run:)
+          casks_to_uninstall << cask
+        rescue => e
+          if dry_run
+            ofail e
+          else
+            caught_exceptions << e
+          end
+        end
+
+        if caught_exceptions.count > 1
+          raise Cask::MultipleCaskErrors, caught_exceptions
+        elsif caught_exceptions.one?
+          raise caught_exceptions.fetch(0)
+        end
       end
     end
   end

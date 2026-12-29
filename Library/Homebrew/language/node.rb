@@ -47,7 +47,7 @@ module Language
         begin
           pkg_json = JSON.parse(package.read)
         rescue JSON::ParserError
-          opoo "Could not parse package.json!"
+          opoo "Could not parse package.json"
           raise
         end
         prepare_removed = pkg_json["scripts"]&.delete("prepare")
@@ -144,7 +144,7 @@ module Language
         raise ShebangDetectionError.new("Node", "formula does not depend on Node") if node_deps.empty?
         raise ShebangDetectionError.new("Node", "formula has multiple Node dependencies") if node_deps.length > 1
 
-        node_shebang_rewrite_info(Utils::Path.formula_opt_bin(node_deps.first)/"node")
+        node_shebang_rewrite_info(Utils::Path.formula_opt_bin(node_deps.fetch(0))/"node")
       end
     end
   end

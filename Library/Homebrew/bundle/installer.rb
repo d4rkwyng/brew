@@ -133,14 +133,14 @@ module Homebrew
         unless failure.zero?
           require "utils"
           dependency = Utils.pluralize("dependency", failure)
-          $stderr.puts Formatter.error "`brew bundle` failed! #{failure} Brewfile #{dependency} failed to install"
+          $stderr.puts Formatter.error "#{failure} Brewfile #{dependency} failed to install."
           return false
         end
 
         unless quiet
           require "utils"
           dependency = Utils.pluralize("dependency", success)
-          puts Formatter.success "`brew bundle` complete! #{success} Brewfile #{dependency} now installed."
+          puts Formatter.success "`brew bundle` complete. #{success} Brewfile #{dependency} now installed."
         end
 
         true

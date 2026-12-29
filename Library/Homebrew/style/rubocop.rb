@@ -23,6 +23,8 @@ module Homebrew
       require "rubocop"
 
       require "rubocops/all"
+      # Filters are checked before RuboCop loads the plugin from `.rubocop.yml`.
+      require "rubocop/cop/internal_affairs"
 
       args = %w[
         --force-exclusion
@@ -32,35 +34,15 @@ module Homebrew
 
       args += ["--extra-details"] if verbose
 
-      if except_cops
-        except_cops.map! { |cop| RuboCop::Cop::Registry.global.qualified_cop_name(cop.to_s, "") }
-        cops_to_exclude = except_cops.select do |cop|
-          RuboCop::Cop::Registry.global.names.include?(cop) ||
-            RuboCop::Cop::Registry.global.departments.include?(cop.to_sym)
-        end
-
-        args << "--except" << cops_to_exclude.join(",") unless cops_to_exclude.empty?
-      elsif only_cops
-        only_cops.map! { |cop| RuboCop::Cop::Registry.global.qualified_cop_name(cop.to_s, "") }
-        cops_to_include = only_cops.select do |cop|
-          RuboCop::Cop::Registry.global.names.include?(cop) ||
-            RuboCop::Cop::Registry.global.departments.include?(cop.to_sym)
-        end
-
-        odie "RuboCops #{only_cops.join(",")} were not found" if cops_to_include.empty?
-
-        args << "--only" << cops_to_include.join(",")
-      end
-
       rubocop_command = [*HOMEBREW_RUBY_EXEC_ARGS, "--", RUBOCOP]
       files.map!(&:expand_path)
       base_dir = Dir.pwd
       if files.blank? || files == [HOMEBREW_REPOSITORY]
         files = [HOMEBREW_LIBRARY_PATH]
         base_dir = HOMEBREW_LIBRARY_PATH
-      elsif files.any? { |f| f.to_s.start_with?(HOMEBREW_REPOSITORY/"docs") || (f.basename.to_s == "docs") }
-        args << "--config" << (HOMEBREW_REPOSITORY/"docs/docs_rubocop_style.yml")
-      elsif files.any? { |f| f.to_s.start_with? HOMEBREW_LIBRARY_PATH }
+      elsif files.any? { |f| f.to_s.start_with?("#{HOMEBREW_REPOSITORY}/docs") || (f.basename.to_s == "docs") }
+        args << "--config" << "#{HOMEBREW_REPOSITORY}/docs/docs_rubocop_style.yml"
+      elsif files.any? { |f| f.to_s.start_with? HOMEBREW_LIBRARY_PATH.to_s }
         base_dir = HOMEBREW_LIBRARY_PATH
       elsif (tap_paths = single_tap_paths(files))
         # RuboCop roots its project index at the working directory for this
@@ -69,12 +51,28 @@ module Homebrew
         # cross-file cops pair one tap's constants and methods with another's as
         # reassignments and duplicates. Use installed paths so the shared
         # config's `Taps/...` exclusions keep matching a symlinked tap.
-        args << "--config" << (HOMEBREW_LIBRARY/"tap_rubocop_style.yml")
+        args << "--config" << "#{HOMEBREW_LIBRARY}/tap_rubocop_style.yml"
         base_dir, files = tap_paths
         rubocop_command.push("--tap-root", base_dir) if base_dir.symlink?
       else
-        args << "--config" << (HOMEBREW_LIBRARY/".rubocop.yml")
-        base_dir = HOMEBREW_LIBRARY if files.any? { |f| f.to_s.start_with? HOMEBREW_LIBRARY }
+        args << "--config" << "#{HOMEBREW_LIBRARY}/.rubocop.yml"
+        base_dir = HOMEBREW_LIBRARY if files.any? { |f| f.to_s.start_with? HOMEBREW_LIBRARY.to_s }
+      end
+
+      registry = RuboCop::Cop::Registry.global
+      # Only the default configuration, `Library/Homebrew/.rubocop.yml`, loads this plugin.
+      registry = registry.without_department(:InternalAffairs) if args.include?("--config")
+
+      if (requested = except_cops || only_cops)
+        requested.map! { |cop| registry.qualified_cop_name(cop.to_s, "") }
+        cops = requested.select { |cop| registry.names.include?(cop) || registry.departments.include?(cop.to_sym) }
+        if except_cops
+          args << "--except" << cops.join(",") unless cops.empty?
+        else
+          odie "RuboCops #{requested.join(",")} were not found" if cops.empty?
+
+          args << "--only" << cops.join(",")
+        end
       end
 
       HOMEBREW_CACHE.mkpath

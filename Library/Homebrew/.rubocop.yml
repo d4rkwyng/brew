@@ -1,6 +1,9 @@
 inherit_from:
   - ../.rubocop.yml
 
+plugins:
+  - rubocop-internal_affairs
+
 Homebrew/MoveToExtendOS:
   Enabled: true
 
@@ -13,6 +16,44 @@ Homebrew/NoBase64:
 Cask/InstallSteps:
   Exclude:
     - "test/support/fixtures/cask/Casks/many-artifacts.rb"
+
+InternalAffairs:
+  Enabled: true
+  Include:
+    - "rubocops/**/*.rb"
+    - "test/rubocops/**/*_spec.rb"
+
+InternalAffairs/CopDescription:
+  Include:
+    - "rubocops/**/*.rb"
+
+InternalAffairs/ExampleDescription:
+  Include:
+    - "test/rubocops/**/*_spec.rb"
+
+InternalAffairs/ExampleHeredocDelimiter:
+  Include:
+    - "test/rubocops/**/*_spec.rb"
+
+# Redundant: `sorbet/tapioca/compilers/rubocop.rb` generates these methods.
+InternalAffairs/NodeMatcherDirective:
+  Enabled: false
+
+InternalAffairs/NodeTypeGroup:
+  Include:
+    - "rubocops/**/*.rb"
+
+InternalAffairs/OnSendWithoutOnCSend:
+  Include:
+    - "rubocops/**/*.rb"
+
+# Its default `Include` matches every spec, so replace rather than extend it.
+InternalAffairs/UselessMessageAssertion:
+  inherit_mode:
+    override:
+      - Include
+  Include:
+    - "test/rubocops/**/*_spec.rb"
 
 Layout/HeredocArgumentClosingParenthesis:
   Enabled: true
@@ -49,8 +90,22 @@ Lint/HeredocMethodCallPosition:
 Lint/UnusedPrivateMethod:
   Enabled: true
 
-# TODO: Reduce the remaining elevated Metrics limits to their upstream
-# defaults as the code is refactored.
+# RuboCop surveyed projects that set each Max explicitly. Their median
+# overrides were 22 lines per method, 28 for ABC size, 10 for cyclomatic
+# complexity and 12 for perceived complexity.
+# https://github.com/rubocop/rubocop/issues/15363
+#
+# TODO: Work towards 20 lines per method, ABC size 30, cyclomatic
+# complexity 10 and perceived complexity 12.
+# Start with the most complex methods. Simplify control flow and remove
+# duplication before lowering each Max. Avoid extracting single-use helpers
+# just to meet a limit.
+# For each metric, track the highest score and the sum of the amounts by
+# which methods exceed the target. Splitting a method can increase the
+# offence count even when both measures improve.
+# At these targets, every method flagged for perceived complexity also
+# exceeds another limit. While the limits are higher, perceived complexity
+# still catches methods that cyclomatic complexity misses.
 Metrics:
   Enabled: true
   Exclude:
@@ -58,10 +113,11 @@ Metrics:
     - "test/support/fixtures/**/*"
 
 Metrics/AbcSize:
-  Max: 195
+  Max: 170
 
+# Keep blocks at 25 lines, close to the method target despite a median
+# override of 50. The DSL exceptions cover declarations and shared setup.
 Metrics/BlockLength:
-  Max: 95
   CountAsOne: [array, hash, heredoc]
   AllowedMethods:
     - refine
@@ -73,28 +129,34 @@ Metrics/BlockLength:
     - shared_examples_for
     - shared_context
 
+# Stay close to the median overrides of 300 lines for classes and 240 for
+# modules. RuboCop counts each reopening separately, so moving methods to
+# another file can hide the size of a class or module. Keep related methods
+# together and split by responsibility.
 Metrics/ClassLength:
-  Max: 1000
+  Max: 300
   CountAsOne: [array, hash, heredoc]
 
 Metrics/CollectionLiteralLength:
   Max: 100
 
 Metrics/CyclomaticComplexity:
-  Max: 75
+  Max: 40
 
 Metrics/MethodLength:
-  Max: 140
+  Max: 100
   CountAsOne: [array, hash, heredoc]
 
 Metrics/ModuleLength:
+  Max: 250
   CountAsOne: [array, hash, heredoc]
 
+# Keep the five-parameter limit as keyword arguments are already excluded.
 Metrics/ParameterLists:
   CountKeywordArgs: false
 
 Metrics/PerceivedComplexity:
-  Max: 80
+  Max: 40
 
 Naming/InclusiveLanguage:
   Enabled: true
@@ -126,8 +188,12 @@ Performance/IoReadlines:
 Performance/OpenStruct:
   Enabled: true
 
+# Allow ten lines so example-specific setup can stay next to its expectation.
+# Keep the defaults of one expectation, five memoised helpers and three
+# levels of nesting to limit how much context a reader has to follow.
 RSpec/ExampleLength:
   Enabled: true
+  Max: 10
   CountAsOne: [array, hash, heredoc]
 
 RSpec/MultipleExpectations:
@@ -176,7 +242,11 @@ Style/Documentation:
     - abstract_subcommand.rb
     - autobump_constants.rb
     - cask/cask.rb
-    - cask/dsl.rb
+    - cask/dsl/artifacts.rb
+    - cask/dsl/languages.rb
+    - cask/dsl/metadata.rb
+    - cask/dsl/requirements.rb
+    - cask/dsl/source.rb
     - cask/dsl/version.rb
     - cask/url.rb
     - dependency.rb
@@ -186,6 +256,7 @@ Style/Documentation:
     - download_strategy/bazaar_download_strategy.rb
     - download_strategy/curl_apache_mirror_download_strategy.rb
     - download_strategy/curl_download_strategy.rb
+    - download_strategy/curl_download_strategy/fetch.rb
     - download_strategy/curl_github_packages_download_strategy.rb
     - download_strategy/curl_post_download_strategy.rb
     - download_strategy/cvs_download_strategy.rb
@@ -233,16 +304,19 @@ Style/Documentation:
     - livecheck/strategy/xorg.rb
     - livecheck/strategy/yaml.rb
     - os.rb
-    - os/mac/sdks.rb
+    - os/mac.rb
     - resource.rb
-    - service.rb
+    - service/command.rb
+    - service/environment.rb
+    - service/lifecycle.rb
+    - service/names.rb
+    - service/schedule.rb
     - startup/config.rb
     - utils/gzip.rb
     - utils/inreplace.rb
     - utils/output.rb
     - utils/output/errors.rb
     - utils/path.rb
-    - utils/path/packages.rb
     - utils/shebang.rb
     - utils/string_inreplace_extension.rb
     - version.rb

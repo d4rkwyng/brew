@@ -73,7 +73,7 @@ RSpec.describe Homebrew::Bundle::Installer do
   context "with a missing Flatpak entry" do
     let(:tap_entry) { Homebrew::Bundle::Dsl::Entry.new(:tap, "example/tap") }
     let(:failed_install) do
-      output(/flatpak is not installed.*Installing org\.gnome\.Calculator has failed!.*`brew bundle` failed!/m)
+      output(/flatpak is not installed.*Installing org\.gnome\.Calculator failed\..*1 Brewfile dependency failed to/m)
         .to_stderr
         .and not_to_output(/Using org\.gnome\.Calculator/).to_stdout
     end
@@ -196,19 +196,15 @@ RSpec.describe Homebrew::Bundle::Installer do
       described_class.install!([formula_entry, second_formula_entry], quiet: true)
     end
 
-    context "with new and outdated formulae" do
-      before do
-        allow(Homebrew::Bundle::Brew).to receive(:formula_installed?).with("mysql").and_return(false)
-        allow(Homebrew::Bundle::Brew).to receive(:formula_installed?).with("redis").and_return(true)
-      end
+    it "installs and upgrades formulae in a single `brew install`" do
+      allow(Homebrew::Bundle::Brew).to receive(:formula_installed?).with("mysql").and_return(false)
+      allow(Homebrew::Bundle::Brew).to receive(:formula_installed?).with("redis").and_return(true)
 
-      it "installs and upgrades in a single `brew install`" do
-        expect(Homebrew::Bundle).to receive(:brew)
-          .with("install", "homebrew/core/mysql", "homebrew/core/redis", verbose: false)
-          .and_return(true)
+      expect(Homebrew::Bundle).to receive(:brew)
+        .with("install", "homebrew/core/mysql", "homebrew/core/redis", verbose: false)
+        .and_return(true)
 
-        described_class.install!([formula_entry, second_formula_entry], quiet: true)
-      end
+      described_class.install!([formula_entry, second_formula_entry], quiet: true)
     end
 
     it "counts every entry of a successful batch as installed" do
@@ -228,7 +224,20 @@ RSpec.describe Homebrew::Bundle::Installer do
         expect do
           expect(described_class.install!([formula_entry, second_formula_entry], quiet: true))
             .to be(false)
-        end.to output(/Installing redis has failed!/).to_stderr
+        end.to output(/Installing redis failed\./).to_stderr
+      end
+    end
+
+    context "when a failed batch leaves every entry installed" do
+      before do
+        allow(Homebrew::Bundle).to receive(:brew).with("install", any_args).and_return(false)
+        allow(Homebrew::Bundle::Brew).to receive(:formula_installed_and_up_to_date?).and_return(true)
+      end
+
+      it "counts the batch as failed", :aggregate_failures do
+        expect do
+          expect(described_class.install!([formula_entry, second_formula_entry], quiet: true)).to be(false)
+        end.to output(/1 Brewfile dependency failed to install\./).to_stderr
       end
     end
 
@@ -601,7 +610,7 @@ RSpec.describe Homebrew::Bundle::Installer do
         it "reports a failed installation of the colliding cask" do
           aggregate_failures do
             expect { expect_cask_install(name, force:, success: false) }
-              .to output(/Installing #{name} has failed!/).to_stderr
+              .to output(/Installing #{name} failed\./).to_stderr
           end
         end
       end
@@ -658,19 +667,15 @@ RSpec.describe Homebrew::Bundle::Installer do
       described_class.install!([formula_entry, cask_entry], force: true, quiet: true)
     end
 
-    context "when a mixed batch fails" do
-      before do
-        allow(Homebrew::Bundle).to receive(:brew).with("install", any_args).and_return(false)
-        allow(Homebrew::Bundle::Cask).to receive(:cask_installed_and_up_to_date?).and_return(true)
-      end
+    it "finishes installed casks when a mixed batch fails" do
+      allow(Homebrew::Bundle).to receive(:brew).with("install", any_args).and_return(false)
+      allow(Homebrew::Bundle::Cask).to receive(:cask_installed_and_up_to_date?).and_return(true)
 
-      it "finishes installed casks" do
-        expect(Homebrew::Bundle::Cask).to receive(:install!)
-          .with("google-chrome", **cask_options, preinstall: false, no_upgrade: false, verbose: false, force: false)
-          .and_return(true)
+      expect(Homebrew::Bundle::Cask).to receive(:install!)
+        .with("google-chrome", **cask_options, preinstall: false, no_upgrade: false, verbose: false, force: false)
+        .and_return(true)
 
-        described_class.install!([formula_entry, cask_entry], quiet: true)
-      end
+      described_class.install!([formula_entry, cask_entry], quiet: true)
     end
 
     it "attributes a failed batch to casks that are not installed afterwards", :aggregate_failures do
@@ -678,7 +683,7 @@ RSpec.describe Homebrew::Bundle::Installer do
 
       expect do
         expect(described_class.install!([cask_entry], quiet: true)).to be(false)
-      end.to output(/Installing google-chrome has failed!/).to_stderr
+      end.to output(/Installing google-chrome failed\./).to_stderr
     end
 
     context "with arguments out of the batch" do
@@ -771,7 +776,7 @@ RSpec.describe Homebrew::Bundle::Installer do
       expect do
         expect(described_class.install!(entries, quiet: true)).to be(false)
       end.to output(
-        /Failed to install example-tool:.*inventory unavailable.*1 Brewfile dependency failed/m,
+        /Failed to install example-tool:.*inventory unavailable.*1 Brewfile dependency failed to install/m,
       ).to_stderr
     end
   end
@@ -829,14 +834,11 @@ RSpec.describe Homebrew::Bundle::Installer do
       describe "when #{method} fails during a native batch retry" do
         let(:entries) { [failed_entry, actionable_entry, independent_batch_entry, later_entry] }
 
-        before do
+        it "counts the failed retry and continues other retries and entries" do
           allow(Homebrew::Bundle::Npm).to receive(:install_batch!) do
             allow(Homebrew::Bundle::Npm).to receive(method).with("example-tool", any_args).and_raise(inventory_error)
             false
           end
-        end
-
-        it "counts the failed retry and continues other retries and entries" do
           expect(Homebrew::Bundle::Npm).to receive(:install!)
             .with("other-tool", preinstall: true, no_upgrade: false, verbose: false, force: false)
 
@@ -911,7 +913,7 @@ RSpec.describe Homebrew::Bundle::Installer do
         expect_install(Homebrew::Bundle::Npm, "prettier", success: false)
         expect do
           expect(described_class.install!([first_entry, second_entry], quiet: true)).to be(false)
-        end.to output(/Installing prettier has failed!/).to_stderr
+        end.to output(/Installing prettier failed\./).to_stderr
       end
     end
   end

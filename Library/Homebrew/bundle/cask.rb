@@ -11,44 +11,56 @@ module Homebrew
     class Cask < Homebrew::Bundle::PackageType
       extend ::Utils::Output::Mixin
 
+      sig { override.returns(Symbol) }
+      def self.type = :cask
+
+      sig { override.returns(String) }
+      def self.check_label = "Cask"
+
+      sig { override.void }
+      def self.reset!
+        @casks = T.let(nil, T.nilable(T::Array[::Cask::Cask]))
+        @cask_names = T.let(nil, T.nilable(T::Array[String]))
+        @cask_oldnames = T.let(nil, T.nilable(T::Hash[String, String]))
+        @installed_casks = T.let(nil, T.nilable(T::Array[String]))
+        @outdated_casks = T.let(nil, T.nilable(T::Array[String]))
+      end
+
+      sig { returns(T::Array[::Cask::Cask]) }
+      def self.casks
+        return [] unless Bundle.cask_installed?
+
+        require "cask/caskroom"
+        @casks ||= T.let(::Cask::Caskroom.casks, T.nilable(T::Array[::Cask::Cask]))
+      end
+
+      # Override makes `name` a required argument unlike the parent's default-argument signature.
+      # rubocop:disable Sorbet/AllowIncompatibleOverride
+      sig {
+        override(allow_incompatible: true).params(name: String, options: Homebrew::Bundle::EntryOptions).returns(String)
+      }
+      # rubocop:enable Sorbet/AllowIncompatibleOverride
+      def self.install_verb(name, options = {})
+        return "Reinstalling" if cask_tap_changed?(name, options)
+        return "Pinning" if pin_needed?(name, options)
+        return "Installing" if !cask_installed?(name) || !upgrading?(false, name, options)
+
+        "Upgrading"
+      end
+
+      sig { override.params(entries: T::Array[Dsl::Entry]).returns(T::Array[Object]) }
+      def format_checkable(entries)
+        checkable_entries(entries).map { |entry| entry.options.fetch(:full_name, entry.name).to_s.downcase }
+      end
+
+      sig { override.params(cask: Object, no_upgrade: T::Boolean).returns(T::Boolean) }
+      def installed_and_up_to_date?(cask, no_upgrade: false)
+        raise "cask must be a String, got #{cask.class}: #{cask}" unless cask.is_a?(String)
+
+        self.class.cask_installed_and_up_to_date?(cask, no_upgrade:)
+      end
+
       class << self
-        sig { override.returns(Symbol) }
-        def type = :cask
-
-        sig { override.returns(String) }
-        def check_label = "Cask"
-
-        sig { override.void }
-        def reset!
-          @casks = T.let(nil, T.nilable(T::Array[::Cask::Cask]))
-          @cask_names = T.let(nil, T.nilable(T::Array[String]))
-          @cask_oldnames = T.let(nil, T.nilable(T::Hash[String, String]))
-          @installed_casks = T.let(nil, T.nilable(T::Array[String]))
-          @outdated_casks = T.let(nil, T.nilable(T::Array[String]))
-        end
-
-        sig { returns(T::Array[::Cask::Cask]) }
-        def casks
-          return [] unless Bundle.cask_installed?
-
-          require "cask/caskroom"
-          @casks ||= T.let(::Cask::Caskroom.casks, T.nilable(T::Array[::Cask::Cask]))
-        end
-
-        # Override makes `name` a required argument unlike the parent's default-argument signature.
-        # rubocop:disable Sorbet/AllowIncompatibleOverride
-        sig {
-          override(allow_incompatible: true).params(name: String, options: Homebrew::Bundle::EntryOptions).returns(String)
-        }
-        # rubocop:enable Sorbet/AllowIncompatibleOverride
-        def install_verb(name, options = {})
-          return "Reinstalling" if cask_tap_changed?(name, options)
-          return "Pinning" if pin_needed?(name, options)
-          return "Installing" if !cask_installed?(name) || !upgrading?(false, name, options)
-
-          "Upgrading"
-        end
-
         sig {
           override
             .params(name: String, no_upgrade: T::Boolean, verbose: T::Boolean, options: Homebrew::Bundle::EntryOption)
@@ -117,12 +129,9 @@ module Homebrew
               puts "#{action} #{full_name} cask#{with_args}."
             end
 
-            if Bundle.brew(tap_changed ? "reinstall" : "install", "--cask", full_name, *args, verbose:)
-              installed_casks << name
-              true
-            else
-              false
-            end
+            installed = Bundle.brew(tap_changed ? "reinstall" : "install", "--cask", full_name, *args, verbose:)
+            installed_casks << name if installed
+            installed
           end
           result = install_result
 
@@ -144,102 +153,135 @@ module Homebrew
           result
         end
 
+        private
+
+        sig { params(no_upgrade: T::Boolean, name: String, options: Homebrew::Bundle::EntryOptions).returns(T::Boolean) }
+        def upgrading?(no_upgrade, name, options)
+          return false if no_upgrade || options[:pin] == true
+          return true if cask_upgradable?(name)
+          return false unless options[:greedy]
+
+          cask_is_outdated_using_greedy?(name)
+        end
+
         sig {
-          params(name: String, no_upgrade: T::Boolean, options: Homebrew::Bundle::EntryOption).returns(T::Boolean)
+          params(name: String, full_name: String, options: Homebrew::Bundle::EntryOptions,
+                 verbose: T::Boolean).returns(T::Boolean)
         }
-        def installable_or_upgradable?(name, no_upgrade: false, **options)
-          !cask_installed?(name) || upgrading?(no_upgrade, name, options)
+        def pin_change_state!(name:, full_name:, options:, verbose:)
+          return true unless pin_needed?(name, options)
+
+          puts "Pinning #{name} cask." if verbose
+          Bundle.brew("pin", "--cask", full_name, verbose:)
         end
 
-        sig { params(cask: String, no_upgrade: T::Boolean).returns(T::Boolean) }
-        def cask_installed_and_up_to_date?(cask, no_upgrade: false)
-          return false if cask_tap_changed?(cask)
-          return false unless cask_installed?(cask)
-          return true if no_upgrade
+        sig { params(name: String, options: Homebrew::Bundle::EntryOptions, verbose: T::Boolean).returns(T::Boolean) }
+        def postinstall_change_state!(name:, options:, verbose:)
+          postinstall = T.cast(options.fetch(:postinstall, nil), T.nilable(String))
+          return true if postinstall.blank?
 
-          !cask_upgradable?(cask)
+          puts "Running postinstall for #{name}: #{postinstall}" if verbose
+          Kernel.system(postinstall) || false
         end
+      end
 
-        sig { params(name: String, options: Homebrew::Bundle::EntryOptions).returns(T::Boolean) }
-        def cask_tap_changed?(name, options = {})
-          full_name = options.fetch(:full_name, name)
-          return false unless full_name.is_a?(String)
-          return false unless Utils.full_name?(full_name)
+      sig {
+        params(name: String, no_upgrade: T::Boolean, options: Homebrew::Bundle::EntryOption).returns(T::Boolean)
+      }
+      def self.installable_or_upgradable?(name, no_upgrade: false, **options)
+        !cask_installed?(name) || upgrading?(no_upgrade, name, options)
+      end
 
-          require "cask/cask_loader"
-          return false unless (token_tap_type = ::Cask::CaskLoader.tap_cask_token_type(full_name, warn: false))
+      sig { params(cask: String, no_upgrade: T::Boolean).returns(T::Boolean) }
+      def self.cask_installed_and_up_to_date?(cask, no_upgrade: false)
+        return false if cask_tap_changed?(cask)
+        return false unless cask_installed?(cask)
+        return true if no_upgrade
 
-          token, tap, = token_tap_type
-          casks.any? { |cask| cask.to_s == token && cask.tap != tap }
-        end
+        !cask_upgradable?(cask)
+      end
 
-        sig { params(cask: String, array: T::Array[String]).returns(T::Boolean) }
-        def cask_in_array?(cask, array)
-          return true if array.include?(cask)
+      sig { params(name: String, options: Homebrew::Bundle::EntryOptions).returns(T::Boolean) }
+      def self.cask_tap_changed?(name, options = {})
+        full_name = options.fetch(:full_name, name)
+        return false unless full_name.is_a?(String)
+        return false unless Utils.full_name?(full_name)
 
-          array.include?(Utils.name_from_full_name(cask))
-        end
+        require "cask/cask_loader"
+        return false unless (token_tap_type = ::Cask::CaskLoader.tap_cask_token_type(full_name, warn: false))
 
-        sig { params(cask: String).returns(T::Boolean) }
-        def cask_installed?(cask)
-          return true if cask_in_array?(cask, installed_casks)
+        token, tap, = token_tap_type
+        casks.any? { |cask| cask.to_s == token && cask.tap != tap }
+      end
 
-          old_name = cask_oldnames[cask]
-          old_name ||= cask_oldnames[Utils.name_from_full_name(cask)]
-          return false unless old_name
-          return false unless cask_in_array?(old_name, installed_casks)
+      sig { params(cask: String, array: T::Array[String]).returns(T::Boolean) }
+      def self.cask_in_array?(cask, array)
+        return true if array.include?(cask)
 
-          opoo "#{cask} was renamed to #{old_name}"
+        array.include?(Utils.name_from_full_name(cask))
+      end
 
-          true
-        end
+      sig { params(cask: String).returns(T::Boolean) }
+      def self.cask_installed?(cask)
+        return true if cask_in_array?(cask, installed_casks)
 
-        sig { params(cask: String).returns(T::Boolean) }
-        def cask_upgradable?(cask)
-          cask_in_array?(cask, outdated_casks)
-        end
+        old_name = cask_oldnames[cask]
+        old_name ||= cask_oldnames[Utils.name_from_full_name(cask)]
+        return false unless old_name
+        return false unless cask_in_array?(old_name, installed_casks)
 
-        sig { params(name: String, options: Homebrew::Bundle::EntryOptions).returns(T::Boolean) }
-        def pin_needed?(name, options)
-          return false if options[:pin] != true || !cask_installed?(name)
+        opoo "#{cask} was renamed to #{old_name}"
 
-          casks.none? { |cask| cask.to_s == name && cask.pinned? }
-        end
+        true
+      end
 
-        sig { returns(T::Array[String]) }
-        def installed_casks
-          @installed_casks ||= cask_names
-        end
+      sig { params(cask: String).returns(T::Boolean) }
+      def self.cask_upgradable?(cask)
+        cask_in_array?(cask, outdated_casks)
+      end
 
-        sig { returns(T::Array[String]) }
-        def outdated_casks
-          @outdated_casks ||= outdated_cask_names
-        end
+      sig { params(name: String, options: Homebrew::Bundle::EntryOptions).returns(T::Boolean) }
+      def self.pin_needed?(name, options)
+        return false if options[:pin] != true || !cask_installed?(name)
 
-        sig { returns(T::Array[String]) }
-        def cask_names
-          @cask_names ||= casks.map(&:to_s)
-        end
+        casks.none? { |cask| cask.to_s == name && cask.pinned? }
+      end
 
-        sig { returns(T::Array[String]) }
-        def outdated_cask_names
-          return [] unless Bundle.cask_installed?
+      sig { returns(T::Array[String]) }
+      def self.installed_casks
+        @installed_casks ||= cask_names
+      end
 
-          casks.reject(&:pinned?)
-               .select { |c| c.outdated?(greedy: false) }
-               .map(&:to_s)
-        end
+      sig { returns(T::Array[String]) }
+      def self.outdated_casks
+        @outdated_casks ||= outdated_cask_names
+      end
 
-        sig { params(cask_name: String).returns(T::Boolean) }
-        def cask_is_outdated_using_greedy?(cask_name)
-          return false unless Bundle.cask_installed?
+      sig { returns(T::Array[String]) }
+      def self.cask_names
+        @cask_names ||= casks.map(&:to_s)
+      end
 
-          cask = casks.find { |installed_cask| installed_cask.to_s == cask_name }
-          return false if cask.nil? || cask.pinned?
+      sig { returns(T::Array[String]) }
+      def self.outdated_cask_names
+        return [] unless Bundle.cask_installed?
 
-          cask.outdated?(greedy: true)
-        end
+        casks.reject(&:pinned?)
+             .select { |c| c.outdated?(greedy: false) }
+             .map(&:to_s)
+      end
 
+      sig { params(cask_name: String).returns(T::Boolean) }
+      def self.cask_is_outdated_using_greedy?(cask_name)
+        return false unless Bundle.cask_installed?
+
+        cask = casks.find { |installed_cask| installed_cask.to_s == cask_name }
+        return false if cask.nil? || cask.pinned?
+
+        cask.outdated?(greedy: true)
+      end
+
+      class << self
         sig { override.params(describe: T::Boolean).returns(String) }
         def dump(describe: false)
           trusted_casks = Homebrew::Trust.trusted_entries(:cask)
@@ -297,7 +339,7 @@ module Homebrew
               nil
             end
             next unless cask
-            next cask.depends_on[:formula] unless recursive
+            next cask.depends_on.formula unless recursive
 
             require "bundle/brew"
             require "formula"
@@ -331,35 +373,6 @@ module Homebrew
 
         private
 
-        sig { params(no_upgrade: T::Boolean, name: String, options: Homebrew::Bundle::EntryOptions).returns(T::Boolean) }
-        def upgrading?(no_upgrade, name, options)
-          return false if no_upgrade || options[:pin] == true
-          return true if cask_upgradable?(name)
-          return false unless options[:greedy]
-
-          cask_is_outdated_using_greedy?(name)
-        end
-
-        sig {
-          params(name: String, full_name: String, options: Homebrew::Bundle::EntryOptions,
-                 verbose: T::Boolean).returns(T::Boolean)
-        }
-        def pin_change_state!(name:, full_name:, options:, verbose:)
-          return true unless pin_needed?(name, options)
-
-          puts "Pinning #{name} cask." if verbose
-          Bundle.brew("pin", "--cask", full_name, verbose:)
-        end
-
-        sig { params(name: String, options: Homebrew::Bundle::EntryOptions, verbose: T::Boolean).returns(T::Boolean) }
-        def postinstall_change_state!(name:, options:, verbose:)
-          postinstall = T.cast(options.fetch(:postinstall, nil), T.nilable(String))
-          return true if postinstall.blank?
-
-          puts "Running postinstall for #{name}: #{postinstall}" if verbose
-          Kernel.system(postinstall) || false
-        end
-
         sig { params(cask_config: ::Cask::Config).returns(String) }
         def explicit_s(cask_config)
           cask_config.explicit.map do |key, value|
@@ -372,18 +385,6 @@ module Homebrew
             "#{key}: \"#{display_value}\""
           end.join(", ")
         end
-      end
-
-      sig { override.params(entries: T::Array[Dsl::Entry]).returns(T::Array[Object]) }
-      def format_checkable(entries)
-        checkable_entries(entries).map { |entry| entry.options.fetch(:full_name, entry.name).to_s.downcase }
-      end
-
-      sig { override.params(cask: Object, no_upgrade: T::Boolean).returns(T::Boolean) }
-      def installed_and_up_to_date?(cask, no_upgrade: false)
-        raise "cask must be a String, got #{cask.class}: #{cask}" unless cask.is_a?(String)
-
-        self.class.cask_installed_and_up_to_date?(cask, no_upgrade:)
       end
     end
   end

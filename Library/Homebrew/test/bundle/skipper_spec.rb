@@ -38,18 +38,26 @@ RSpec.describe Homebrew::Bundle::Skipper do
     context "with an unbottled formula on ARM" do
       let(:entry) { Homebrew::Bundle::Dsl::Entry.new(:brew, "mysql") }
 
-      before do
+      it "returns true" do
         allow(Hardware::CPU).to receive(:arm?).and_return(true)
         allow(Homebrew).to receive(:default_prefix?).and_return(true)
         stub_formula_loader formula("mysql") {
           T.bind(self, T.class_of(Formula))
           url "mysql-1.0"
         }
-      end
 
-      it "returns true" do
         expect(skipper.skip?(entry)).to be true
       end
+    end
+
+    it "skips a cask by its full name without skipping the same token in another tap" do
+      skipper.skipped_entries = { cask: ["org/repo/testball"] }
+      entries = Homebrew::Bundle::Dsl.new(StringIO.new(<<~BREWFILE)).entries
+        cask "org/repo/testball"
+        cask "other/repo/testball"
+      BREWFILE
+
+      expect(entries.map { |entry| skipper.skip?(entry) }).to eq([true, false])
     end
 
     context "with an unlisted cask", :needs_macos do
@@ -141,10 +149,12 @@ RSpec.describe Homebrew::Bundle::Skipper do
     let(:entry) { Homebrew::Bundle::Dsl::Entry.new(:cask, "testball", full_name:) }
 
     it "uses the requested tap when the same token requires macOS in homebrew/cask" do
-      allow(Cask::CaskLoader)
-        .to receive(:load).with("testball").and_return(instance_double(Cask::Cask, supports_linux?: false))
-      allow(Cask::CaskLoader)
-        .to receive(:load).with(full_name).and_return(instance_double(Cask::Cask, supports_linux?: true))
+      allow(Cask::CaskLoader).to receive(:load).with("testball").and_return(
+        instance_double(Cask::Cask, supports_linux?: false),
+      )
+      allow(Cask::CaskLoader).to receive(:load).with(full_name).and_return(
+        instance_double(Cask::Cask, supports_linux?: true),
+      )
 
       expect(skipper.requires_macos?(entry)).to be false
     end

@@ -1,9 +1,9 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "utils/github/actions"
 require "utils/github/api"
 require "utils/output"
-require "cask/ci/runner_matrix/selection"
 
 module Cask
   module CI
@@ -51,6 +51,9 @@ module Cask
 
         check_size!(cask_names.size)
         skip_install ||= labels.include?("ci-skip-install")
+        test_args = []
+        test_args << "--skip-install" if skip_install
+        test_args << "--skip-livecheck" if labels.include?("ci-skip-livecheck")
         audit_exceptions = {
           "ci-skip-homepage"         => %w[homepage_https_availability homepage_domain_age],
           "ci-skip-livecheck"        => LIVECHECK_AUDITS,
@@ -67,41 +70,30 @@ module Cask
           path = CaskLoader.find_cask_in_tap(cask_token, tap).relative_path_from(tap.path)
           testing_cask = tap.core_cask_tap? ? cask_token : "#{tap.name}/#{cask_token}"
 
-          audit_args = ["--online"]
           added = new_cask || added_casks.include?("#{tap.name}/#{cask_token}") ||
                   (tap == default_tap && added_casks.include?(cask_token))
-          audit_args << "--new" if added
 
           cask = CaskLoader.from_tap_path(tap.path/path)
 
           runners = runners(cask:)
-          puts "::warning file=#{path}::No CI runner supports this cask, so it will not be tested." if runners.empty?
-
-          # `macos-15` intermittently fails `signing` on notarized artifacts that other
-          # macOS runners accept, e.g. https://github.com/Homebrew/homebrew-cask/pull/294364,
-          # so skip it there when another macOS runner audits the same URL.
-          macos_urls = runners.reject { |runner| runner.fetch(:symbol) == :linux }.to_h do |runner|
-            tag = ::Utils::Bottles::Tag.new(system: runner.fetch(:symbol).to_sym, arch: runner.fetch(:arch).to_sym)
-            [runner.fetch(:symbol), cask.refresh_for_tag(tag) { cask.url.to_s }]
+          if runners.empty?
+            puts "::warning file=#{GitHub::Actions.escape_property(path.to_s)}::" \
+                 "No CI runner supports this cask, so it will not be tested."
           end
-          skip_sequoia_signing = macos_urls.except(:sequoia).value?(macos_urls[:sequoia])
 
+          skip_sequoia_signing = skip_sequoia_signing?(cask, runners)
           runners.map do |runner|
             runner_audit_exceptions = audit_exceptions.dup
             runner_audit_exceptions << "signing" if skip_sequoia_signing && runner.fetch(:symbol) == :sequoia
-            runner_audit_args = audit_args.dup
+            runner_audit_args = ["--online"]
+            runner_audit_args << "--new" if added
             runner_audit_args << "--except" << runner_audit_exceptions.join(",") if runner_audit_exceptions.any?
 
-            test_bot_args = ["--only-casks"]
-            test_bot_args << "--added-casks=#{testing_cask}" if added
-            test_bot_args << "--skip-install" if skip_install
-            if labels.include?("ci-skip-livecheck")
-              test_bot_args << "--skip-livecheck"
-              runner_audit_exceptions -= LIVECHECK_AUDITS
-            end
+            test_bot_args = ["--only-casks", ("--added-casks=#{testing_cask}" if added), *test_args].compact
+            runner_audit_exceptions -= LIVECHECK_AUDITS if labels.include?("ci-skip-livecheck")
             test_bot_args << "--except=#{runner_audit_exceptions.join(",")}" if runner_audit_exceptions.any?
 
-            runner_output = {
+            {
               name:          "test #{cask_token} (#{runner.fetch(:name)}, #{runner.fetch(:arch)})",
               tap:           tap.name,
               testing_casks: testing_cask,
@@ -115,19 +107,117 @@ module Cask
               fetch_args:    [],
               skip_install:,
               runner:        runner.fetch(:name),
-            }
-            if runner.fetch(:symbol) == :linux
-              runner_output[:container] = {
-                image:   "ghcr.io/homebrew/brew:main",
-                options: "--user=linuxbrew",
-              }
-            end
-
-            runner_output
+              container:     if runner.fetch(:symbol) == :linux
+                               {
+                                 image:   "ghcr.io/homebrew/brew:main",
+                                 options: "--user=linuxbrew",
+                               }
+              end,
+            }.compact
           end
         end
         check_size!(jobs.size)
         jobs
+      end
+
+      sig { params(cask: Cask, runners: T::Array[Runner]).returns(T::Boolean) }
+      def self.skip_sequoia_signing?(cask, runners)
+        # `macos-15` intermittently fails `signing` on notarized artifacts that other
+        # macOS runners accept, e.g. https://github.com/Homebrew/homebrew-cask/pull/294364,
+        # so skip it there when another macOS runner audits the same URL.
+        macos_urls = runners.reject { |runner| runner.fetch(:symbol) == :linux }.to_h do |runner|
+          tag = ::Utils::Bottles::Tag.new(system: runner.fetch(:symbol).to_sym, arch: runner.fetch(:arch).to_sym)
+          [runner.fetch(:symbol), cask.refresh_for_tag(tag) { cask.url.to_s }]
+        end
+        macos_urls.except(:sequoia).value?(macos_urls[:sequoia])
+      end
+      private_class_method :skip_sequoia_signing?
+
+      sig { params(cask: Cask).returns(T::Hash[Runner, Float]) }
+      def self.filter_runners(cask)
+        filtered_runners = T.let({}, T::Hash[Runner, Float])
+        if cask.supports_macos?
+          # Skip macOS if no runner satisfies the cask's min/max macOS requirements.
+          macos_requirements = [cask.depends_on.macos, cask.depends_on.maximum_macos]
+                               .compact
+                               .select(&:version_specified?)
+
+          filtered_runners = if macos_requirements.empty?
+            MACOS_RUNNERS.dup
+          else
+            MACOS_RUNNERS.select do |runner, _|
+              macos_version = MacOSVersion.from_symbol(runner.fetch(:symbol).to_sym)
+              macos_requirements.all? { |requirement| requirement.allows?(macos_version) }
+            end
+          end
+
+          if filtered_runners.any?
+            macos_archs = architectures(cask:, os: :macos)
+            filtered_runners.select! do |runner, _|
+              macos_archs.include?(runner.fetch(:arch))
+            end
+          end
+        end
+
+        if cask.supports_linux?
+          linux_archs = architectures(cask:, os: :linux)
+          filtered_runners.merge!(LINUX_RUNNERS.select do |runner, _|
+            linux_archs.include?(runner.fetch(:arch))
+          end)
+        end
+
+        # A cask that is disabled doesn't need to be tested
+        filtered_runners.reject do |runner, _|
+          tag = ::Utils::Bottles::Tag.new(system: runner.fetch(:symbol).to_sym, arch: runner.fetch(:arch).to_sym)
+          cask.refresh_for_tag(tag) { cask.disabled? }
+        end
+      end
+
+      sig { params(cask: Cask).returns(T::Array[Runner]) }
+      def self.runners(cask:)
+        filtered_runners = filter_runners(cask)
+
+        filtered_macos_found = filtered_runners.keys.any? do |runner|
+          cask.to_hash_with_variations["variations"].key?(runner.fetch(:symbol).to_sym)
+        end
+
+        # If the cask varies on a macOS version, test it on every possible macOS version.
+        return filtered_runners.keys if filtered_macos_found
+
+        macos_runners, linux_runners = filtered_runners.partition do |runner, _|
+          runner.fetch(:symbol) != :linux
+        end
+        selected_runners = macos_runners.any? ? [random_runner(macos_runners.to_h)] : []
+        selected_runners + linux_runners.map(&:first)
+      end
+
+      sig { params(cask: Cask, os: Symbol).returns(T::Array[Symbol]) }
+      def self.architectures(cask:, os:)
+        architectures = T.let([], T::Array[Symbol])
+        [:arm, :intel].each do |arch|
+          tag = ::Utils::Bottles::Tag.new(system: os, arch:)
+          cask.refresh_for_tag(tag) do
+            arches = cask.depends_on.arch
+            if arches.blank?
+              architectures = RUNNERS.keys.map { |r| r.fetch(:arch).to_sym }.uniq.sort
+              next
+            end
+
+            architectures = arches.map { |arch| arch[:type] }
+          end
+        end
+
+        architectures
+      end
+
+      private_class_method :architectures
+
+      sig { params(available_runners: T::Hash[Runner, Float]).returns(Runner) }
+      def self.random_runner(available_runners = MACOS_RUNNERS)
+        max_runner = available_runners.max_by { |(_, weight)| rand ** (1.0 / weight) }
+        raise "unexpected nil max_runner" unless max_runner
+
+        max_runner.first
       end
     end
   end

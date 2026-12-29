@@ -158,6 +158,78 @@ module Homebrew
           # Add variable to detect being inside a `brew bundle exec` environment
           ENV["HOMEBREW_INSIDE_BUNDLE"] = "1"
 
+          sanitise_paths!(command)
+
+          if subcommand == "env"
+            ENV.sort.each do |key, value|
+              # Skip exporting Homebrew internal variables that won't be used by other tools.
+              # Those Homebrew needs have already been set to global constants and/or are exported again later.
+              # Setting these globally can interfere with nested Homebrew invocations/environments.
+              if key.start_with?("HOMEBREW_", "PORTABLE_RUBY_")
+                ENV.delete(key)
+                next
+              end
+
+              # No need to export empty values.
+              next if value.blank?
+
+              # Skip exporting things that were the same in the old environment.
+              old_value = old_env[key]
+              next if old_value == value
+
+              # Look for PATH-like environment variables
+              if key.include?("PATH") && value.match?(PATH_LIKE_ENV_REGEX)
+                old_values = old_value.to_s.split(File::PATH_SEPARATOR)
+                path = PATH.new(value)
+                           .reject do |path_value|
+                  # Exclude existing/old values as they've already been exported.
+                  old_values.include?(path_value)
+                end
+                next if path.blank?
+
+                puts "export #{key}=\"#{Utils::Shell.sh_quote(path.to_s)}:${#{key}:-}\""
+              else
+                puts "export #{key}=\"#{Utils::Shell.sh_quote(value)}\""
+              end
+            end
+            return
+          elsif subcommand == "sh"
+            preferred_path = Utils::Shell.preferred_path(default: "/bin/bash")
+            notice = "This shell uses Homebrew's build environment."
+            ENV["HOMEBREW_FORCE_API_AUTO_UPDATE"] = nil
+            args = [Utils::Shell.shell_with_prompt("brew bundle", preferred_path:, notice:)]
+          end
+
+          require "sandbox" if sandbox_path
+
+          if services
+            require "bundle/brew_services"
+
+            exit_code = T.let(0, Integer)
+            run_services(@dsl.entries) do
+              if sandbox_path
+                begin
+                  Sandbox.run_command(*args, writable_path: sandbox_path, deny_network:)
+                rescue ErrorDuringExecution => e
+                  exit_code = e.exitstatus || 1
+                end
+              else
+                Kernel.system(*args)
+                if (system_exit_code = $CHILD_STATUS&.exitstatus)
+                  exit_code = system_exit_code
+                end
+              end
+            end
+            exit!(exit_code)
+          elsif sandbox_path
+            Sandbox.run_command(*args, writable_path: sandbox_path, deny_network:)
+          else
+            exec(*args)
+          end
+        end
+
+        sig { params(command: String).void }
+        def self.sanitise_paths!(command)
           # Set up `nodenv`, `pyenv` and `rbenv` if present.
           env_formulae = %w[nodenv pyenv rbenv]
           ENV.deps.each do |dep|
@@ -233,80 +305,6 @@ module Homebrew
                            .reject do |path_value|
               path_value.include?("/Homebrew/shims/")
             end.to_s
-          end
-
-          if subcommand == "env"
-            ENV.sort.each do |key, value|
-              # Skip exporting Homebrew internal variables that won't be used by other tools.
-              # Those Homebrew needs have already been set to global constants and/or are exported again later.
-              # Setting these globally can interfere with nested Homebrew invocations/environments.
-              if key.start_with?("HOMEBREW_", "PORTABLE_RUBY_")
-                ENV.delete(key)
-                next
-              end
-
-              # No need to export empty values.
-              next if value.blank?
-
-              # Skip exporting things that were the same in the old environment.
-              old_value = old_env[key]
-              next if old_value == value
-
-              # Look for PATH-like environment variables
-              if key.include?("PATH") && value.match?(PATH_LIKE_ENV_REGEX)
-                old_values = old_value.to_s.split(File::PATH_SEPARATOR)
-                path = PATH.new(value)
-                           .reject do |path_value|
-                  # Exclude existing/old values as they've already been exported.
-                  old_values.include?(path_value)
-                end
-                next if path.blank?
-
-                puts "export #{key}=\"#{Utils::Shell.sh_quote(path.to_s)}:${#{key}:-}\""
-              else
-                puts "export #{key}=\"#{Utils::Shell.sh_quote(value)}\""
-              end
-            end
-            return
-          elsif subcommand == "sh"
-            preferred_path = Utils::Shell.preferred_path(default: "/bin/bash")
-            notice = unless Homebrew::EnvConfig.no_env_hints?
-              <<~EOS
-                Your shell has been configured to use a build environment from your `Brewfile`.
-                This should help you build stuff.
-                Hide these hints with `HOMEBREW_NO_ENV_HINTS=1` (see `man brew`).
-                When done, type `exit`.
-              EOS
-            end
-            ENV["HOMEBREW_FORCE_API_AUTO_UPDATE"] = nil
-            args = [Utils::Shell.shell_with_prompt("brew bundle", preferred_path:, notice:)]
-          end
-
-          require "sandbox" if sandbox_path
-
-          if services
-            require "bundle/brew_services"
-
-            exit_code = T.let(0, Integer)
-            run_services(@dsl.entries) do
-              if sandbox_path
-                begin
-                  Sandbox.run_command(*args, writable_path: sandbox_path, deny_network:)
-                rescue ErrorDuringExecution => e
-                  exit_code = e.exitstatus || 1
-                end
-              else
-                Kernel.system(*args)
-                if (system_exit_code = $CHILD_STATUS&.exitstatus)
-                  exit_code = system_exit_code
-                end
-              end
-            end
-            exit!(exit_code)
-          elsif sandbox_path
-            Sandbox.run_command(*args, writable_path: sandbox_path, deny_network:)
-          else
-            exec(*args)
           end
         end
 

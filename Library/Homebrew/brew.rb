@@ -19,7 +19,7 @@ if $PROGRAM_NAME != __FILE__ && !$PROGRAM_NAME.end_with?("/bin/ruby-prof")
   raise "#{__FILE__} must not be loaded via `require`."
 end
 
-std_trap = trap("INT") { exit! 130 } # no backtrace thanks
+std_trap = trap("INT") { exit! 130 } # exit without a backtrace
 
 require_relative "global"
 require "utils/output"
@@ -202,8 +202,8 @@ rescue Exception => e # rubocop:disable Lint/RescueException
      (fetch_head = HOMEBREW_REPOSITORY/".git/FETCH_HEAD") &&
      (!fetch_head.exist? || (fetch_head.mtime.to_date < Date.today))
     $stderr.puts Utils::Output.issue_reporting_message || <<~EOS
-      #{Tty.bold}You have disabled automatic updates and have not updated today.
-      Do not report this issue until you've run `brew update` and tried again.#{Tty.reset}
+      #{Tty.bold}Automatic updates are off and you have not updated today.
+      Run `brew update` and try again before reporting this issue.#{Tty.reset}
     EOS
   else
     destination = (e.source_tap if method_deprecated_error) || Utils::Backtrace.tap_for_error(e)

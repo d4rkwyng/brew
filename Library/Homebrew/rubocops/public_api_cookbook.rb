@@ -18,7 +18,7 @@ module RuboCop
                                    "`FORMULA_COOKBOOK_METHODS`: %<methods>s."
         MISSING_CASK_LIST_MSG = "Method `%<method>s` is annotated with `@api public` in `%<file>s` but is " \
                                 "missing from `CASK_COOKBOOK_METHODS`."
-        MISSING_SERVICE_LIST_MSG = "Method `%<method>s` is annotated with `@api public` in `service.rb` but is " \
+        MISSING_SERVICE_LIST_MSG = "Method `%<method>s` is annotated with `@api public` in `%<file>s` but is " \
                                    "missing from the Formula Cookbook's \"Service block methods\" table."
         MISMATCHED_SERVICE_LIST_MSG = "`SERVICE_COOKBOOK_METHODS` is out of sync with the Formula Cookbook's " \
                                       "\"Service block methods\" table: %<diff>s."
@@ -97,7 +97,7 @@ module RuboCop
                                  "Cask Cookbook", relative_path, api_public_targets)
           check_service_methods(relative_path, api_public_targets)
 
-          return unless %w[cask/dsl.rb cask/cask.rb cask/dsl/version.rb].include?(relative_path)
+          return unless ApiAnnotationHelper::CASK_API_FILES.include?(relative_path)
 
           cookbook_methods = ApiAnnotationHelper::CASK_COOKBOOK_METHODS.keys.to_set
 
@@ -137,7 +137,7 @@ module RuboCop
 
           method_names = relevant_methods.keys.to_set
 
-          processed_source.ast&.each_descendant(:def, :defs, :send) do |node|
+          processed_source.ast&.each_descendant(:any_def, :send) do |node|
             method_name = case node.type
             when :def, :defs
               node.method_name.to_s
@@ -190,22 +190,22 @@ module RuboCop
                       message: format(MISMATCHED_SERVICE_LIST_MSG, diff: diff.join("; ")))
         end
 
-        # Cross-check `service.rb`'s `@api public` annotations against the
+        # Cross-check the service DSL's `@api public` annotations against the
         # "Service block methods" table: every documented method must be
         # `@api public` and every `@api public` method must be documented.
         sig { params(relative_path: String, api_public_targets: T::Set[Integer]).void }
         def check_service_methods(relative_path, api_public_targets)
-          return if relative_path != "service.rb"
+          return if relative_path != "service.rb" && !relative_path.start_with?("service/")
 
           documented = ApiAnnotationHelper::SERVICE_COOKBOOK_METHODS
-          processed_source.ast&.each_descendant(:def, :defs) do |node|
+          processed_source.ast&.each_descendant(:any_def) do |node|
             method_name = node.method_name.to_s
             annotated = api_public_targets.include?(node.loc.line)
 
             if documented.include?(method_name) && !annotated
               add_offense(node, message: format(MSG, method: method_name, cookbook: "Formula Cookbook"))
             elsif annotated && !documented.include?(method_name)
-              add_offense(node, message: format(MISSING_SERVICE_LIST_MSG, method: method_name))
+              add_offense(node, message: format(MISSING_SERVICE_LIST_MSG, method: method_name, file: relative_path))
             end
           end
         end
@@ -223,7 +223,7 @@ module RuboCop
 
           rest = lines[(start + 1)..] || []
           finish = rest.index { |line| line.start_with?("#") } || rest.length
-          rest[0, finish].filter_map { |line| line[/\A\|\s*`([^`]+)`/, 1] }.to_set
+          rest.first(finish).filter_map { |line| line[/\A\|\s*`([^`]+)`/, 1] }.to_set
         end
       end
     end

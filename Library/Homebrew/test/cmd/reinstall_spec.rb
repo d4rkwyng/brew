@@ -80,6 +80,25 @@ RSpec.describe Homebrew::Cmd::Reinstall do
       expect(Cask::Reinstall).not_to receive(:reinstall_casks)
       expect { cmd.run }
         .to output(/local-caffeine is pinned\. You must unpin it to reinstall\./).to_stderr
+      expect(Homebrew).to have_failed
+    end
+  end
+
+  context "with a pinned formula" do
+    sig { returns(Homebrew::Cmd::Reinstall) }
+    subject(:cmd) { described_class.new(["testball"]) }
+
+    before do
+      queue
+      formula = prefetch_formula("testball")
+      allow(formula).to receive(:pinned?).and_return(true)
+      stub_reinstall_contexts(cmd, formula)
+    end
+
+    it "fails without reinstalling the formula", :aggregate_failures do
+      expect(Homebrew::Reinstall).not_to receive(:reinstall_formula)
+      expect { cmd.run }.to output(/testball is pinned\. You must unpin it to reinstall\./).to_stderr
+      expect(Homebrew).to have_failed
     end
   end
 
@@ -258,5 +277,14 @@ RSpec.describe Homebrew::Cmd::Reinstall do
         .to output(/Reinstalling #{formula_name}/).to_stdout.and output(/✔︎.*/m).to_stderr.and be_a_success
       expect(formula_bin).to exist
     end
+  end
+
+  it "uses the prefetched installers for a mixed reinstall" do
+    expect(Cask::Reinstall).to receive(:reinstall_casks)
+      .with(cask, hash_including(skip_prefetch: true, cask_installers: []))
+      .and_return([])
+    fetched = Homebrew::Install::FetchResult.new(formula_installers: [], dependent_formula_installers: [],
+                                                 cask_installers: [])
+    described_class.new(["foo"]).reinstall_casks([cask], fetched)
   end
 end

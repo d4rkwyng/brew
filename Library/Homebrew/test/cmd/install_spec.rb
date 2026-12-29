@@ -52,7 +52,7 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
 
         expect do
           flags.each { |flag| described_class.new([flag, "testball"]).check_build_flags([test_formula]) }
-        end.to output("Warning: building from source is not supported!\n" * flags.length).to_stderr
+        end.to output("Warning: building from source is not supported.\n" * flags.length).to_stderr
            .and change(Homebrew::Diagnostic, :support_tiers).from([]).to([3, 3, 3])
       end
     end
@@ -555,18 +555,14 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
       expect(Homebrew::Trust.trust_file).not_to exist
     end
 
-    context "for a trusted tap without adding an item to the trust store" do
-      before do
-        Homebrew::Trust.trust!(:tap, tap)
-        allow(Homebrew::Install).to receive(:perform_preinstall_checks_once)
-        allow(Homebrew::Cleanup).to receive(:periodic_clean!)
-      end
+    it "prints the full plan for a trusted tap without adding an item to the trust store", :aggregate_failures do
+      Homebrew::Trust.trust!(:tap, tap)
+      allow(Homebrew::Install).to receive(:perform_preinstall_checks_once)
+      allow(Homebrew::Cleanup).to receive(:periodic_clean!)
 
-      it "prints the full plan", :aggregate_failures do
-        expect { described_class.new(["--formula", "-n", name, "--with-extra"]).run }
-          .to output(/#{name} 1\.0/).to_stdout
-        expect(Homebrew::Trust.trusted_entries(:formula)).to be_empty
-      end
+      expect { described_class.new(["--formula", "-n", name, "--with-extra"]).run }
+        .to output(/#{name} 1\.0/).to_stdout
+      expect(Homebrew::Trust.trusted_entries(:formula)).to be_empty
     end
   end
 
@@ -693,6 +689,178 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
     expect(Homebrew::Search).not_to receive(:search_names)
 
     cmd.report_missing_package("user/repo/missing", FormulaOrCaskUnavailableError.new("user/repo/missing"))
+  end
+
+  context "with a misspelt name that core packages and ones in an untrusted tap resemble" do
+    let!(:cmd) { described_class.new(["testbell"]) }
+
+    before do
+      ENV["HOMEBREW_NO_COLOR"] = "1"
+      cask = Cask::Cask.new("testbelt")
+      allow(cask).to receive_messages(deprecated?: false, disabled?: false, incompatible?: false,
+                                      supports_linux?: true)
+      allow(Homebrew::MissingFormula).to receive(:reason).and_return(nil)
+      allow(Formula).to receive_messages(full_names: %w[testball foo/bar/testball], alias_full_names: [])
+      allow(Formulary).to receive(:factory).with("foo/bar/testball").and_raise(Homebrew::UntrustedTapError)
+      allow(Formulary).to receive(:factory).with("testball")
+                                           .and_return(formula("testball", url: "https://brew.sh/testball-1.0.tar.gz"))
+      allow(Tap).to receive(:flat_map).and_return(%w[testbelt foo/bar/testbelt])
+      allow(Cask::CaskLoader).to receive(:load).with("foo/bar/testbelt").and_raise(Homebrew::UntrustedTapError)
+      allow(Cask::CaskLoader).to receive(:load).with("testbelt", any_args).and_return(cask)
+    end
+
+    it "suggests only the ones it can load" do
+      expect { cmd.report_missing_package("testbell", FormulaOrCaskUnavailableError.new("testbell")) }
+        .to output(<<~EOS).to_stdout
+          ==> Searching for similarly named formulae and casks...
+          ==> Formulae
+          testball
+
+          To install testball, run:
+            brew install testball
+
+          ==> Casks
+          testbelt
+
+          To install testbelt, run:
+            brew install --cask testbelt
+        EOS
+    end
+  end
+
+  context "with a misspelt name that packages in a trusted tap resemble" do
+    let!(:cmd) { described_class.new(["testbell"]) }
+
+    before do
+      ENV["HOMEBREW_NO_COLOR"] = "1"
+      tap = Tap.fetch("foo/bar")
+      casks = [Cask::Cask.new("testbelt"), Cask::Cask.new("testbelt", tap:)]
+      casks.each do |cask|
+        allow(cask).to receive_messages(deprecated?: false, disabled?: false, incompatible?: false,
+                                        supports_linux?: true)
+      end
+      allow(Homebrew::MissingFormula).to receive(:reason).and_return(nil)
+      allow(Formula).to receive_messages(full_names: ["foo/bar/testball"], alias_full_names: ["testball"])
+      allow(Formulary).to receive(:factory).with("foo/bar/testball")
+                                           .and_return(formula("testball", tap:, url: "https://brew.sh/testball-1.0.tar.gz"))
+      allow(Formulary).to receive(:factory).with("testball")
+                                           .and_return(formula("testball-cli", url: "https://brew.sh/testball-1.0.tar.gz"))
+      allow(Tap).to receive(:flat_map).and_return(%w[testbelt foo/bar/testbelt])
+      allow(Cask::CaskLoader).to receive(:load).with("testbelt", any_args).and_return(casks.first)
+      allow(Cask::CaskLoader).to receive(:load).with("foo/bar/testbelt").and_return(casks.last)
+    end
+
+    it "lists the core alias and cask of the same name first and suggests them" do
+      expect { cmd.report_missing_package("testbell", FormulaOrCaskUnavailableError.new("testbell")) }
+        .to output(<<~EOS).to_stdout
+          ==> Searching for similarly named formulae and casks...
+          ==> Formulae
+          testball
+          foo/bar/testball
+
+          To install testball, run:
+            brew install testball
+
+          ==> Casks
+          testbelt
+          foo/bar/testbelt
+
+          To install testbelt, run:
+            brew install --cask testbelt
+        EOS
+    end
+
+    it "suggests the ones in the tap when core has none" do
+      allow(Formula).to receive(:alias_full_names).and_return([])
+      allow(Tap).to receive(:flat_map).and_return(["foo/bar/testbelt"])
+
+      expect { cmd.report_missing_package("testbell", FormulaOrCaskUnavailableError.new("testbell")) }
+        .to output(<<~EOS).to_stdout
+          ==> Searching for similarly named formulae and casks...
+          ==> Formulae
+          foo/bar/testball
+
+          To install foo/bar/testball, run:
+            brew install foo/bar/testball
+
+          ==> Casks
+          foo/bar/testbelt
+
+          To install foo/bar/testbelt, run:
+            brew install --cask foo/bar/testbelt
+        EOS
+    end
+  end
+
+  context "with a misspelt name that a formula with a status label resembles, in a terminal" do
+    let!(:cmd) { described_class.new(["testbell"]) }
+    let(:testball) { formula("testball", url: "https://brew.sh/testball-1.0.tar.gz") }
+    let(:testbelt) { Cask::Cask.new("testbelt") }
+
+    before do
+      allow(Tty).to receive(:width).and_return(80)
+      allow_any_instance_of(StringIO).to receive(:tty?).and_return(true)
+      allow(Homebrew::MissingFormula).to receive(:reason).and_return(nil)
+      allow(Formula).to receive_messages(full_names: ["testball"], alias_full_names: [])
+      allow(Formulary).to receive(:factory).with("testball").and_return(testball)
+      allow(Formulary).to receive(:factory).with("testbull")
+                                           .and_return(formula("testbull", url: "https://brew.sh/testbull-1.0.tar.gz"))
+      allow(Tap).to receive(:flat_map).and_return([])
+      allow(Cask::CaskLoader).to receive(:load).with("testbelt", any_args).and_return(testbelt)
+    end
+
+    it "lists a deprecated formula without suggesting it" do
+      ENV["HOMEBREW_NO_COLOR"] = "1"
+      allow(testball).to receive(:deprecated?).and_return(true)
+
+      expect { cmd.report_missing_package("testbell", FormulaOrCaskUnavailableError.new("testbell")) }
+        .to output(<<~EOS).to_stdout
+          ==> Searching for similarly named formulae and casks...
+          ==> Formulae
+          testball (deprecated)
+        EOS
+    end
+
+    it "lists a styled installed formula without suggesting it" do
+      ENV["HOMEBREW_COLOR"] = "1"
+      allow(testball).to receive(:any_version_installed?).and_return(true)
+
+      expect { cmd.report_missing_package("testbell", FormulaOrCaskUnavailableError.new("testbell")) }
+        .not_to output(a_string_including("To install")).to_stdout
+    end
+
+    it "suggests nothing when the first formula cannot run here" do
+      ENV["HOMEBREW_NO_COLOR"] = "1"
+      allow(testball).to receive(:incompatible?).and_return(true)
+      allow(Formula).to receive(:full_names).and_return(%w[testball testbull])
+
+      expect { cmd.report_missing_package("testb", FormulaOrCaskUnavailableError.new("testb")) }
+        .to output(<<~EOS).to_stdout
+          ==> Searching for similarly named formulae and casks...
+          ==> Formulae
+          testball (incompatible)                  testbull
+        EOS
+    end
+
+    it "lists a disabled cask without suggesting it" do
+      ENV["HOMEBREW_NO_COLOR"] = "1"
+      allow(testbelt).to receive_messages(deprecated?: false, disabled?: true, incompatible?: false,
+                                          supports_linux?: true)
+      allow(Tap).to receive(:flat_map).and_return(["testbelt"])
+
+      expect { cmd.report_missing_package("testbell", FormulaOrCaskUnavailableError.new("testbell")) }
+        .to output(<<~EOS).to_stdout
+          ==> Searching for similarly named formulae and casks...
+          ==> Formulae
+          testball
+
+          To install testball, run:
+            brew install testball
+
+          ==> Casks
+          testbelt (disabled)
+        EOS
+    end
   end
 
   def stub_install_cleanup
@@ -1004,16 +1172,6 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
   context "when installing HEAD" do
     let(:formula_name) { "testball1" }
 
-    let(:testball1_prefix) { HOMEBREW_CELLAR/"testball1/HEAD-d5eb689" }
-
-    let(:env) do
-      {
-        "HOMEBREW_DOWNLOAD_CONCURRENCY" => "1",
-        "HOMEBREW_NO_INSTALL_FROM_API"  => "1",
-        "HOMEBREW_TEST_GENERIC_OS"      => "1",
-      }
-    end
-
     before do
       repo_path = HOMEBREW_CACHE/"repo"
       (repo_path/"bin").mkpath
@@ -1040,9 +1198,16 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
     end
 
     it "installs a HEAD Formula", :aggregate_failures, :integration_test do
+      testball1_prefix = HOMEBREW_CELLAR/"testball1/HEAD-d5eb689"
+      env = {
+        "HOMEBREW_DOWNLOAD_CONCURRENCY" => "1",
+        "HOMEBREW_NO_INSTALL_FROM_API"  => "1",
+        "HOMEBREW_TEST_GENERIC_OS"      => "1",
+      }
       expect { brew "install", "-y", formula_name, "--HEAD", env }
-        .to output(/#{Regexp.escape(testball1_prefix)}/o).to_stdout
-        .and output(/Cloning into/).to_stderr.and be_a_success
+        .to output(/#{Regexp.escape(testball1_prefix.to_s)}/o).to_stdout
+        .and output(/Cloning into/).to_stderr
+        .and be_a_success
       expect(testball1_prefix/"foo/test").not_to be_a_file
       expect(testball1_prefix/"bin/something.bin").to be_a_file
     end
@@ -1121,8 +1286,9 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
         InstallHelper.stub_cask_installation(cask)
         stub_cask_bundle_version(cask.config.appdir/"MyFancyApp.app", short_version: app_version)
 
-        expect { described_class.new(["--yes", "--cask", cask.token]).run }
-          .to change(cask, :installed_version).from("2.57").to("2.61")
+        expect { described_class.new(["--yes", "--cask", cask.token]).run }.to change(cask, :installed_version)
+          .from("2.57")
+          .to("2.61")
       end
     end
 
@@ -1152,22 +1318,18 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
     end
 
     test_each([false, true].product([false, true])) do |on_request, outdated|
-      context "with on_request=#{on_request} and outdated=#{outdated}" do
-        before do
-          directory = outdated ? "outdated/" : ""
-          cask = Cask::CaskLoader.from_path(cask_path("#{directory}local-caffeine"))
-          InstallHelper.stub_cask_installation(cask)
-          tab = cask.tab
-          tab.installed_on_request = on_request
-          tab.write
-        end
+      it "preserves a cask's on_request: #{on_request} when outdated: #{outdated}" do
+        directory = outdated ? "outdated/" : ""
+        cask = Cask::CaskLoader.from_path(cask_path("#{directory}local-caffeine"))
+        InstallHelper.stub_cask_installation(cask)
+        tab = cask.tab
+        tab.installed_on_request = on_request
+        tab.write
 
-        it "preserves the cask's on_request value" do
-          described_class.new(["--yes", "--cask", "--as-dependency", "local-caffeine"]).run
+        described_class.new(["--yes", "--cask", "--as-dependency", "local-caffeine"]).run
 
-          Cask::Tab.clear_cache
-          expect(Cask::CaskLoader.load("local-caffeine").tab.installed_on_request).to eq(on_request)
-        end
+        Cask::Tab.clear_cache
+        expect(Cask::CaskLoader.load("local-caffeine").tab.installed_on_request).to eq(on_request)
       end
     end
   end
@@ -1202,5 +1364,11 @@ RSpec.describe Homebrew::Cmd::InstallCmd do
         expect(Tab.for_keg(installed_formula.prefix).installed_on_request).to eq(expected)
       end
     end
+  end
+
+  it "does not plan any cask downloads for a dry run", :cask do
+    cmd = described_class.new(["--dry-run", "--cask", "basic-cask"])
+    allow(Homebrew::Install).to receive(:print_dry_run_casks)
+    expect(cmd.plan_cask_installation([Cask::CaskLoader.load("basic-cask")])).to eq([[], [], [], []])
   end
 end

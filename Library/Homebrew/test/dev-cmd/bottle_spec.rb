@@ -97,7 +97,6 @@ RSpec.describe Homebrew::DevCmd::Bottle do
       allow(Utils::Bottles).to receive(:built_as?).with(test_formula).and_return(true)
 
       allow(Keg).to receive(:new).with(test_formula.prefix).and_return(keg)
-      allow(keg).to receive(:lock).and_yield
       allow(keg).to receive(:delete_pyc_files!).and_raise("placeholdering failed")
       allow(keg).to receive(:replace_placeholders_with_locations).and_raise("restoration ran")
     end
@@ -105,7 +104,7 @@ RSpec.describe Homebrew::DevCmd::Bottle do
     it "does not restore locations when placeholdering fails" do
       expect do
         bottle.bottle_keg(test_formula, keg, tap, Pathname.pwd/"testball.tar.gz", Pathname.pwd/"testball.tar",
-                          padded: false)
+                          padded: false, runtime_names: [test_formula.name])
       end.to raise_error(RuntimeError, "placeholdering failed")
     end
   end
@@ -148,7 +147,7 @@ RSpec.describe Homebrew::DevCmd::Bottle do
 
     def expect_bottle(*args)
       stderr = if !Sandbox.available?
-        "Warning: Sandbox unavailable: processing downloaded files without sandboxing!\n"
+        "Warning: Sandbox unavailable: processing downloaded files without sandboxing.\n"
       elsif Sandbox.nested_sandbox?
         "Warning: Processing downloaded files without Homebrew's sandbox; relying on the outer sandbox.\n"
       elsif OS.linux? && (abi = Sandbox::Landlock.abi_version) && abi < 10
@@ -176,7 +175,7 @@ RSpec.describe Homebrew::DevCmd::Bottle do
       FileUtils.rm_f Dir.glob("testball--0.1*.bottle.json")
     end
 
-    it "records the changed and relocated files", :aggregate_failures do
+    it "records the changed and relocated files", :aggregate_failures, :uses_sandbox do
       expect_bottle
       expect(HOMEBREW_CELLAR/"testball-bottle.tar").not_to exist
       expect(bottle_tag.fetch("tab")).to include({
@@ -187,7 +186,7 @@ RSpec.describe Homebrew::DevCmd::Bottle do
       })
     end
 
-    it "limits binary relocation diagnostics", :aggregate_failures do
+    it "limits binary relocation diagnostics", :aggregate_failures, :uses_sandbox do
       expect_bottle
       expect(diagnostics.size).to eq(Homebrew::DevCmd::Bottle::MAXIMUM_STRING_MATCHES)
       expect(diagnostics).to include(
@@ -261,6 +260,11 @@ RSpec.describe Homebrew::DevCmd::Bottle do
       merge_bottles
 
       expect([all_bottle.read, target.read]).to eq(["bottle", "original"])
+    end
+
+    it "prints the platform checksum of a single bottle by default" do
+      expect { described_class.new(["--merge", (directory/"testball--1.0.arm64_tahoe.bottle.json").to_s]).run }
+        .to output(/arm64_tahoe:.*#{"a" * 64}/).to_stdout_from_any_process
     end
   end
 
@@ -945,5 +949,17 @@ RSpec.describe Homebrew::DevCmd::Bottle do
         )
       end
     end
+  end
+
+  it "uses a zero rebuild when requested" do
+    cmd = described_class.new(["--no-rebuild", "testball"])
+    expect(cmd.bottle_rebuild(formula("testball", url: "https://brew.sh/test-1.0.tar.gz"))).to eq(0)
+  end
+
+  it "keeps the default cellar for bottles with a padded prefix" do
+    cmd = described_class.new(["testball"])
+    tag = Utils::Bottles.tag
+    expect(cmd.bottle_cellar(tag, "local", relocatable: false, skip_relocation: false, padded: true))
+      .to eq(tag.default_cellar)
   end
 end

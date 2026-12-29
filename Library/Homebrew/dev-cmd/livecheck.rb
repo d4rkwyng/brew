@@ -65,8 +65,8 @@ module Homebrew
         end
 
         formulae_and_casks_to_check = Homebrew::API.with_no_api_env do
-          if args.tap
-            tap = Tap.fetch(args.tap)
+          if (tap_name = args.tap)
+            tap = Tap.fetch(tap_name)
             formula_files = args.cask? ? [] : tap.formula_files
             cask_files = args.formula? ? [] : tap.cask_files
             formula_files.map { |path| Formulary.from_path(path) } +
@@ -80,19 +80,8 @@ module Homebrew
           elsif File.exist?(watchlist_path)
             begin
               # This removes blank lines, comment lines, and trailing comments
-              names = Pathname.new(watchlist_path)
-                              .read
-                              .lines
-                              .filter_map do |line|
-                                comment_index = line.index("#")
-                                next if comment_index&.zero?
-
-                                line = line[0...comment_index] if comment_index
-                                line&.strip.presence
-                              end
-
-              named_args = CLI::NamedArgs.new(*names, parent: args)
-              named_args.to_formulae_and_casks(ignore_unavailable: true)
+              names = File.foreach(watchlist_path).filter_map { |line| line.partition("#").first.strip.presence }
+              CLI::NamedArgs.new(*names, parent: args).to_formulae_and_casks(ignore_unavailable: true)
             rescue Errno::ENOENT => e
               odie e
             end

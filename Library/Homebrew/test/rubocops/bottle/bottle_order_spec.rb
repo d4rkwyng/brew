@@ -3,9 +3,7 @@
 
 require "rubocops/bottle"
 
-RSpec.describe RuboCop::Cop::FormulaAudit::BottleOrder do
-  subject(:cop) { described_class.new }
-
+RSpec.describe RuboCop::Cop::FormulaAudit::BottleOrder, :config do
   it "reports no offenses for `bottle :unneeded`" do
     expect_no_offenses(<<~RUBY)
       class Foo < Formula
@@ -116,13 +114,26 @@ RSpec.describe RuboCop::Cop::FormulaAudit::BottleOrder do
     RUBY
   end
 
+  it "reports no offenses for a `sha256` without a tag above an arm bottle" do
+    expect_no_offenses(<<~RUBY)
+      class Foo < Formula
+        url "https://brew.sh/foo-1.0.tgz"
+
+        bottle do
+          sha256 "faceb00c"
+          sha256 arm64_big_sur: "aaaaaaaa"
+        end
+      end
+    RUBY
+  end
+
   it "reports and corrects arm bottles below intel bottles" do
     expect_offense(<<~RUBY)
       class Foo < Formula
         url "https://brew.sh/foo-1.0.tgz"
 
         bottle do
-        ^^^^^^^^^ FormulaAudit/BottleOrder: ARM bottles should be listed before Intel bottles
+        ^^^^^^^^^ ARM bottles should be listed before Intel bottles
           rebuild 4
           sha256 big_sur: "faceb00c"
           sha256 monterey: "deadbeef"
@@ -151,7 +162,7 @@ RSpec.describe RuboCop::Cop::FormulaAudit::BottleOrder do
         url "https://brew.sh/foo-1.0.tgz"
 
         bottle do
-        ^^^^^^^^^ FormulaAudit/BottleOrder: ARM bottles should be listed before Intel bottles
+        ^^^^^^^^^ ARM bottles should be listed before Intel bottles
           rebuild 4
           manifest_sha256 "cafebabe"
           sha256 big_sur: "faceb00c"
@@ -180,7 +191,7 @@ RSpec.describe RuboCop::Cop::FormulaAudit::BottleOrder do
         url "https://brew.sh/foo-1.0.tgz"
 
         bottle do
-        ^^^^^^^^^ FormulaAudit/BottleOrder: ARM bottles should be listed before Intel bottles
+        ^^^^^^^^^ ARM bottles should be listed before Intel bottles
           rebuild 4
           sha256 big_sur: "faceb00c"
           sha256 arm64_monterey: "aaaaaaaa"
@@ -211,7 +222,7 @@ RSpec.describe RuboCop::Cop::FormulaAudit::BottleOrder do
         url "https://brew.sh/foo-1.0.tgz"
 
         bottle do
-        ^^^^^^^^^ FormulaAudit/BottleOrder: ARM bottles should be listed before Intel bottles
+        ^^^^^^^^^ ARM bottles should be listed before Intel bottles
           rebuild 4
           sha256 cellar: "/usr/local/Cellar",  big_sur:        "faceb00c"
           sha256                               monterey:       "deadbeef"
@@ -242,7 +253,7 @@ RSpec.describe RuboCop::Cop::FormulaAudit::BottleOrder do
         url "https://brew.sh/foo-1.0.tgz"
 
         bottle do
-        ^^^^^^^^^ FormulaAudit/BottleOrder: ARM bottles should be listed before Intel bottles
+        ^^^^^^^^^ ARM bottles should be listed before Intel bottles
           cellar :any
           sha256 "faceb00c" => :big_sur
           sha256 "aaaaaaaa" => :arm64_big_sur

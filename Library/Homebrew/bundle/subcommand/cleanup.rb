@@ -41,30 +41,7 @@ module Homebrew
                               "to the `Brewfile` values."
           switch "--all",
                  description: "Clean up all supported dependencies."
-          switch "--formula", "--formulae", "--brews",
-                 description: "Clean up Homebrew formula dependencies."
-          switch "--no-formula", "--no-formulae", "--no-brews",
-                 description: "Clean up without Homebrew formula dependencies. " \
-                              "Enabled by default if `$HOMEBREW_BUNDLE_CLEANUP_NO_BREW` is set."
-          switch "--no-cleanup-brew",
-                 description: "Clean up without Homebrew formula dependencies.",
-                 env:         :bundle_cleanup_no_brew
-          switch "--cask", "--casks",
-                 description: "Clean up Homebrew cask dependencies."
-          switch "--no-cask", "--no-casks",
-                 description: "Clean up without Homebrew cask dependencies. " \
-                              "Enabled by default if `$HOMEBREW_BUNDLE_CLEANUP_NO_CASK` is set."
-          switch "--no-cleanup-cask",
-                 description: "Clean up without Homebrew cask dependencies.",
-                 env:         :bundle_cleanup_no_cask
-          switch "--tap", "--taps",
-                 description: "Clean up Homebrew tap dependencies."
-          switch "--no-tap", "--no-taps",
-                 description: "Clean up without Homebrew tap dependencies. " \
-                              "Enabled by default if `$HOMEBREW_BUNDLE_CLEANUP_NO_TAP` is set."
-          switch "--no-cleanup-tap",
-                 description: "Clean up without Homebrew tap dependencies.",
-                 env:         :bundle_cleanup_no_tap
+          SubcommandContext.add_core_type_switches(self, "cleanup")
           Homebrew::Bundle.extensions.select(&:cleanup_supported?).each do |extension|
             env = "HOMEBREW_#{extension.cleanup_disable_env.to_s.upcase}"
             switch "--#{extension.flag}",
@@ -119,6 +96,27 @@ module Homebrew
           Homebrew::Bundle.extensions.each(&:reset!)
         end
 
+        sig { params(global: T::Boolean, file: T.nilable(String), dsl: T.nilable(Homebrew::Bundle::Dsl)).void }
+        def self.read_dsl_from_brewfile!(global: false, file: nil, dsl: nil)
+          resolved_dsl = if dsl
+            dsl
+          else
+            require "bundle/brewfile"
+            Homebrew::Bundle::Brewfile.read(global:, file:)
+          end
+          @dsl = T.let(resolved_dsl, T.nilable(Homebrew::Bundle::Dsl))
+        end
+
+        sig { returns(T.nilable(Homebrew::Bundle::Dsl)) }
+        def self.dsl
+          T.let(@dsl, T.nilable(Homebrew::Bundle::Dsl))
+        end
+
+        sig { params(cmd: T.any(Pathname, String), args: String).returns(String) }
+        def self.system_output_no_stderr(cmd, *args)
+          Utils.safe_popen_read(cmd, args:, err: File::NULL)
+        end
+
         sig {
           params(global: T::Boolean, file: T.nilable(String), force: T::Boolean, zap: T::Boolean,
                  dsl: T.nilable(Homebrew::Bundle::Dsl), formulae: T::Boolean, casks: T::Boolean, taps: T::Boolean,
@@ -134,31 +132,18 @@ module Homebrew
           extension_types = Homebrew::Bundle.extensions.select(&:cleanup_supported?).to_h do |extension|
             [extension.type, true]
           end.merge(extension_types)
-          casks = if casks
-            casks_to_uninstall(global:, file:)
-          else
-            []
-          end
-          formulae = if formulae
-            formulae_to_uninstall(global:, file:)
-          else
-            []
-          end
-          taps = if taps
-            taps_to_untap(global:, file:)
-          else
-            []
-          end
+          casks = casks ? casks_to_uninstall(global:, file:) : []
+          formulae = formulae ? formulae_to_uninstall(global:, file:) : []
+          taps = taps ? taps_to_untap(global:, file:) : []
+          dsl = @dsl
+          raise ArgumentError, "dsl is unset!" unless dsl
+
           cleanup_extensions = Homebrew::Bundle.extensions.select(&:cleanup_supported?).filter_map do |extension|
             next unless extension_types.fetch(extension.type, false)
-            raise ArgumentError, "dsl is unset!" unless @dsl
 
-            [extension, extension.cleanup_items(@dsl.entries)]
+            [extension, extension.cleanup_items(dsl.entries)]
           end
           if force
-            dsl = @dsl
-            raise ArgumentError, "dsl is unset!" unless dsl
-
             Homebrew::Trust.replace!(Homebrew::Bundle::Trust.entries(dsl.entries))
 
             # Protect Brewfile formulae from autoremove during uninstall and cleanup.
@@ -229,35 +214,27 @@ module Homebrew
             end
 
             would_cleanup = Cleanup.printed_dry_run_output?(Cleanup.dry_run_output(quiet: true))
-            would_change = would_uninstall || would_cleanup
+            return if !would_uninstall && !would_cleanup
+
+            untrusted, trusted = Homebrew::Trust.replacement_changes(Homebrew::Bundle::Trust.entries(dsl.entries))
+            { "untrust" => untrusted, "trust" => trusted }.each do |action, entries|
+              entries.group_by(&:first).each do |type, typed_entries|
+                puts "Would #{action} #{Utils.pluralize(type.to_s, 2)}:"
+                puts Formatter.columns typed_entries.map(&:last)
+              end
+            end
 
             # `Ask.confirm?` only prints a prompt on a TTY; when it does, don't
             # also tell the user to rerun with `--force`.
-            if ask && would_change && Homebrew::Ask.confirm?(action: "cleanup")
-              cleanup(global:, file:, force: true, zap:, dsl: @dsl, formulae: cleanup_formulae, casks: cleanup_casks,
+            if ask && Homebrew::Ask.confirm?(action: "cleanup")
+              cleanup(global:, file:, force: true, zap:, dsl:, formulae: cleanup_formulae, casks: cleanup_casks,
                       taps: cleanup_taps, extension_types:)
               return
             end
 
-            puts "Run `brew bundle cleanup --force` to make these changes." if would_change
+            puts "Run `brew bundle cleanup --force` with the same options to make these changes."
             exit 1 if would_uninstall
           end
-        end
-
-        sig { params(global: T::Boolean, file: T.nilable(String), dsl: T.nilable(Homebrew::Bundle::Dsl)).void }
-        def self.read_dsl_from_brewfile!(global: false, file: nil, dsl: nil)
-          resolved_dsl = if dsl
-            dsl
-          else
-            require "bundle/brewfile"
-            Homebrew::Bundle::Brewfile.read(global:, file:)
-          end
-          @dsl = T.let(resolved_dsl, T.nilable(Homebrew::Bundle::Dsl))
-        end
-
-        sig { returns(T.nilable(Homebrew::Bundle::Dsl)) }
-        def self.dsl
-          T.let(@dsl, T.nilable(Homebrew::Bundle::Dsl))
         end
 
         sig { params(global: T::Boolean, file: T.nilable(String)).returns(T::Array[String]) }
@@ -297,6 +274,14 @@ module Homebrew
                 f,
                 Homebrew::Bundle::Brew.formula_oldnames.fetch(f, f),
               )
+            end
+            # Keep the installed package managers of Brewfile extension entries, as these entries need them.
+            entry_types = @dsl.entries.map(&:type)
+            package_managers = Homebrew::Bundle.extensions.filter_map do |extension|
+              extension.package_manager_name if entry_types.include?(extension.type)
+            end
+            kept_formulae += Homebrew::Bundle::Brew.formulae.filter_map do |f|
+              f[:full_name] if package_managers.include?(f[:name])
             end
 
             # Keep formulae with keepme references and what `brew autoremove` keeps
@@ -359,11 +344,6 @@ module Homebrew
         rescue FormulaUnavailableError
           # ignore these as an unavailable formula implies there is no tap to worry about
           nil
-        end
-
-        sig { params(cmd: T.any(Pathname, String), args: String).returns(String) }
-        def self.system_output_no_stderr(cmd, *args)
-          Utils.safe_popen_read(cmd, args:, err: File::NULL)
         end
       end
     end
