@@ -27,6 +27,37 @@ RSpec.describe Homebrew::Cleanup do
     FileUtils.rm_rf HOMEBREW_LIBRARY/"Homebrew"
   end
 
+  describe "#cleanup_portable_ruby" do
+    let(:ruby) { mktmpdir/"ruby" }
+    let(:vendor_dir) { HOMEBREW_LIBRARY/"Homebrew/vendor" }
+    let(:portable_ruby) { vendor_dir/"portable-ruby"/RUBY_VERSION }
+
+    before do
+      ENV.delete("HOMEBREW_FORCE_VENDOR_RUBY")
+      (vendor_dir/"portable-ruby-version").write RUBY_VERSION
+      (vendor_dir/"bundle/ruby").mkpath
+      portable_ruby.mkpath
+      allow(cleanup).to receive(:system_ruby_candidates).and_return([ruby])
+      allow(SystemCommand).to receive(:quiet_system).and_return(true)
+    end
+
+    it "keeps Portable Ruby when the only usable Ruby is linked from the Cellar" do
+      ruby.make_symlink(write_test_file(HOMEBREW_CELLAR/"ruby/4.0.10/bin/ruby", ""))
+
+      cleanup.cleanup_portable_ruby
+
+      expect(portable_ruby).to exist
+    end
+
+    it "removes Portable Ruby when an independent Ruby is usable" do
+      ruby.write ""
+
+      cleanup.cleanup_portable_ruby
+
+      expect(portable_ruby).not_to exist
+    end
+  end
+
   describe "#cleanup_path" do
     it "counts a removed path as freed disk space" do
       contents = "stale"
@@ -1307,10 +1338,12 @@ RSpec.describe Homebrew::Cleanup do
     end
 
     context "when pruning internal API files" do
+      let(:cache) { mktmpdir/"cache" }
+
       let(:api_package_files) do
         [
-          HOMEBREW_CACHE/"api/internal/packages.arm64_golden_gate.jws.json",
-          HOMEBREW_CACHE/"api/internal/packages.arm64_tahoe.jws.json",
+          cache/"api/internal/packages.arm64_golden_gate.jws.json",
+          cache/"api/internal/packages.arm64_tahoe.jws.json",
         ]
       end
 
@@ -1320,7 +1353,7 @@ RSpec.describe Homebrew::Cleanup do
           FileUtils.touch api_package_file
         end
 
-        described_class.new(days: 0).cleanup_cache
+        described_class.new(days: 0, cache:).cleanup_cache
       end
 
       it "keeps internal package API files without scrubbing" do

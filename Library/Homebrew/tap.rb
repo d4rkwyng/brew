@@ -33,6 +33,8 @@ class Tap # rubocop:disable Metrics/ClassLength
   private_constant :HOMEBREW_TAP_FORMULA_RENAMES_FILE
   HOMEBREW_TAP_MIGRATIONS_FILE = "tap_migrations.json"
   private_constant :HOMEBREW_TAP_MIGRATIONS_FILE
+  # Holds `{ "required": true }` in a tap that publishes an attestation with every bottle.
+  HOMEBREW_TAP_ATTESTATIONS_FILE = "attestations.json"
   HOMEBREW_TAP_AUTOBUMP_FILE = ".github/autobump.txt"
   private_constant :HOMEBREW_TAP_AUTOBUMP_FILE
   HOMEBREW_TAP_SYNCED_VERSIONS_FORMULAE_FILE = "synced_versions_formulae.json"
@@ -494,6 +496,8 @@ class Tap # rubocop:disable Metrics/ClassLength
   sig { returns(T::Boolean) }
   def private?
     return @private unless @private.nil?
+
+    require "utils/github"
 
     private_repo = begin
       if core_tap? || core_cask_tap?
@@ -1303,6 +1307,16 @@ class Tap # rubocop:disable Metrics/ClassLength
       hash[new_name] ||= []
       hash[new_name] << old_name
     end
+  end
+
+  # Whether this tap says that every one of its bottles has an attestation.
+  sig { returns(T::Boolean) }
+  def attestations_required?
+    (attestations_file = path/HOMEBREW_TAP_ATTESTATIONS_FILE).file? &&
+      (JSON.parse(attestations_file.read, symbolize_names: true) in { required: true })
+  rescue JSON::ParserError
+    # A file that says nothing that can be read is one that does not say so.
+    false
   end
 
   # Hash with tap migrations.

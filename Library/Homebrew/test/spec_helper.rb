@@ -25,8 +25,6 @@ require "test-prof"
 
 require "rubocop"
 
-require "rspec/github"
-require "rspec/sorbet"
 require "rubocop/rspec/support"
 require "find"
 require "timeout"
@@ -116,9 +114,7 @@ module Test
   end
 end
 
-# Make `instance_double` and `class_double`
-# work when type-checking is active.
-RSpec::Sorbet.allow_doubles!
+require "test/support/sorbet_doubles" if ENV["HOMEBREW_SORBET_RUNTIME"]
 
 # Keep suite-wide configuration and lifecycle hooks together so their ordering remains visible.
 RSpec.configure do |config| # rubocop:disable Metrics/BlockLength
@@ -457,10 +453,9 @@ RSpec.configure do |config| # rubocop:disable Metrics/BlockLength
     target_api_internal_cache = HOMEBREW_CACHE/"api/internal"
     # The real cache can hold package API files for multiple OS tags. Fan out
     # from one source so generated test-cache aliases do not collide.
-    package_paths = source_api_internal_cache.glob("packages.*.jws.json")
-    package_path = package_paths.find do |path|
-      path.basename.to_s == "packages.#{Homebrew::SimulateSystem.current_tag}.jws.json"
-    end || package_paths.first
+    package_name = "packages.#{Homebrew::SimulateSystem.current_tag}.jws.json"
+    package_path = source_api_internal_cache/package_name
+    package_path = source_api_internal_cache.glob("packages.*.jws.json").first unless package_path.exist?
 
     if package_path
       if OS.mac?
@@ -469,6 +464,12 @@ RSpec.configure do |config| # rubocop:disable Metrics/BlockLength
         sidecars = source_api_internal_cache.glob("#{package_path.basename}.payload{,.index}")
         Kernel.system("/bin/cp", "-cnp", package_path, *sidecars, target_api_internal_cache, exception: true)
         package_path = target_api_internal_cache/package_path.basename
+      else
+        # Generic tests use the host's package data under the generic tag.
+        %w[.payload .payload.index].each do |suffix|
+          source = "#{package_path}#{suffix}"
+          File.link(source, target_api_internal_cache/"#{package_name}#{suffix}") if File.exist?(source)
+        end
       end
 
       [:generic, :linux, :macos, *MacOSVersion::SYMBOLS.keys].product([:arm, :intel]).each do |system, arch|
