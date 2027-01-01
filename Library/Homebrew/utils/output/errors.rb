@@ -82,6 +82,18 @@ module Utils
         end
       end
 
+      # Print an error message and fail immediately.
+      #
+      # @api public
+      # Keep in sync with `odie` in Library/Homebrew/utils.sh.
+      sig { params(error: T.any(String, Exception)).returns(T.noreturn) }
+      def odie(error)
+        onoe error
+        exit 1
+      end
+
+      private
+
       # Intelbrew: point Intelbrew users at its own tracker, not Homebrew's community. Every
       # tier: on Intel there is no default issues URL, so a Tier 1 failure would otherwise
       # say "Do not file issues". A third-party tap keeps its own tracker.
@@ -100,17 +112,6 @@ module Utils
           Please do not file Homebrew issues for this Intelbrew setup. Report it to Intelbrew:
             #{Formatter.url("https://github.com/d4rkwyng/intelbrew/issues")}
         EOS
-      end
-      private :intelbrew_issue_reporting_message
-
-      # Print an error message and fail immediately.
-      #
-      # @api public
-      # Keep in sync with `odie` in Library/Homebrew/utils.sh.
-      sig { params(error: T.any(String, Exception)).returns(T.noreturn) }
-      def odie(error)
-        onoe error
-        exit 1
       end
     end
   end
