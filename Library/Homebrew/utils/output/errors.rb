@@ -59,18 +59,8 @@ module Utils
           return url ? "#{message}\n  #{Formatter.url(url)}" : message
         end
 
-        # Intelbrew: point Intelbrew users at its own tracker, not Homebrew's community. Every
-        # tier: on Intel there is no default issues URL, so a Tier 1 failure would otherwise
-        # say "Do not file issues". A third-party tap keeps its own tracker.
-        # With no destination at Tier 1 the caller names the tap's tracker itself (a
-        # `BuildError` asks again with the formula's tap), so only a later call reaches here.
-        if intelbrew && [1, 2, 3].include?(tier) && !(destination.is_a?(Tap) && !destination.official?) &&
-           !(destination.nil? && tier == 1)
-          return <<~EOS.chomp
-            Please do not file Homebrew issues for this Intelbrew setup. Report it to Intelbrew:
-              #{Formatter.url("https://github.com/d4rkwyng/intelbrew/issues")}
-          EOS
-        end
+        intelbrew_message = intelbrew_issue_reporting_message(destination, tier) if intelbrew
+        return intelbrew_message if intelbrew_message
 
         if destination.is_a?(Tap) && (tier == 1 || !destination.official?)
           message = "#{tap_action} to the #{destination.full_name} tap"
@@ -91,6 +81,27 @@ module Utils
         when String then "If reporting this issue, use:\n  #{Formatter.url(destination)}"
         end
       end
+
+      # Intelbrew: point Intelbrew users at its own tracker, not Homebrew's community. Every
+      # tier: on Intel there is no default issues URL, so a Tier 1 failure would otherwise
+      # say "Do not file issues". A third-party tap keeps its own tracker.
+      # With no destination at Tier 1 the caller names the tap's tracker itself (a
+      # `BuildError` asks again with the formula's tap), so only a later call reaches here.
+      sig {
+        params(destination: T.nilable(T.any(String, Symbol, Tap)), tier: T.any(Integer, Symbol))
+          .returns(T.nilable(String))
+      }
+      def intelbrew_issue_reporting_message(destination, tier)
+        return unless [1, 2, 3].include?(tier)
+        return if destination.is_a?(Tap) && !destination.official?
+        return if destination.nil? && tier == 1
+
+        <<~EOS.chomp
+          Please do not file Homebrew issues for this Intelbrew setup. Report it to Intelbrew:
+            #{Formatter.url("https://github.com/d4rkwyng/intelbrew/issues")}
+        EOS
+      end
+      private :intelbrew_issue_reporting_message
 
       # Print an error message and fail immediately.
       #
