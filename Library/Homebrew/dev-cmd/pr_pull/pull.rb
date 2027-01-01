@@ -12,10 +12,7 @@ module Homebrew
         odie "Not a GitHub pull request: #{arg}" if !user || !repo || !pr
 
         git_repo = tap.git_repository
-        if !git_repo.default_origin_branch? && !args.branch_okay? && !args.no_commit? && !args.no_cherry_pick?
-          origin_branch_name = git_repo.origin_branch_name
-          opoo "Current branch is #{git_repo.branch_name}: do you need to pull inside #{origin_branch_name}?"
-        end
+        warn_if_not_on_origin_branch(git_repo)
 
         pr_labels = GitHub.pull_request_labels(user, repo, pr)
         if pr_labels.include?("autosquash") && !args.autosquash?
@@ -68,15 +65,7 @@ module Homebrew
             download_artifacts!(user, repo, pr, head_sha:)
           end
         ensure
-          # A pull request whose formulae need no bottles, such as one for casks only, has none to keep.
-          if args.retain_bottle_dir? && GitHub::Actions.env_set? && Pathname(dir).glob("*.bottle.json").any?
-            ohai "Bottle files retained at:", dir
-            File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |f|
-              f.puts "bottle_path=#{dir}"
-            end
-          else
-            FileUtils.remove_entry dir
-          end
+          cleanup_bottle_dir(dir)
         end
       end
 
@@ -115,6 +104,31 @@ module Homebrew
         upload_args << "--root-url=#{args.root_url}" if args.root_url
         upload_args << "--root-url-using=#{args.root_url_using}" if args.root_url_using
         Utils::BrewCommand.run!(*upload_args)
+      end
+
+      private
+
+      sig { params(git_repo: GitRepository).void }
+      def warn_if_not_on_origin_branch(git_repo)
+        if git_repo.default_origin_branch? || args.branch_okay? || args.no_commit? || args.no_cherry_pick?
+          return
+        end
+
+        origin_branch_name = git_repo.origin_branch_name
+        opoo "Current branch is #{git_repo.branch_name}: do you need to pull inside #{origin_branch_name}?"
+      end
+
+      sig { params(dir: String).void }
+      def cleanup_bottle_dir(dir)
+        # A pull request whose formulae need no bottles, such as one for casks only, has none to keep.
+        if args.retain_bottle_dir? && GitHub::Actions.env_set? && Pathname(dir).glob("*.bottle.json").any?
+          ohai "Bottle files retained at:", dir
+          File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |f|
+            f.puts "bottle_path=#{dir}"
+          end
+        else
+          FileUtils.remove_entry dir
+        end
       end
     end
   end

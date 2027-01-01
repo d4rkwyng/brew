@@ -155,18 +155,7 @@ module Homebrew
           vulns = fetch_vulnerabilities(ids)
                   .select { |v| v.affects_version?(target.tag) }
                   .select { |v| v.severity_level >= @min_severity_level }
-          case @fix_type
-          when :released
-            vulns = vulns.select { |v| v.released_fix_available?(target.tag, target.repo_url) }
-          when :patch
-            vulns = vulns.select { |v| v.patch_fix_available?(target.tag, target.repo_url) }
-          when :any
-            vulns = vulns.select { |v| v.fix_available?(target.tag, target.repo_url) }
-          when :none
-            vulns = vulns.reject { |v| v.fix_available?(target.tag, target.repo_url) }
-          when :unreleased
-            vulns = vulns.reject { |v| v.released_fix_available?(target.tag, target.repo_url) }
-          end
+                  .select { |v| matches_fix_type?(v, target) }
           # The current recipe can pin a different commit even at the installed version.
           if target.from_installed_sbom || formula.any_installed_prefix.nil?
             vulns.reject! { |v| fixed_in_release?(v, target) }
@@ -294,6 +283,20 @@ module Homebrew
           v.identifiers.any? { |id| resolved.include?(id.to_s.upcase) }
         end
         [open, patched]
+      end
+
+      private
+
+      sig { params(vuln: Vulnerability, target: Target).returns(T::Boolean) }
+      def matches_fix_type?(vuln, target)
+        case @fix_type
+        when :released then vuln.released_fix_available?(target.tag, target.repo_url)
+        when :patch then vuln.patch_fix_available?(target.tag, target.repo_url)
+        when :any then vuln.fix_available?(target.tag, target.repo_url)
+        when :none then !vuln.fix_available?(target.tag, target.repo_url)
+        when :unreleased then !vuln.released_fix_available?(target.tag, target.repo_url)
+        else true
+        end
       end
     end
   end

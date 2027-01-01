@@ -19,27 +19,15 @@ module Homebrew
       end
 
       return unless @core_tap
-      return if formula.tap&.audit_exception :versioned_dependencies_conflicts_allowlist, formula.name
+
+      tap = formula.tap
+      return if tap&.audit_exception :versioned_dependencies_conflicts_allowlist, formula.name
 
       # There are too many conflicts on Linux to check them there yet.
       # TODO: remove this and check these there too.
       return if Homebrew::SimulateSystem.simulating_or_running_on_linux?
 
-      # Skip the versioned dependencies conflict audit for *-staging branches.
-      # This will allow us to migrate dependents of formulae like Python or OpenSSL
-      # gradually over separate PRs which target a *-staging branch. See:
-      #   https://github.com/Homebrew/homebrew-core/pull/134260
-      if @tap_audit && (github_event_path = ENV.fetch("GITHUB_EVENT_PATH", nil)).present?
-        # Read the base ref from `GITHUB_EVENT_PATH` because
-        # `git branch --show-current` returns the default branch on PR branches.
-        base = JSON.parse(File.read(github_event_path)).dig("pull_request", "base").to_h
-        ref = base["ref"].to_s
-        if ref.end_with?("-staging") && base.dig("repo", "owner", "login") == "Homebrew" &&
-           base.dig("repo", "name") == "homebrew-core"
-          # Support staging branches named `formula-staging` or `formula@version-staging`.
-          staging_formula = ref.split(/-|@/, 2).first
-        end
-      end
+      staging_formula = staging_formula_name
 
       version_hash = {}
       version_conflicts = Set.new
@@ -48,8 +36,8 @@ module Homebrew
         unversioned_name = name.partition("@").first
         next if unversioned_name == staging_formula
         # Allow use of the full versioned name (e.g. `python@3.99`) or an unversioned alias (`python`).
-        next if formula.tap&.audit_exception :versioned_formula_dependent_conflicts_allowlist, name
-        next if formula.tap&.audit_exception :versioned_formula_dependent_conflicts_allowlist, unversioned_name
+        next if tap&.audit_exception :versioned_formula_dependent_conflicts_allowlist, name
+        next if tap&.audit_exception :versioned_formula_dependent_conflicts_allowlist, unversioned_name
 
         version_hash[unversioned_name] ||= Set.new
         version_hash[unversioned_name] << name
@@ -118,6 +106,25 @@ module Homebrew
     end
 
     private
+
+    sig { returns(T.nilable(String)) }
+    def staging_formula_name
+      # Skip the versioned dependencies conflict audit for *-staging branches.
+      # This will allow us to migrate dependents of formulae like Python or OpenSSL
+      # gradually over separate PRs which target a *-staging branch. See:
+      #   https://github.com/Homebrew/homebrew-core/pull/134260
+      if @tap_audit && (github_event_path = ENV.fetch("GITHUB_EVENT_PATH", nil)).present?
+        # Read the base ref from `GITHUB_EVENT_PATH` because
+        # `git branch --show-current` returns the default branch on PR branches.
+        base = JSON.parse(File.read(github_event_path)).dig("pull_request", "base").to_h
+        ref = base["ref"].to_s
+        if ref.end_with?("-staging") && base.dig("repo", "owner", "login") == "Homebrew" &&
+           base.dig("repo", "name") == "homebrew-core"
+          # Support staging branches named `formula-staging` or `formula@version-staging`.
+          ref.split(/-|@/, 2).first
+        end
+      end
+    end
 
     sig { params(formula: Formula).returns(T::Boolean) }
     def linux_only_gcc_dep?(formula)

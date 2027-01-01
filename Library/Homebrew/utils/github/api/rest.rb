@@ -3,7 +3,7 @@
 
 module GitHub
   module API
-    T::Sig::WithoutRuntime.sig {
+    sig {
       params(
         url:              T.any(String, URI::Generic),
         data:             T.nilable(T::Hash[Symbol, T.untyped]),
@@ -41,7 +41,7 @@ module GitHub
         begin
           data = JSON.pretty_generate data
           data_tmpfile = Tempfile.new("github_api_post", HOMEBREW_TEMP)
-        rescue JSON::ParserError => e
+        rescue JSON::ParserError, JSON::GeneratorError => e
           raise Error, "Failed to parse JSON request:\n#{e.message}\n#{data}", e.backtrace
         end
       end
@@ -102,7 +102,7 @@ module GitHub
       open_rest("#{API_URL}/repos/#{user}/#{repo}/commits/#{URI.encode_uri_component(branch)}", request_method: :GET)
     end
 
-    T::Sig::WithoutRuntime.sig {
+    sig {
       params(
         url:                     T.any(String, URI::Generic),
         additional_query_params: T.nilable(String),

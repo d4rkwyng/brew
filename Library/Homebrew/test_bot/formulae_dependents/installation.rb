@@ -15,23 +15,7 @@ module Homebrew
         ).void
       }
       def install_dependent(dependent, testable_dependents, args:, build_from_source: false)
-        if @skip_candidates&.include?(dependent.full_name) &&
-           artifact_cache_valid?(dependent, formulae_dependents: true)
-          @tested_dependents_list&.write("#{dependent.full_name}\n", mode: "a")
-          skipped dependent.name, "#{dependent.full_name} has been tested at #{previous_github_sha}"
-          return
-        end
-
-        if (messages = unsatisfied_requirements_messages(dependent))
-          skipped dependent.name, messages
-          return
-        end
-
-        if dependent.deprecated? || dependent.disabled?
-          verb = dependent.disabled? ? :disabled : :deprecated
-          skipped dependent.name, "#{dependent.full_name} has been #{verb}."
-          return
-        end
+        return if skip_dependent?(dependent)
 
         cleanup_during!(@dependent_testing_formulae, args:)
 
@@ -66,35 +50,12 @@ module Homebrew
         end
         return unless dependent.latest_version_installed?
 
-        if !dependent.keg_only? && !dependent.linked_keg.exist?
-          unlink_conflicts dependent
-          test "brew", "link", dependent.full_name
-        end
-        test "brew", "install", "--only-dependencies", dependent.full_name
-        test "brew", "linkage", "--test",
-             named_args:      dependent.full_name,
-             ignore_failures: ignore_dependent_failures
-        linkage_step = steps.fetch(-1)
-
-        if linkage_step.passed? && !build_from_source
-          # Check for opportunistic linkage. Ignore failures because
-          # they can be unavoidable but we still want to know about them.
-          test "brew", "linkage", "--cached", "--test", "--strict",
-               named_args:      dependent.full_name,
-               ignore_failures: !args.test_default_formula?
-        end
+        linkage_passed = check_dependent_linkage?(dependent, ignore_dependent_failures:, build_from_source:, args:)
 
         if testable
           test "brew", "install", "--only-dependencies", "--include-test", dependent.full_name
 
-          dependent_dependencies.each do |dependency|
-            dependency_f = dependency.to_formula
-            next if dependency_f.keg_only?
-            next if dependency_f.linked?
-
-            unlink_conflicts dependency_f
-            test "brew", "link", dependency_f.full_name
-          end
+          link_test_dependencies(dependent_dependencies)
 
           test "brew", "test", "--retry", "--verbose",
                named_args:      dependent.full_name,
@@ -105,23 +66,63 @@ module Homebrew
 
         test "brew", "uninstall", "--force", "--ignore-dependencies", dependent.full_name
 
-        all_tests_passed = linkage_step.passed? && (!testable || test_step.passed?)
-        @tested_dependents_list&.write("#{dependent.full_name}\n", mode: "a") if all_tests_passed
+        return if !linkage_passed || (testable && !test_step.passed?)
 
-        return unless GitHub::Actions.env_set?
+        @tested_dependents_list&.write("#{dependent.full_name}\n", mode: "a")
+        return if !GitHub::Actions.env_set? || !build_from_source
+        return if bottled_on_current_version || dependent_was_previously_installed
 
-        if build_from_source &&
-           !bottled_on_current_version &&
-           !dependent_was_previously_installed &&
-           all_tests_passed &&
-           dependent.deps.all? { |d| bottled?(d.to_formula, no_older_versions: true) }
-          puts GitHub::Actions::Annotation.new(
-            :notice,
-            "All tests passed.",
-            file:  dependent.path.to_s.delete_prefix("#{repository}/"),
-            title: "#{dependent} should be bottled for #{Homebrew::TestBot.runner_os_title}",
-          )
+        suggest_bottling_dependent(dependent)
+      end
+
+      sig {
+        params(dependent: Formula, ignore_dependent_failures: T::Boolean, build_from_source: T::Boolean,
+               args: Homebrew::Cmd::TestBotCmd::Args).returns(T::Boolean)
+      }
+      def check_dependent_linkage?(dependent, ignore_dependent_failures:, build_from_source:, args:)
+        if !dependent.keg_only? && !dependent.linked_keg.exist?
+          unlink_conflicts dependent
+          test "brew", "link", dependent.full_name
         end
+        test "brew", "install", "--only-dependencies", dependent.full_name
+        test "brew", "linkage", "--test",
+             named_args:      dependent.full_name,
+             ignore_failures: ignore_dependent_failures
+        linkage_passed = steps.fetch(-1).passed?
+
+        if linkage_passed && !build_from_source
+          # Check for opportunistic linkage. Ignore failures because
+          # they can be unavoidable but we still want to know about them.
+          test "brew", "linkage", "--cached", "--test", "--strict",
+               named_args:      dependent.full_name,
+               ignore_failures: !args.test_default_formula?
+        end
+
+        linkage_passed
+      end
+
+      sig { params(dependencies: T::Array[Dependency]).void }
+      def link_test_dependencies(dependencies)
+        dependencies.each do |dependency|
+          dependency_f = dependency.to_formula
+          next if dependency_f.keg_only?
+          next if dependency_f.linked?
+
+          unlink_conflicts dependency_f
+          test "brew", "link", dependency_f.full_name
+        end
+      end
+
+      sig { params(dependent: Formula).void }
+      def suggest_bottling_dependent(dependent)
+        return unless dependent.deps.all? { |d| bottled?(d.to_formula, no_older_versions: true) }
+
+        puts GitHub::Actions::Annotation.new(
+          :notice,
+          "All tests passed.",
+          file:  dependent.path.to_s.delete_prefix("#{repository}/"),
+          title: "#{dependent} should be bottled for #{Homebrew::TestBot.runner_os_title}",
+        )
       end
 
       sig { params(dependent: Formula, testable: T::Boolean).returns(T::Array[Dependency]) }
@@ -138,6 +139,28 @@ module Homebrew
 
           Dependable::PRUNE
         end
+      end
+
+      sig { params(dependent: Formula).returns(T::Boolean) }
+      def skip_dependent?(dependent)
+        if @skip_candidates&.include?(dependent.full_name) &&
+           artifact_cache_valid?(dependent, formulae_dependents: true)
+          @tested_dependents_list&.write("#{dependent.full_name}\n", mode: "a")
+          skipped dependent.name, "#{dependent.full_name} has been tested at #{previous_github_sha}"
+          return true
+        end
+
+        if (messages = unsatisfied_requirements_messages(dependent))
+          skipped dependent.name, messages
+          return true
+        end
+
+        if dependent.deprecated? || dependent.disabled?
+          verb = dependent.disabled? ? :disabled : :deprecated
+          skipped dependent.name, "#{dependent.full_name} has been #{verb}."
+          return true
+        end
+        false
       end
     end
   end

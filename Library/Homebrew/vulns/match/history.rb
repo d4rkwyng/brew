@@ -19,11 +19,7 @@ module Homebrew
           return ReconciledHistory.new(state: :preserved, reasons: [])
         end
 
-        unseen = if require_resource_presence
-          hit.evidence.select(&:resource).dup
-        else
-          []
-        end
+        unseen = require_resource_presence ? hit.evidence.select(&:resource) : []
         # Matching metadata alone does not identify an observation: constraints
         # and the alias family (including patch annotations) must also agree.
         observation_key = [hit.identifiers, hit.evidence]
@@ -52,19 +48,9 @@ module Homebrew
         end
 
         intervals = affected_intervals(observations)
-        if intervals.last&.fixed.nil? && intervals.any? &&
-           observations.none? { |row| row.version == formula.pkg_version && row.state == :affected }
-          reasons << :unrepresentable_interval
-        end
+        reasons << :unrepresentable_interval if unrepresentable_interval?(formula, observations, intervals)
 
-        if observations.any? do |row|
-          row.patched && (intervals.empty? || intervals.any? do |interval|
-            fixed = interval.fixed
-            row.version >= PkgVersion.parse(interval.introduced) && (!fixed || row.version <= PkgVersion.parse(fixed))
-          end)
-        end
-          reasons << :advisory_patch_requires_review
-        end
+        reasons << :advisory_patch_requires_review if patched_in_interval?(observations, intervals)
 
         return ReconciledHistory.new(state: :unresolved, reasons: reasons.uniq.sort) if reasons.any?
         return ReconciledHistory.new(state: :never_affected, reasons: []) if intervals.empty?
@@ -81,23 +67,11 @@ module Homebrew
         # against the distro record's distro-versioned range.
         subjects = hit.evidence.reject { |ev| ev.subject_version.nil? }.group_by(&:resource)
         results = subjects.flat_map do |_, evidence|
-          states = evidence.map do |ev|
-            present, subject = subject_version_at(formula, ev)
+          subject_states(formula, evidence).map do |state|
             # Absence means this formula revision did not ship the vulnerable
             # package. Treat it as fixed for boundary walking so a temporary
             # removal can be the fix boundary while still allowing the walk to
             # find an older affected revision.
-            next :absent unless present
-            next :unknown if subject.nil?
-            next :prerelease_boundary if evidence_prerelease_boundary?(ev, subject)
-
-            evidence_range_status(ev, subject)&.state || :unknown
-          end
-          # As in `range_status`, a source that cannot be compared (such as a
-          # commit-only GIT range) does not hide a comparison of the same
-          # subject from another source. Other subjects still fail closed.
-          states -= [:unknown] if states.intersect?([:affected, :fixed, :not_applicable])
-          states.map do |state|
             next :fixed if state == :absent
 
             state
@@ -112,6 +86,26 @@ module Homebrew
       end
 
       private
+
+      sig {
+        params(formula: Formula, observations: T::Array[HistoricalObservation], intervals: T::Array[Interval])
+          .returns(T::Boolean)
+      }
+      def unrepresentable_interval?(formula, observations, intervals)
+        return false if intervals.empty? || intervals.last&.fixed
+
+        observations.none? { |row| row.version == formula.pkg_version && row.state == :affected }
+      end
+
+      sig { params(observations: T::Array[HistoricalObservation], intervals: T::Array[Interval]).returns(T::Boolean) }
+      def patched_in_interval?(observations, intervals)
+        observations.any? do |row|
+          row.patched && (intervals.empty? || intervals.any? do |interval|
+            fixed = interval.fixed
+            row.version >= PkgVersion.parse(interval.introduced) && (!fixed || row.version <= PkgVersion.parse(fixed))
+          end)
+        end
+      end
 
       sig { params(observations: T::Array[HistoricalObservation]).returns(T::Array[Interval]) }
       def affected_intervals(observations)

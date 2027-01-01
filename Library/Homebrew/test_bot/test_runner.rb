@@ -160,15 +160,12 @@ module Homebrew
           tap_syntax = TapSyntax.new(tap: tap || CoreTap.instance, git:, **options)
         end
 
-        detect_packages = (test_formulae || test_casks) &&
-                          [args.testing_casks, args.testing_formulae, args.added_formulae,
-                           args.deleted_formulae].all?(&:nil?)
-        if args.only_packages_detect? || detect_packages
+        if detect_packages?(args, test_formulae:, test_casks:)
           detect = PackagesDetect.new(argument, tap:, git:, **options)
         end
         casks = Casks.new(tap:, **options) if test_casks
         formulae = Formulae.new(tap:, git:, output_paths:, **options) if test_formulae
-        if !args.skip_dependents? && (test_formulae || args.only_formulae_dependents?)
+        if test_dependents?(args, test_formulae:)
           formulae_dependents = FormulaeDependents.new(tap:, git:, **options)
         end
 
@@ -188,6 +185,24 @@ module Homebrew
       end
       private_class_method :build_tests
 
+      sig { params(args: Homebrew::Cmd::TestBotCmd::Args, test_formulae: T::Boolean).returns(T::Boolean) }
+      private_class_method def self.test_dependents?(args, test_formulae:)
+        !args.skip_dependents? && (test_formulae || args.only_formulae_dependents?)
+      end
+
+      sig {
+        params(args: Homebrew::Cmd::TestBotCmd::Args, test_formulae: T::Boolean, test_casks: T::Boolean)
+          .returns(T::Boolean)
+      }
+      def self.detect_packages?(args, test_formulae:, test_casks:)
+        return true if args.only_packages_detect?
+        return false if !test_formulae && !test_casks
+
+        [args.testing_casks, args.testing_formulae, args.added_formulae,
+         args.deleted_formulae].all?(&:nil?)
+      end
+      private_class_method :detect_packages?
+
       sig { params(tests: TestRunnerTypes, args: Homebrew::Cmd::TestBotCmd::Args).void }
       def self.run_tests(tests, args:)
         tests[:cleanup_before]&.run!(args:)
@@ -197,12 +212,13 @@ module Homebrew
 
           detect = tests[:detect]
           detect&.run!(args:)
-          tests[:casks]&.run!(detect&.testing_casks || args.testing_casks.to_a,
+          packages = detect || args
+          tests[:casks]&.run!(packages.testing_casks.to_a,
                               added_casks: detect&.added_casks.to_a | args.added_casks.to_a, args:)
 
-          testing_formulae = detect&.testing_formulae || args.testing_formulae.to_a
-          added_formulae = detect&.added_formulae || args.added_formulae.to_a
-          deleted_formulae = detect&.deleted_formulae || args.deleted_formulae.to_a
+          testing_formulae = packages.testing_formulae.to_a
+          added_formulae = packages.added_formulae.to_a
+          deleted_formulae = packages.deleted_formulae.to_a
           return if (detect || tests[:casks]) && testing_formulae.empty? && deleted_formulae.empty?
 
           skipped_or_failed_formulae = if (formulae_test = tests[:formulae])

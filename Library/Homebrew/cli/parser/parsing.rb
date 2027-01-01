@@ -4,7 +4,7 @@
 module Homebrew
   module CLI
     class Parser
-      T::Sig::WithoutRuntime.sig { params(argv: T::Array[String], ignore_invalid_options: T::Boolean, formula: T.nilable(Formula)).returns(Args) }
+      sig { params(argv: T::Array[String], ignore_invalid_options: T::Boolean, formula: T.nilable(Formula)).returns(Args) }
       def parse(argv = ARGV.freeze, ignore_invalid_options: false, formula: nil)
         raise "Arguments were already parsed!" if @args_parsed
 
@@ -20,32 +20,14 @@ module Homebrew
           else
             formulae(argv, help: ignore_invalid_options || args.help?)
           end
-          option_formulae.each do |f|
-            next if f.options.empty?
-
-            f.options.each do |o|
-              name = o.flag
-              description = "`#{f.name}`: #{o.description}"
-              if name.end_with? "="
-                flag(name, description:)
-              else
-                switch name, description:
-              end
-
-              conflicts "--cask", name
-            end
-          end
+          add_formula_options(option_formulae)
         end
 
         remaining, non_options = parse_remaining(argv, ignore_invalid_options:)
 
-        named_args = if ignore_invalid_options
-          []
-        else
-          remaining + non_options
-        end
-
+        named_args = []
         unless ignore_invalid_options
+          named_args = remaining + non_options
           if @subcommands.present? && named_args.present?
             subcommand_arg = named_args.fetch(0)
             if (subcommand = subcommand_for_name(subcommand_arg)) && subcommand.alias_options.key?(subcommand_arg)
@@ -61,21 +43,7 @@ module Homebrew
           check_subcommand_violations(named_args)
         end
 
-        if @subcommands.present?
-          parsed_subcommand = subcommand_name(named_args)
-          # This odeprecated should stick around indefinitely.
-          if parsed_subcommand && (subcommand = subcommand_for_name(parsed_subcommand)) &&
-             (subcommand.odeprecated || subcommand.odisabled)
-            odeprecated "the `#{subcommand.name}` subcommand", subcommand.replacement,
-                        disable: subcommand.odisabled
-          end
-          set_args_method(:subcommand, parsed_subcommand)
-          named_args = if parsed_subcommand && named_args.present?
-            named_args.drop(1)
-          else
-            []
-          end
-        end
+        named_args = parse_subcommand(named_args) if @subcommands.present?
         @args.freeze_named_args!(named_args, cask_options: @cask_options, without_api: @named_args_without_api)
         remaining_args = if non_options.empty?
           remaining
@@ -101,7 +69,39 @@ module Homebrew
 
       private
 
-      T::Sig::WithoutRuntime.sig { params(named_args: T::Array[String]).void }
+      sig { params(option_formulae: T::Array[Formula]).void }
+      def add_formula_options(option_formulae)
+        option_formulae.each do |f|
+          f.options.each do |o|
+            name = o.flag
+            description = "`#{f.name}`: #{o.description}"
+            if name.end_with? "="
+              flag(name, description:)
+            else
+              switch name, description:
+            end
+
+            conflicts "--cask", name
+          end
+        end
+      end
+
+      sig { params(named_args: T::Array[String]).returns(T::Array[String]) }
+      def parse_subcommand(named_args)
+        parsed_subcommand = subcommand_name(named_args)
+        # This odeprecated should stick around indefinitely.
+        if parsed_subcommand && (subcommand = subcommand_for_name(parsed_subcommand)) &&
+           (subcommand.odeprecated || subcommand.odisabled)
+          odeprecated "the `#{subcommand.name}` subcommand", subcommand.replacement,
+                      disable: subcommand.odisabled
+        end
+        set_args_method(:subcommand, parsed_subcommand)
+        return [] unless parsed_subcommand
+
+        named_args.drop(1)
+      end
+
+      sig { params(named_args: T::Array[String]).void }
       def check_constraints(named_args)
         @conflicts.each do |mutually_exclusive_options_group|
           @constraints.each do |p, s, _subcommands|

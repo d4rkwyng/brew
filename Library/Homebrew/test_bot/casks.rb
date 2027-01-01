@@ -29,18 +29,8 @@ module Homebrew
 
       sig { params(name: String, added_casks: T::Array[String], args: Homebrew::Cmd::TestBotCmd::Args).void }
       def test_cask(name, added_casks:, args:)
-        begin
-          cask = Cask::CaskLoader.load(name)
-        rescue => e
-          # Even a dry run needs the cask definition to plan its steps.
-          test("Load cask", name, dry_run: false) { raise e }
-          return
-        end
-
-        if cask.disabled? || !cask.meets_platform_requirements?(Utils::Bottles.tag)
-          info_header "Skipping #{name} (disabled or unsupported on #{Utils::Bottles.tag})"
-          return
-        end
+        cask = load_test_cask(name)
+        return unless cask
 
         fetched = fetch(:cask, name, args:)
         new_cask = added_casks.include?("#{cask.tap}/#{cask.token}") || added_casks.include?(name)
@@ -49,22 +39,10 @@ module Homebrew
 
         path = cask.sourcefile_path || raise("No tap file for #{cask.full_name}")
         installer = Cask::Installer.new(cask, verbose: args.verbose?)
-        if cleanup?(args)
-          conflicts = T.let(nil, T.nilable(T::Array[String]))
-          test("Resolve conflicts", cask.full_name, dry_run: false) { conflicts = installer.installed_conflicts }
-          return unless conflicts
+        dependencies = prepare_cask_test(cask, installer, args)
+        return unless dependencies
 
-          test "brew", "uninstall", "--cask", *conflicts if conflicts.present?
-          test "brew", "uninstall", "--cask", "--force", "--zap", cask.full_name
-        end
-
-        dependencies = T.let([], T::Array[Cask::Cask])
-        resolved = test("Resolve dependencies", cask.full_name) do
-          dependencies = installer.missing_cask_and_formula_dependencies.grep(Cask::Cask)
-        end
-        return unless resolved.passed?
-
-        snapshot = (@dry_run ? {} : Cask::CI::Check.all) if cleanup?(args) && Utils::Bottles.tag.macos?
+        snapshot = cask_snapshot(args)
         already_installed = cask.installed?
         install_args = ["brew", "install", "--cask", cask.full_name]
         install_args << "--verbose" if args.verbose?
@@ -86,14 +64,64 @@ module Homebrew
           end
           installed_dependencies = dependencies.select(&:installed?).map(&:full_name).reverse
           test "brew", "uninstall", "--cask", *installed_dependencies if installed_dependencies.present?
-          if installed && snapshot
-            test("Check uninstall", cask.full_name) do
-              errors = Cask::CI::Check.errors(snapshot, Cask::CI::Check.all, cask:)
-              errors.each { |error| puts GitHub::Actions::Annotation.new(:error, error, file: path.to_s) }
-              raise Cask::CaskError, errors.join("\n") if errors.any?
-            end
-          end
+          check_cask_uninstall(cask, path, snapshot) if installed && snapshot
         end
+      end
+
+      private
+
+      sig { params(args: Homebrew::Cmd::TestBotCmd::Args).returns(T.nilable(Cask::CI::Check::Snapshot)) }
+      def cask_snapshot(args)
+        return if !cleanup?(args) || !Utils::Bottles.tag.macos?
+
+        @dry_run ? {} : Cask::CI::Check.all
+      end
+
+      sig { params(cask: Cask::Cask, path: Pathname, snapshot: Cask::CI::Check::Snapshot).void }
+      def check_cask_uninstall(cask, path, snapshot)
+        test("Check uninstall", cask.full_name) do
+          errors = Cask::CI::Check.errors(snapshot, Cask::CI::Check.all, cask:)
+          errors.each { |error| puts GitHub::Actions::Annotation.new(:error, error, file: path.to_s) }
+          raise Cask::CaskError, errors.join("\n") if errors.any?
+        end
+      end
+
+      sig { params(name: String).returns(T.nilable(Cask::Cask)) }
+      def load_test_cask(name)
+        begin
+          cask = Cask::CaskLoader.load(name)
+        rescue => e
+          # Even a dry run needs the cask definition to plan its steps.
+          test("Load cask", name, dry_run: false) { raise e }
+          return
+        end
+
+        if cask.disabled? || !cask.meets_platform_requirements?(Utils::Bottles.tag)
+          info_header "Skipping #{name} (disabled or unsupported on #{Utils::Bottles.tag})"
+          return
+        end
+        cask
+      end
+
+      sig {
+        params(cask: Cask::Cask, installer: Cask::Installer, args: Homebrew::Cmd::TestBotCmd::Args)
+          .returns(T.nilable(T::Array[Cask::Cask]))
+      }
+      def prepare_cask_test(cask, installer, args)
+        if cleanup?(args)
+          conflicts = T.let(nil, T.nilable(T::Array[String]))
+          test("Resolve conflicts", cask.full_name, dry_run: false) { conflicts = installer.installed_conflicts }
+          return unless conflicts
+
+          test "brew", "uninstall", "--cask", *conflicts if conflicts.present?
+          test "brew", "uninstall", "--cask", "--force", "--zap", cask.full_name
+        end
+
+        dependencies = T.let([], T::Array[Cask::Cask])
+        resolved = test("Resolve dependencies", cask.full_name) do
+          dependencies = installer.missing_cask_and_formula_dependencies.grep(Cask::Cask)
+        end
+        dependencies if resolved.passed?
       end
     end
   end

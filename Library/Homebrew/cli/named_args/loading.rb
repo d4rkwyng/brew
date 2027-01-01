@@ -11,7 +11,7 @@ module Homebrew
           .returns(T.any(Formula, Keg, Cask::Cask, T::Array[Keg]))
       }
       def load_formula_or_cask(name, only: nil, method: nil, warn: false)
-        if method == :bottle && only != :cask && HOMEBREW_BOTTLES_EXTNAME_REGEX.match?(name)
+        if bottle_argument?(name, method, only)
           return Formulary.from_bottle(name, @override_spec || :stable, force_bottle: @force_bottle, flags: @flags)
         end
 
@@ -52,22 +52,8 @@ module Homebrew
             nil
           end
 
-          # Prioritise formulae unless it's a core tap cask (we already prioritised core tap formulae above)
-          if formula_or_kegs && !cask&.tap&.core_cask_tap?
-            if cask || unreadable_error
-              report_package_error(name, "cask", unreadable_error) if unreadable_error
-              opoo package_conflicts_message(name, "formula", cask) unless Context.current.quiet?
-            end
-            return formula_or_kegs
-          elsif cask
-            if keg_like && only.nil? && uninstalled_cask_alias_for_formula?(cask, name)
-              raise NoSuchKegError, name
-            elsif formula_or_kegs && !Context.current.quiet?
-              opoo package_conflicts_message(name, "cask", formula_or_kegs)
-            end
-
-            return cask
-          end
+          package = preferred_package(name, formula_or_kegs, cask, unreadable_error, keg_like:, only:)
+          return package if package
         end
 
         raise unreadable_error if unreadable_error
@@ -78,6 +64,55 @@ module Homebrew
         end
 
         raise NoSuchKegError, name if resolve_formula(name)
+      end
+
+      sig { params(name: String, method: T.nilable(Symbol), only: T.nilable(Symbol)).returns(T::Boolean) }
+      def bottle_argument?(name, method, only)
+        method == :bottle && only != :cask && HOMEBREW_BOTTLES_EXTNAME_REGEX.match?(name)
+      end
+
+      sig {
+        params(name: String, method: T.nilable(Symbol), warn: T::Boolean)
+          .returns(T.any(Formula, Keg, T::Array[Keg]))
+      }
+      def load_formula_or_kegs(name, method:, warn:)
+        case method
+        when nil, :factory, :bottle, :resolve_cask
+          Formulary.factory(name, @override_spec || :stable, warn:, force_bottle: @force_bottle, flags: @flags)
+        when :resolve then resolve_formula(name)
+        when :latest_kegs then resolve_latest_keg(name)
+        when :default_kegs then resolve_default_keg(name)
+        when :kegs then resolve_kegs(name)[1]
+        else
+          raise
+        end
+      end
+
+      sig {
+        params(name: String, formula_or_kegs: T.nilable(T.any(Formula, Keg, T::Array[Keg])),
+               cask: T.nilable(Cask::Cask), unreadable_error: T.nilable(StandardError), keg_like: T::Boolean,
+               only: T.nilable(Symbol))
+          .returns(T.nilable(T.any(Formula, Keg, Cask::Cask, T::Array[Keg])))
+      }
+      def preferred_package(name, formula_or_kegs, cask, unreadable_error, keg_like:, only:)
+        # Prioritise formulae unless it's a core tap cask (we already prioritised core tap formulae above)
+        if formula_or_kegs && !cask&.tap&.core_cask_tap?
+          if cask || unreadable_error
+            report_package_error(name, "cask", unreadable_error) if unreadable_error
+            opoo package_conflicts_message(name, "formula", cask) unless Context.current.quiet?
+          end
+          return formula_or_kegs
+        end
+        return unless cask
+
+        if keg_like && only.nil? && cask.old_tokens.include?(name) && !cask.installed? &&
+           !Formulary.loader_for(name, warn: false).is_a?(Formulary::NullLoader)
+          raise NoSuchKegError, name
+        elsif formula_or_kegs && !Context.current.quiet?
+          opoo package_conflicts_message(name, "cask", formula_or_kegs)
+        end
+
+        cask
       end
 
       sig {
@@ -123,29 +158,6 @@ module Homebrew
         installed_cask_placeholder(name, config:, installed_caskfile:)
       rescue Cask::CaskUnavailableError
         raise if required
-      end
-
-      sig {
-        params(name: String, method: T.nilable(Symbol), warn: T::Boolean)
-          .returns(T.any(Formula, Keg, T::Array[Keg]))
-      }
-      def load_formula_or_kegs(name, method:, warn:)
-        case method
-        when nil, :factory, :bottle, :resolve_cask
-          Formulary.factory(name, @override_spec || :stable, warn:, force_bottle: @force_bottle, flags: @flags)
-        when :resolve then resolve_formula(name)
-        when :latest_kegs then resolve_latest_keg(name)
-        when :default_kegs then resolve_default_keg(name)
-        when :kegs then resolve_kegs(name)[1]
-        else
-          raise
-        end
-      end
-
-      sig { params(cask: Cask::Cask, name: String).returns(T::Boolean) }
-      def uninstalled_cask_alias_for_formula?(cask, name)
-        cask.old_tokens.include?(name) && !cask.installed? &&
-          !Formulary.loader_for(name, warn: false).is_a?(Formulary::NullLoader)
       end
     end
   end

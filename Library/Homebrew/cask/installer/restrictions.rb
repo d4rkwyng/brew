@@ -16,11 +16,13 @@ module Cask
       # for casks triggers a download via `primary_container`.
       cask_tap = @cask.tap
       if cask_tap.present? && (!cask_tap.allowed_by_env? || cask_tap.forbidden_by_env?)
-        cask_error_message = "The installation of #{@cask.full_name} has the tap #{cask_tap}\n" \
-                             "but #{owner} "
-        cask_error_message << "has not allowed this tap in `$HOMEBREW_ALLOWED_TAPS`" unless cask_tap.allowed_by_env?
+        cask_error_message = "forbidden for installation because it has the tap #{cask_tap}\n" \
+                             "but this tap "
+        unless cask_tap.allowed_by_env?
+          cask_error_message << "was not allowed by #{owner} in `$HOMEBREW_ALLOWED_TAPS`"
+        end
         cask_error_message << " and\n" if !cask_tap.allowed_by_env? && cask_tap.forbidden_by_env?
-        cask_error_message << "has forbidden this tap in `$HOMEBREW_FORBIDDEN_TAPS`" if cask_tap.forbidden_by_env?
+        cask_error_message << "was forbidden by #{owner} in `$HOMEBREW_FORBIDDEN_TAPS`" if cask_tap.forbidden_by_env?
         cask_error_message << ".#{owner_contact}"
 
         raise CaskCannotBeInstalledError.new(@cask, cask_error_message)
@@ -33,11 +35,11 @@ module Cask
         next if dep_tap.blank? || (dep_tap.allowed_by_env? && !dep_tap.forbidden_by_env?)
 
         dep_full_name = cask_or_formula.full_name
-        error_message = "The installation of #{@cask} has a dependency #{dep_full_name}\n" \
-                        "from the #{dep_tap} tap but #{owner} "
-        error_message << "has not allowed this tap in `$HOMEBREW_ALLOWED_TAPS`" unless dep_tap.allowed_by_env?
+        error_message = "forbidden for installation because it has a dependency #{dep_full_name}\n" \
+                        "from the #{dep_tap} tap but this tap "
+        error_message << "was not allowed by #{owner} in `$HOMEBREW_ALLOWED_TAPS`" unless dep_tap.allowed_by_env?
         error_message << " and\n" if !dep_tap.allowed_by_env? && dep_tap.forbidden_by_env?
-        error_message << "has forbidden this tap in `$HOMEBREW_FORBIDDEN_TAPS`" if dep_tap.forbidden_by_env?
+        error_message << "was forbidden by #{owner} in `$HOMEBREW_FORBIDDEN_TAPS`" if dep_tap.forbidden_by_env?
         error_message << ".#{owner_contact}"
 
         raise CaskCannotBeInstalledError.new(@cask, error_message)
@@ -71,30 +73,27 @@ module Cask
 
       return if cask_only || skip_cask_deps?
 
-      cask_and_formula_dependencies.each do |dep_cask_or_formula|
-        dep_name, dep_type, variable = if dep_cask_or_formula.is_a?(Cask) && forbidden_casks.present?
-          dep_cask = dep_cask_or_formula
-          env_variable = "HOMEBREW_FORBIDDEN_CASKS"
-          dep_cask_name = if forbidden_casks.include?(dep_cask.token)
-            dep_cask.token
-          elsif forbidden_casks.include?(dep_cask.full_name)
-            dep_cask.full_name
+      cask_and_formula_dependencies.each do |dependency|
+        dep_name, dep_type, variable = case dependency
+        when Cask
+          next if forbidden_casks.empty?
+
+          name = [dependency.token, dependency.full_name].find { |candidate| forbidden_casks.include?(candidate) }
+          [name, "cask", "HOMEBREW_FORBIDDEN_CASKS"]
+        when Formula
+          next if forbidden_formulae.empty?
+
+          name = if forbidden_formulae.include?(dependency.name)
+            dependency.name
+          elsif dependency.tap.present? && forbidden_formulae.include?(dependency.full_name)
+            dependency.full_name
           end
-          [dep_cask_name, "cask", env_variable]
-        elsif dep_cask_or_formula.is_a?(Formula) && forbidden_formulae.present?
-          dep_formula = dep_cask_or_formula
-          formula_name = if forbidden_formulae.include?(dep_formula.name)
-            dep_formula.name
-          elsif dep_formula.tap.present? &&
-                forbidden_formulae.include?(dep_formula.full_name)
-            dep_formula.full_name
-          end
-          [formula_name, "formula", "HOMEBREW_FORBIDDEN_FORMULAE"]
+          [name, "formula", "HOMEBREW_FORBIDDEN_FORMULAE"]
         end
         next if dep_name.blank?
 
         raise CaskCannotBeInstalledError.new(@cask, <<~EOS
-          has a dependency #{dep_name} but the
+          forbidden for installation because it has a dependency #{dep_name} but the
           #{dep_name} #{dep_type} was forbidden for installation by #{owner} in `#{variable}`.#{owner_contact}
         EOS
         )
@@ -118,7 +117,7 @@ module Cask
         next unless forbidden_artifacts.include?(artifact_type)
 
         raise CaskCannotBeInstalledError.new(@cask, <<~EOS
-          contains a '#{artifact_type}' artifact, which is forbidden for installation by #{owner} in `HOMEBREW_FORBIDDEN_CASK_ARTIFACTS`.#{owner_contact}
+          forbidden for installation because it contains a '#{artifact_type}' artifact, which is forbidden for installation by #{owner} in `HOMEBREW_FORBIDDEN_CASK_ARTIFACTS`.#{owner_contact}
         EOS
         )
       end

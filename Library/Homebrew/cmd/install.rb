@@ -219,22 +219,7 @@ module Homebrew
 
         failed_casks = T.let([], T::Array[Cask::Cask])
         prefetched_cask_installers = []
-        check_build_flags(formulae)
-
-        installed_formulae = formulae.select do |f|
-          Install.install_formula?(
-            f,
-            head:                 args.HEAD?,
-            fetch_head:           args.fetch_HEAD?,
-            only_dependencies:    args.only_dependencies?,
-            force:                args.force?,
-            quiet:                args.quiet?,
-            skip_link:            args.skip_link?,
-            overwrite:            args.overwrite?,
-            installed_on_request:,
-            dry_run:,
-          )
-        end
+        installed_formulae = formulae_to_install(formulae, installed_on_request:, dry_run:)
 
         return if formulae.any? && installed_formulae.empty? && casks.empty?
 
@@ -242,29 +227,32 @@ module Homebrew
         require "install/fetch_result"
         initial_package_count = Homebrew.messages.package_count
 
-        formulae_installer = Install.formula_installers(
-          installed_formulae,
-          installed_on_request:,
-          build_bottle:               args.build_bottle?,
+        install_options = {
           force_bottle:               args.force_bottle?,
-          bottle_arch:                args.bottle_arch,
-          ignore_deps:                args.ignore_dependencies?,
-          only_deps:                  args.only_dependencies?,
-          include_test_formulae:      args.include_test_formulae,
           build_from_source_formulae: args.build_from_source_formulae,
-          cc:                         args.cc,
-          git:                        args.git?,
           interactive:                args.interactive?,
           keep_tmp:                   args.keep_tmp?,
           debug_symbols:              args.debug_symbols?,
           force:                      args.force?,
-          overwrite:                  args.overwrite?,
           debug:                      args.debug?,
           quiet:                      args.quiet?,
           verbose:                    args.verbose?,
+        }
+        formulae_installer = Install.formula_installers(
+          installed_formulae,
+          installed_on_request:,
+          build_bottle:               args.build_bottle?,
+          bottle_arch:                args.bottle_arch,
+          ignore_deps:                args.ignore_dependencies?,
+          only_deps:                  args.only_dependencies?,
+          include_test_formulae:      args.include_test_formulae,
+          cc:                         args.cc,
+          git:                        args.git?,
+          overwrite:                  args.overwrite?,
           dry_run:,
           skip_post_install:          args.skip_post_install?,
           skip_link:                  args.skip_link?,
+          **install_options,
         )
 
         shared_download_queue = T.let(nil, T.nilable(Homebrew::DownloadQueue))
@@ -281,41 +269,20 @@ module Homebrew
           Install.perform_preinstall_checks_once
           Install.check_cc_argv(args.cc)
 
+          upgrade_options = { flags: args.flags_only, **install_options }
           dependants = Upgrade.dependants(
             installed_formulae,
-            flags:                      args.flags_only,
-            ask:                        ask,
+            ask:                  ask,
             installed_on_request:,
-            force_bottle:               args.force_bottle?,
-            build_from_source_formulae: args.build_from_source_formulae,
-            interactive:                args.interactive?,
-            keep_tmp:                   args.keep_tmp?,
-            debug_symbols:              args.debug_symbols?,
-            force:                      args.force?,
-            debug:                      args.debug?,
-            quiet:                      args.quiet?,
-            verbose:                    args.verbose?,
             dry_run:,
+            **upgrade_options,
           )
 
           # Main block: if asking the user is enabled, show dry-run information.
           if ask
             shared_download_queue&.fetch(only: Resource::BottleManifest,
                                          heading: "Downloading bottle manifests", allow_failures: true)
-            Install.ask_formulae(
-              formulae_installer,
-              dependants,
-              flags:                      args.flags_only,
-              force_bottle:               args.force_bottle?,
-              build_from_source_formulae: args.build_from_source_formulae,
-              interactive:                args.interactive?,
-              keep_tmp:                   args.keep_tmp?,
-              debug_symbols:              args.debug_symbols?,
-              force:                      args.force?,
-              debug:                      args.debug?,
-              quiet:                      args.quiet?,
-              verbose:                    args.verbose?,
-            )
+            Install.ask_formulae(formulae_installer, dependants, **upgrade_options)
           end
         # Ensure the early download queue is shut down on interrupts and declined prompts.
         rescue Exception # rubocop:disable Lint/RescueException
@@ -323,26 +290,16 @@ module Homebrew
           raise
         end
 
-        dependent_formulae_installer = if dry_run
-          []
+        dependent_formulae_installer = []
+        planned_version_changes = []
+        if dry_run
+          planned_version_changes = dependants.upgradeable.map { |formula| Upgrade.formula_version_change(formula) }
         else
-          Upgrade.dependent_formula_installers(
-            dependants,
-            installed_formulae,
-            flags:                      args.flags_only,
-            force_bottle:               args.force_bottle?,
-            build_from_source_formulae: args.build_from_source_formulae,
-            interactive:                args.interactive?,
-            keep_tmp:                   args.keep_tmp?,
-            debug_symbols:              args.debug_symbols?,
-            force:                      args.force?,
-            debug:                      args.debug?,
-            quiet:                      args.quiet?,
-            verbose:                    args.verbose?,
-          )
+          dependent_formulae_installer = Upgrade.dependent_formula_installers(dependants, installed_formulae,
+                                                                              **upgrade_options)
         end
 
-        if !dry_run && (formulae_installer.any? || dependent_formulae_installer.any? || fetch_casks.any?)
+        if !dry_run && [formulae_installer, dependent_formulae_installer, fetch_casks].any?(&:any?)
           download_queue = shared_download_queue || Homebrew::DownloadQueue.new(pour: true)
           shared_download_queue = nil
           fetched = fetch_installers(formulae_installer, dependent_formulae_installer, fetch_casks,
@@ -361,23 +318,16 @@ module Homebrew
           dry_run:,
           verbose: args.verbose?,
           cleanup: false,
+          planned_version_changes:,
         )
 
         installed_or_upgraded_formulae |= Upgrade.upgrade_dependents(
           dependants, installed_formulae,
-          flags:                         args.flags_only,
           dry_run:,
-          force_bottle:                  args.force_bottle?,
-          build_from_source_formulae:    args.build_from_source_formulae,
-          interactive:                   args.interactive?,
-          keep_tmp:                      args.keep_tmp?,
-          debug_symbols:                 args.debug_symbols?,
-          force:                         args.force?,
-          debug:                         args.debug?,
-          quiet:                         args.quiet?,
-          verbose:                       args.verbose?,
           cleanup:                       false,
-          prefetched_formula_installers: dependent_formulae_installer
+          prefetched_formula_installers: dependent_formulae_installer,
+          planned_version_changes:,
+          **upgrade_options
         )
 
         Install.finish_installation(
@@ -390,6 +340,29 @@ module Homebrew
         return if cask_upgrade_summary.blank? || Homebrew.messages.package_count - initial_package_count < 2
 
         Cask::Upgrade.show_upgrade_summary(cask_upgrade_summary, verb: "Upgraded")
+      end
+
+      sig {
+        params(formulae: T::Array[Formula], installed_on_request: T::Boolean, dry_run: T::Boolean)
+          .returns(T::Array[Formula])
+      }
+      def formulae_to_install(formulae, installed_on_request:, dry_run:)
+        check_build_flags(formulae)
+
+        formulae.select do |f|
+          Install.install_formula?(
+            f,
+            head:                 args.HEAD?,
+            fetch_head:           args.fetch_HEAD?,
+            only_dependencies:    args.only_dependencies?,
+            force:                args.force?,
+            quiet:                args.quiet?,
+            skip_link:            args.skip_link?,
+            overwrite:            args.overwrite?,
+            installed_on_request:,
+            dry_run:,
+          )
+        end
       end
 
       # Check tool availability and warn about unsupported source builds.
@@ -578,7 +551,7 @@ module Homebrew
         name = case e
         when FormulaOrCaskUnavailableError then e.name
         when Cask::CaskUnavailableError then e.token
-        else T.absurd(e)
+        else T.absurd(e) # simplecov:disable
         end
 
         report_missing_package(name, e)

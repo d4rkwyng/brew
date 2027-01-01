@@ -338,13 +338,12 @@ module Utils
       parsed = Prism.parse(source)
       return source unless parsed.success?
 
-      nodes = T.let([], T::Array[Prism::Node])
-      parsed.value.statements.body.grep(Prism::ClassNode).each do |definition|
-        body = definition.body
-        nodes << body if body && definition.constant_path.slice == class_name
+      class_bodies = parsed.value.statements.body.grep(Prism::ClassNode).filter_map do |definition|
+        definition.body if definition.constant_path.slice == class_name
       end
-      return source if nodes.empty?
+      return source if class_bodies.empty?
 
+      nodes = T.let(class_bodies, T::Array[Prism::Node])
       edits = T.let({}, T::Hash[Prism::Location, T.nilable(String)])
       while (node = nodes.pop)
         if bottle_declaration?(node)
@@ -352,13 +351,7 @@ module Utils
           next
         end
 
-        operands = case node
-        when Prism::AndNode, Prism::OrNode then [node.right]
-        when Prism::RescueModifierNode then [node.expression, node.rescue_expression]
-        when Prism::IfNode
-          [node.statements, node.subsequent&.statements].compact.flat_map(&:body) if node.then_keyword == "?"
-        end
-        if operands
+        if (operands = bottle_expression_operands(node))
           operands.each do |operand|
             if bottle_declaration?(operand)
               edits[operand.location] = "nil"
@@ -393,6 +386,17 @@ module Utils
       end
       Utils::Ruby.replace_statements(source, parsed.value, edits, remove_blank_line: true)
     end
+
+    sig { params(node: Prism::Node).returns(T.nilable(T::Array[Prism::Node])) }
+    def self.bottle_expression_operands(node)
+      case node
+      when Prism::AndNode, Prism::OrNode then [node.right]
+      when Prism::RescueModifierNode then [node.expression, node.rescue_expression]
+      when Prism::IfNode
+        [node.statements, node.subsequent&.statements].compact.flat_map(&:body) if node.then_keyword == "?"
+      end
+    end
+    private_class_method :bottle_expression_operands
 
     # Load only the installed tap formula named by bottle metadata.
     sig { params(name: String, path: String).returns(Formula) }
@@ -475,7 +479,12 @@ module Utils
       end
 
       _, tag, = extname_tag_rebuild(bottle_file.to_s)
-      [tap, entry.dig("bottle", "tags", tag, "tab")]
+      attributes = entry.dig("bottle", "tags", tag, "tab")
+      if attributes.is_a?(Hash)
+        cellar = entry.dig("bottle", "cellar")
+        attributes["bottle_relocatable"] = BottleSpecification::RELOCATABLE_CELLARS.any? { it.to_s == cellar }
+      end
+      [tap, attributes]
     end
     private_class_method :bottle_json_entry
 
@@ -531,7 +540,9 @@ module Utils
       end
 
       tab ||= keg.tab
-      tab.runtime_dependencies = Tab.runtime_deps_hash(formula, formula.runtime_dependencies(read_from_tab: false))
+      # Let FormulaInstaller scan for undeclared dependencies after relocation to avoid caching placeholder paths.
+      dependencies = formula.runtime_dependencies(read_from_tab: false, undeclared: false)
+      tab.runtime_dependencies = Tab.runtime_deps_hash(formula, dependencies)
       tab
     end
 

@@ -25,36 +25,21 @@ module Homebrew
           test "brew", "deps", "--tree", "--prune", "--annotate", "--include-build", "--include-test",
                named_args: formula_name
 
-          deps_without_compatible_bottles = formula.deps.map(&:to_formula)
-          deps_without_compatible_bottles.reject! do |dep|
-            bottled_or_built?(dep, @built_formulae - @skipped_or_failed_formulae)
-          end
+          deps_without_compatible_bottles = dependencies_without_bottles(formula)
           bottled_on_current_version = bottled?(formula, no_older_versions: true)
 
           if deps_without_compatible_bottles.present? && !bottled_on_current_version
-            message = <<~EOS
+            skipped formula_name, <<~EOS
               #{formula_name} has dependencies without compatible bottles:
                 #{deps_without_compatible_bottles.join("\n  ")}
             EOS
-            skipped formula_name, message
             return
           end
 
           ignore_failures = !args.test_default_formula? && !bottled_on_current_version && !new_formula
 
           unless build_bottle?(formula, args:)
-            if GitHub::Actions.env_set?
-              puts GitHub::Actions::Annotation.new(
-                :warning,
-                "#{formula} has unbottled dependencies, so a bottle will not be built.",
-                title: "No bottle built for #{formula}",
-                file:  formula.path.to_s.delete_prefix("#{repository}/"),
-              )
-            else
-              onoe "Not building a bottle for #{formula} because it has unbottled dependencies."
-            end
-
-            skipped formula_name, "No bottle built."
+            report_unbottled_dependencies(formula, formula_name)
             return
           end
 
@@ -128,17 +113,46 @@ module Homebrew
           @built_formulae << formula.full_name
           test_linkage_and_formula(formula, formula_name, deps, args:, ignore_failures:)
         ensure
-          @tested_formulae_count += 1
-          cleanup_bottle_etc_var(formula) if cleanup?(args)
-
-          # Keep tested formulae usable by subsequent tests and Homebrew itself.
-          if @unchanged_dependencies.present? && formula.latest_version_installed?
-            @unchanged_dependencies -= formula.runtime_formula_dependencies.map(&:full_name)
-          end
-          if @unchanged_dependencies.present?
-            test "brew", "uninstall", "--formulae", "--force", "--ignore-dependencies", *@unchanged_dependencies
-          end
+          finish_formula_test(formula, args:)
         end
+      end
+
+      sig { params(formula: Formula).returns(T::Array[Formula]) }
+      def dependencies_without_bottles(formula)
+        built = @built_formulae - @skipped_or_failed_formulae
+        formula.deps.map(&:to_formula).reject do |dep|
+          bottled_or_built?(dep, built)
+        end
+      end
+
+      sig { params(formula: Formula, args: Homebrew::Cmd::TestBotCmd::Args).void }
+      def finish_formula_test(formula, args:)
+        @tested_formulae_count += 1
+        cleanup_bottle_etc_var(formula) if cleanup?(args)
+
+        # Keep tested formulae usable by subsequent tests and Homebrew itself.
+        if @unchanged_dependencies.present? && formula.latest_version_installed?
+          @unchanged_dependencies -= formula.runtime_formula_dependencies.map(&:full_name)
+        end
+        return if @unchanged_dependencies.blank?
+
+        test "brew", "uninstall", "--formulae", "--force", "--ignore-dependencies", *@unchanged_dependencies
+      end
+
+      sig { params(formula: Formula, formula_name: String).void }
+      def report_unbottled_dependencies(formula, formula_name)
+        if GitHub::Actions.env_set?
+          puts GitHub::Actions::Annotation.new(
+            :warning,
+            "#{formula} has unbottled dependencies, so a bottle will not be built.",
+            title: "No bottle built for #{formula}",
+            file:  formula.path.to_s.delete_prefix("#{repository}/"),
+          )
+        else
+          onoe "Not building a bottle for #{formula} because it has unbottled dependencies."
+        end
+
+        skipped formula_name, "No bottle built."
       end
     end
   end

@@ -12,8 +12,6 @@ module Homebrew
     include Utils::Output::Mixin
     extend Utils::Output::Mixin
 
-    module_function
-
     BUNDLE_CORE_TYPES = T.let({
       brew: "formula dependencies",
       cask: "cask dependencies",
@@ -682,6 +680,12 @@ module Homebrew
         odisabled:   true,
         replacement: "the default IRB backend (Pry is largely unmaintained upstream)",
       },
+      HOMEBREW_RELEASE_COOLDOWN_NOW:             {
+        description: "If set to an ISO 8601 time, delay npm and PyPI packages published within the day before " \
+                     "it rather than before the current time, so every build in a CI run resolves the same " \
+                     "dependency versions. Times without an offset are UTC. Times in the future use the " \
+                     "current time, so the delay is never shorter.",
+      },
       HOMEBREW_REQUIRE_TAP_TRUST:                {
         description: "Previously made Homebrew require non-official tap formulae, casks and commands to be trusted " \
                      "with `brew trust` before loading them. This is now the default unless " \
@@ -827,7 +831,7 @@ module Homebrew
     ANALYTICS_VARIABLES = T.let(analytics_variables.freeze, T::Array[Symbol])
 
     sig { params(env: Symbol, hash: T::Hash[Symbol, T.untyped]).returns(String) }
-    def env_method_name(env, hash)
+    def self.env_method_name(env, hash)
       method_name = env.to_s
                        .sub(/^HOMEBREW_/, "")
                        .downcase
@@ -836,14 +840,14 @@ module Homebrew
     end
 
     sig { params(hash: T::Hash[Symbol, T.untyped]).returns(T::Boolean) }
-    def hidden?(hash)
+    def self.hidden?(hash)
       !!(hash[:hidden] || hash[:odeprecated] || hash[:odisabled])
     end
 
     # The default value as human text, e.g. for the manpage or analytics:
     # `default_text` summarises defaults that vary by platform or machine.
     sig { params(env: Symbol).returns(T.nilable(String)) }
-    def default_description(env)
+    def self.default_description(env)
       hash = ENVS[env]
       return if hash.nil?
 
@@ -870,7 +874,7 @@ module Homebrew
     FALSY_VALUES = %w[false no off nil 0].freeze
 
     sig { params(env: Symbol).returns(T::Boolean) }
-    def non_default_variable?(env)
+    def self.non_default_variable?(env)
       value = ENV.fetch(env.to_s, nil)
       # Blank values behave like unset in the generated accessors.
       return false if value.blank?
@@ -890,7 +894,7 @@ module Homebrew
     # it itself, e.g. `HOMEBREW_EDITOR` from `EDITOR`. The matching Bash
     # records `HOMEBREW_USER_SET_VARS` in `bin/brew` before any exports.
     sig { params(env: Symbol).returns(T::Boolean) }
-    def user_set_variable?(env)
+    def self.user_set_variable?(env)
       return false if ENV.fetch(env.to_s, nil).blank?
       return true unless env.to_s.start_with?("HOMEBREW_")
 
@@ -898,7 +902,7 @@ module Homebrew
     end
 
     sig { returns(T::Array[String]) }
-    def non_default_variables
+    def self.non_default_variables
       ENV.filter_map do |env, _value|
         env_symbol = env.to_sym
         env if ENVS.key?(env_symbol) && user_set_variable?(env_symbol) && non_default_variable?(env_symbol)
@@ -912,7 +916,7 @@ module Homebrew
       method_name = env_method_name(env, hash)
       env = env.to_s
 
-      define_method(method_name) do
+      define_singleton_method(method_name) do
         if hash[:boolean]
           if (disabled_by = hash[:disabled_by])
             disabled_method = env_method_name(disabled_by, ENVS.fetch(disabled_by))
@@ -949,7 +953,7 @@ module Homebrew
     end
 
     sig { params(env: T.any(String, Symbol), hash: T::Hash[Symbol, T.untyped]).returns(T.nilable(String)) }
-    def env_value(env, hash)
+    def self.env_value(env, hash)
       env = env.to_s
       env_value = ENV.fetch(env, nil)
       return if env_value.nil?
@@ -964,7 +968,7 @@ module Homebrew
     end
 
     sig { params(env: String, hash: T::Hash[Symbol, T.untyped]).void }
-    def odeprecated_env(env, hash)
+    def self.odeprecated_env(env, hash)
       return if !hash[:odeprecated] && !hash[:odisabled]
       return unless env_deprecation_applies?(hash)
 
@@ -976,7 +980,7 @@ module Homebrew
     end
 
     sig { params(hash: T::Hash[Symbol, T.untyped]).returns(T::Boolean) }
-    def env_deprecation_applies?(hash)
+    def self.env_deprecation_applies?(hash)
       commands = Array(hash[:commands]).map(&:to_s)
       command = ENV.fetch("HOMEBREW_COMMAND", nil)
       return false if commands.present? && command.present? && commands.exclude?(command)
@@ -989,12 +993,12 @@ module Homebrew
     end
 
     sig { returns(T::Boolean) }
-    def bottle_domain_custom?
+    def self.bottle_domain_custom?
       Homebrew::EnvConfig.bottle_domain != HOMEBREW_BOTTLE_DEFAULT_DOMAIN
     end
 
     sig { returns(String) }
-    def make_jobs
+    def self.make_jobs
       jobs = ENV["HOMEBREW_MAKE_JOBS"].to_i
       return jobs.to_s if jobs.positive?
 
@@ -1005,7 +1009,7 @@ module Homebrew
     end
 
     sig { returns(T::Array[String]) }
-    def cask_opts
+    def self.cask_opts
       Shellwords.shellsplit(ENV.fetch("HOMEBREW_CASK_OPTS", ""))
     rescue ArgumentError => e
       odie "HOMEBREW_CASK_OPTS is not valid shell syntax: #{e.message}"
@@ -1026,7 +1030,7 @@ module Homebrew
     end
 
     sig { returns(T::Boolean) }
-    def cask_opts_require_sha?
+    def self.cask_opts_require_sha?
       return true if cask_opts.include?("--require-sha")
 
       method_name = :cask_opts_require_sha
@@ -1035,22 +1039,22 @@ module Homebrew
     end
 
     sig { returns(T::Boolean) }
-    def forbid_packages_from_paths?
+    def self.forbid_packages_from_paths?
       true
     end
 
     sig { returns(T::Boolean) }
-    def automatically_set_no_install_from_api?
+    def self.automatically_set_no_install_from_api?
       ENV["HOMEBREW_AUTOMATICALLY_SET_NO_INSTALL_FROM_API"].present?
     end
 
     sig { returns(T::Boolean) }
-    def devcmdrun?
+    def self.devcmdrun?
       Homebrew::Settings.read("devcmdrun") == "true"
     end
 
     sig { returns(Integer) }
-    def download_concurrency
+    def self.download_concurrency
       concurrency = ENV.fetch("HOMEBREW_DOWNLOAD_CONCURRENCY", "auto")
       concurrency = if concurrency == "auto"
         require "os"

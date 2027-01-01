@@ -37,7 +37,7 @@ module RuboCop
               problem "Formulae in homebrew/core should use OpenBLAS as the default serial linear algebra library."
             end
 
-            if find_node_method_by_name(body_node, :keg_only)&.source&.include?("HOMEBREW_PREFIX")
+            if find_node_method_by_name(body_node, :keg_only)&.source.to_s.include?("HOMEBREW_PREFIX")
               problem "`keg_only` reason should not include `$HOMEBREW_PREFIX` " \
                       "as it creates confusing `brew info` output."
             end
@@ -81,6 +81,13 @@ module RuboCop
             problem "Use separate `make` calls"
           end
 
+          audit_path_concatenation(body_node)
+        end
+
+        private
+
+        sig { params(body_node: RuboCop::AST::Node).void }
+        def audit_path_concatenation(body_node)
           find_every_method_call_by_name(body_node, :+).each do |plus_node|
             next unless (receiver = plus_node.receiver)&.send_type?
             next unless (path_arg = plus_node.first_argument&.str_content)

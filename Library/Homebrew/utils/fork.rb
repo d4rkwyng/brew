@@ -63,11 +63,7 @@ module Utils
       ENV["HOMEBREW_NO_BOOTSNAP"] = "1"
       error_pipe = server.path
       ENV["HOMEBREW_ERROR_PIPE"] = error_pipe
-      if child_message_handler
-        ENV["HOMEBREW_CHILD_MESSAGE_CHANNEL"] = "1"
-      else
-        ENV.delete("HOMEBREW_CHILD_MESSAGE_CHANNEL")
-      end
+      ENV["HOMEBREW_CHILD_MESSAGE_CHANNEL"] = child_message_handler ? "1" : nil
       server.close
       error_read.close
       response_write&.close
@@ -139,6 +135,13 @@ module Utils
       reader.join
     end
 
+    check_child_status(data)
+  ensure
+    server&.close
+  end
+
+  sig { params(data: String).void }
+  def self.check_child_status(data)
     # 130 is the exit status for a process interrupted via Ctrl-C.
     raise Interrupt if $CHILD_STATUS.exitstatus == 130
     raise Interrupt if $CHILD_STATUS.termsig == Signal.list["INT"]
@@ -149,9 +152,8 @@ module Utils
     end
 
     raise ChildProcessError, $CHILD_STATUS unless $CHILD_STATUS.success?
-  ensure
-    server&.close
   end
+  private_class_method :check_child_status
 
   sig { returns(IO) }
   def self.forked_child_error_pipe
@@ -209,7 +211,7 @@ module Utils
     coder = JSON::Coder.new do |object|
       case object
       when Exception then child_error_hash(object)
-      when Pathname then object.to_s
+      when Pathname, PATH then object.to_s
       else object
       end
     end

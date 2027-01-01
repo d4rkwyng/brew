@@ -72,30 +72,12 @@ module Homebrew
 
       sig { override.void }
       def run
-        tap = args.tap&.then { |name| Tap.fetch(name) }
-        if tap.nil? == args.no_named?
-          raise UsageError, "This command requires either a <formula> argument or `--tap`."
-        end
+        tap = verification_tap
 
+        json = args.json?
         disabled_formulae = []
         bottles = if tap
-          raise TapUnavailableError, tap.name unless tap.installed?
-
-          check_api_revision(tap) if tap.core_tap?
-
-          # The JSON API has only this system's bottle of each formula and not the index that the tap pins.
-          Homebrew::API.with_no_api_env do
-            tap.formula_names.flat_map do |name|
-              formula = Formulary.factory(name)
-              # Nothing installs or rebottles a disabled formula: the only bottles that are left out.
-              if formula.disabled?
-                disabled_formulae << name
-                next []
-              end
-
-              formula.bottle_specification.collector.tags.filter_map { |tag| formula.bottle_for_tag(tag) }
-            end
-          end
+          tap_bottles(tap, disabled_formulae)
         else
           requested_bottles
         end
@@ -119,7 +101,7 @@ module Homebrew
             verified += 1
             # A catalogue of statements does not fit in memory either.
             attestations << attestation if tap.nil?
-            oh1 "#{bottle.filename} has a valid attestation" if tap.nil? && !args.json?
+            oh1 "#{bottle.filename} has a valid attestation" if tap.nil? && !json
           rescue Homebrew::Attestation::UnsupportedTapError,
                  Homebrew::Attestation::MissingAttestationError,
                  Homebrew::Attestation::InvalidAttestationError,
@@ -150,31 +132,11 @@ module Homebrew
         end
         download_queue.shutdown
 
-        if tap&.core_tap?
-          OnSystem::VALID_OS_ARCH_TAGS.each do |tag|
-            SimulateSystem.with_tag(tag) do
-              (tap.formula_names - disabled_formulae).each do |name|
-                api_bottle = Homebrew::API::Internal.formula_hash(name) || {}
-                bottle_tag = api_bottle["bottle_tag"]&.delete_prefix(":")&.to_sym || tag.to_sym
-                # A formula whose one bottle is for every platform has it for this one, whatever the API has.
-                registry_checksums = checksums.fetch([name, bottle_tag]) { checksums.fetch([name, :all], [nil, nil]) }
-                next if registry_checksums.nil?
-                next if registry_checksums == api_bottle.values_at("bottle_checksum", "bottle_manifest_checksum")
-
-                failures["#{name} (#{tag} API)"] =
-                  "The JSON API names another bottle or manifest than the tap and the registry do."
-                ofail "The JSON API for #{tag} names another bottle or manifest for #{name} " \
-                      "than the tap and the registry do."
-              end
-            end
-            # The API of every platform does not fit in memory at once.
-            Homebrew::API::Internal.clear_cache
-          end
-        end
+        check_api_bottles(tap.formula_names - disabled_formulae, checksums, failures) if tap&.core_tap?
 
         if tap.nil?
-          puts attestations.to_json if args.json?
-        elsif args.json?
+          puts attestations.to_json if json
+        elsif json
           puts JSON.pretty_generate(bottles: bottles.count, verified:, unattested:, failures:,
                                     disabled_formulae:, manifests_fetched:,
                                     fetch_seconds:     fetch_seconds.round(1))
@@ -191,6 +153,37 @@ module Homebrew
       end
 
       private
+
+      sig { returns(T.nilable(Tap)) }
+      def verification_tap
+        tap = args.tap&.then { |name| Tap.fetch(name) }
+        if tap.nil? == args.no_named?
+          raise UsageError, "This command requires either a <formula> argument or `--tap`."
+        end
+
+        tap
+      end
+
+      sig { params(tap: Tap, disabled_formulae: T::Array[String]).returns(T::Array[::Bottle]) }
+      def tap_bottles(tap, disabled_formulae)
+        raise TapUnavailableError, tap.name unless tap.installed?
+
+        check_api_revision(tap) if tap.core_tap?
+
+        # The JSON API has only this system's bottle of each formula and not the index that the tap pins.
+        Homebrew::API.with_no_api_env do
+          tap.formula_names.flat_map do |name|
+            formula = Formulary.factory(name)
+            # Nothing installs or rebottles a disabled formula: the only bottles that are left out.
+            if formula.disabled?
+              disabled_formulae << name
+              next []
+            end
+
+            formula.bottle_specification.collector.tags.filter_map { |tag| formula.bottle_for_tag(tag) }
+          end
+        end
+      end
 
       sig {
         params(slice: T::Array[::Bottle], download_queue: Homebrew::DownloadQueue)
@@ -251,6 +244,32 @@ module Homebrew
               bottle
             end
           end
+        end
+      end
+
+      sig {
+        params(names: T::Array[String], checksums: T::Hash[[String, Symbol], T.nilable([String, String])],
+               failures: T::Hash[String, String]).void
+      }
+      def check_api_bottles(names, checksums, failures)
+        OnSystem::VALID_OS_ARCH_TAGS.each do |tag|
+          SimulateSystem.with_tag(tag) do
+            names.each do |name|
+              api_bottle = Homebrew::API::Internal.formula_hash(name) || {}
+              bottle_tag = api_bottle["bottle_tag"]&.delete_prefix(":")&.to_sym || tag.to_sym
+              # A formula whose one bottle is for every platform has it for this one, whatever the API has.
+              registry_checksums = checksums.fetch([name, bottle_tag]) { checksums.fetch([name, :all], [nil, nil]) }
+              next if registry_checksums.nil?
+              next if registry_checksums == api_bottle.values_at("bottle_checksum", "bottle_manifest_checksum")
+
+              failures["#{name} (#{tag} API)"] =
+                "The JSON API names another bottle or manifest than the tap and the registry do."
+              ofail "The JSON API for #{tag} names another bottle or manifest for #{name} " \
+                    "than the tap and the registry do."
+            end
+          end
+          # The API of every platform does not fit in memory at once.
+          Homebrew::API::Internal.clear_cache
         end
       end
     end

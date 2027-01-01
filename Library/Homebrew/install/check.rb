@@ -17,17 +17,7 @@ module Homebrew
     def self.install_formula?(formula, head: false, fetch_head: false, only_dependencies: false, force: false,
                               quiet: false, skip_link: false, overwrite: false, installed_on_request: true,
                               dry_run: false)
-      # HEAD-only without --HEAD is an error
-      if !head && formula.stable.nil?
-        odie <<~EOS
-          #{formula.full_name} is a HEAD-only formula.
-          To install it, run:
-            brew install --HEAD #{formula.full_name}
-        EOS
-      end
-
-      # --HEAD, fail with no head defined
-      odie "No head is defined for #{formula.full_name}" if head && formula.head.nil?
+      check_requested_spec(formula, head:)
 
       installed_head_version = formula.latest_head_version
       new_head_installed = installed_head_version &&
@@ -51,11 +41,7 @@ module Homebrew
         installed_version = head ? installed_head_version : formula.pkg_version
         return true if install_existing_version?(formula, installed_version, only_dependencies:, overwrite:, quiet:)
       elsif !installed && (old_formula = formula.old_installed_formulae.first)
-        if !old_formula.linked? && !old_formula.keg_only?
-          warn_unlinked(old_formula, old_formula.any_installed_version)
-        elsif !quiet
-          opoo "#{old_formula.full_name} #{old_formula.any_installed_version} is already installed."
-        end
+        warn_old_formula(old_formula, quiet:)
       elsif formula.migration_needed? && !force
         # Check if the formula we try to install is the same as installed
         # but not migrated one. If --force is passed then install anyway.
@@ -75,17 +61,49 @@ module Homebrew
       end
 
       # Even if we don't install this formula, mark it as requested when appropriate.
-      return false if dry_run || !installed_on_request || !formula.opt_prefix.directory?
-
-      keg = Keg.new(Utils::Path.resolved_path(formula.opt_prefix))
-      tab = keg.tab
-      unless tab.installed_on_request
-        tab.installed_on_request = true
-        tab.write
-      end
+      mark_installed_on_request(formula, dry_run:) if installed_on_request
 
       false
     end
+
+    sig { params(formula: Formula, dry_run: T::Boolean).void }
+    private_class_method def self.mark_installed_on_request(formula, dry_run:)
+      return if dry_run
+      return unless formula.opt_prefix.directory?
+
+      keg = Keg.new(Utils::Path.resolved_path(formula.opt_prefix))
+      tab = keg.tab
+      return if tab.installed_on_request
+
+      tab.installed_on_request = true
+      tab.write
+    end
+
+    sig { params(formula: Formula, head: T::Boolean).void }
+    def self.check_requested_spec(formula, head:)
+      # HEAD-only without --HEAD is an error
+      if !head && formula.stable.nil?
+        odie <<~EOS
+          #{formula.full_name} is a HEAD-only formula.
+          To install it, run:
+            brew install --HEAD #{formula.full_name}
+        EOS
+      end
+
+      # --HEAD, fail with no head defined
+      odie "No head is defined for #{formula.full_name}" if head && formula.head.nil?
+    end
+    private_class_method :check_requested_spec
+
+    sig { params(old_formula: Formula, quiet: T::Boolean).void }
+    def self.warn_old_formula(old_formula, quiet:)
+      if !old_formula.linked? && !old_formula.keg_only?
+        warn_unlinked(old_formula, old_formula.any_installed_version)
+      elsif !quiet
+        opoo "#{old_formula.full_name} #{old_formula.any_installed_version} is already installed."
+      end
+    end
+    private_class_method :warn_old_formula
 
     sig {
       params(formula: Formula, installed_version: T.nilable(PkgVersion), only_dependencies: T::Boolean,

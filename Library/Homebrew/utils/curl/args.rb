@@ -3,8 +3,6 @@
 
 module Utils
   module Curl
-    module_function
-
     # Keep environment options in sync with setup_curl_args in utils/curl.sh.
     sig {
       params(
@@ -22,7 +20,7 @@ module Utils
         use_homebrew_curl: T::Boolean,
       ).returns(T::Array[String])
     }
-    def curl_args(
+    module_function def curl_args(
       *extra_args,
       connect_timeout: nil,
       max_time: nil,
@@ -36,20 +34,7 @@ module Utils
       user_agent: nil,
       use_homebrew_curl: false
     )
-      args = []
-
-      # Personal curl defaults can change downloads or the output Homebrew parses.
-      # --disable must be first to ignore them, even when the shim adds certificate options.
-      curlrc = Homebrew::EnvConfig.curlrc
-      if curlrc&.start_with?("/")
-        # Load only the explicit config; --config alone also loads the default curlrc.
-        args << "--disable" << "--config" << curlrc
-      elsif curlrc
-        # This matches legacy behaviour: `HOMEBREW_CURLRC` was a bool,
-        # omitting `--disable` when present.
-      else
-        args << "--disable"
-      end
+      args = T.let(curl_config_args, T::Array[T.any(String, Integer, Float)])
 
       args << "--cookie" << if cookies
         cookies.map { |k, v| "#{k}=#{v}" }.join(";")
@@ -62,18 +47,7 @@ module Utils
 
       args << "--show-error" if show_error
 
-      if user_agent != :curl
-        args << "--user-agent" << case user_agent
-        when :browser, :fake
-          HOMEBREW_USER_AGENT_FAKE_SAFARI
-        when :default, nil
-          HOMEBREW_USER_AGENT_CURL
-        when String
-          user_agent
-        else
-          raise TypeError, ":user_agent must be :browser/:fake, :default, :curl, or a String"
-        end
-      end
+      args << "--user-agent" << curl_user_agent(user_agent) if user_agent != :curl
 
       args << "--header" << "Accept-Language: en"
       case header
@@ -83,12 +57,7 @@ module Utils
         header.each { |h| args << "--header" << h.strip }
       end
 
-      if show_output != true
-        args << "--fail"
-        args << "--progress-bar" unless Context.current.verbose?
-        args << "--verbose" if Homebrew::EnvConfig.curl_verbose?
-        args << "--silent" if !$stdout.tty? || Context.current.quiet?
-      end
+      args.concat(curl_output_args) if show_output != true
 
       args << "--connect-timeout" << connect_timeout.round(3) if connect_timeout.present?
       args << "--max-time" << max_time.round(3) if max_time.present?
@@ -111,20 +80,63 @@ module Utils
       (args + extra_args).map(&:to_s)
     end
 
+    sig { returns(T::Array[String]) }
+    module_function def curl_output_args
+      args = ["--fail"]
+      args << "--progress-bar" unless Context.current.verbose?
+      args << "--verbose" if Homebrew::EnvConfig.curl_verbose?
+      args << "--silent" if !$stdout.tty? || Context.current.quiet?
+      args
+    end
+    private_class_method :curl_output_args
+
+    sig { returns(T::Array[String]) }
+    module_function def curl_config_args
+      # Personal curl defaults can change downloads or the output Homebrew parses.
+      # --disable must be first to ignore them, even when the shim adds certificate options.
+      curlrc = Homebrew::EnvConfig.curlrc
+      if curlrc&.start_with?("/")
+        # Load only the explicit config; --config alone also loads the default curlrc.
+        ["--disable", "--config", curlrc]
+      elsif curlrc
+        # This matches legacy behaviour: `HOMEBREW_CURLRC` was a bool,
+        # omitting `--disable` when present.
+        []
+      else
+        ["--disable"]
+      end
+    end
+    private_class_method :curl_config_args
+
+    sig { params(user_agent: T.nilable(T.any(String, Symbol))).returns(String) }
+    module_function def curl_user_agent(user_agent)
+      case user_agent
+      when :browser, :fake
+        HOMEBREW_USER_AGENT_FAKE_SAFARI
+      when :default, nil
+        HOMEBREW_USER_AGENT_CURL
+      when String
+        user_agent
+      else
+        raise TypeError, ":user_agent must be :browser/:fake, :default, :curl, or a String"
+      end
+    end
+    private_class_method :curl_user_agent
+
     sig { params(url: String, resolved_url: String).returns(T::Boolean) }
-    def insecure_redirect?(url:, resolved_url:)
+    module_function def insecure_redirect?(url:, resolved_url:)
       Homebrew::EnvConfig.no_insecure_redirect? &&
         url.start_with?("https://") && !resolved_url.start_with?("https://")
     end
 
     sig { returns(T::Array[String]) }
-    def https_redirect_curl_args
+    module_function def https_redirect_curl_args
       HTTPS_REDIRECT_CURL_ARGS
     end
 
     # Keep redirect policy in sync with setup_curl_args in utils/curl.sh.
     sig { params(args: T::Array[String]).returns(T::Array[String]) }
-    def no_insecure_redirect_curl_args(args)
+    module_function def no_insecure_redirect_curl_args(args)
       return args unless Homebrew::EnvConfig.no_insecure_redirect?
 
       # `--proto-redir =https` tells `curl --location` to reject any redirect

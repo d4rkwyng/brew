@@ -213,39 +213,16 @@ module Homebrew
 
           ["PyPI", purl_for("PyPI", name:, version:)]
         when %r{\Ahttps://registry\.npmjs\.org/(?:((?:@|%40)[^/]+)/)?([^/@%][^/]*)/-/}
-          namespace = Regexp.last_match(1)
-          name = Regexp.last_match(2)
-          return if name.nil?
-
-          if namespace
-            decoded = decode(namespace)
-            namespace = "@#{decoded.delete_prefix("@")}"
-          end
-          name = decode(name)
-          return unless (version = version_after_prefix(basename, name))
-
-          ["npm", purl_for("npm", namespace:, name:, version:)]
+          prefixed_purl("npm", basename, Regexp.last_match(2), namespace: Regexp.last_match(1))
         when %r{\Ahttps://static\.crates\.io/crates/([^/]+)/}
-          name = Regexp.last_match(1)
-          return if name.nil?
-
-          name = decode(name)
-          return unless (version = version_after_prefix(basename, name))
-
-          ["crates.io", purl_for("crates.io", name:, version:)]
+          prefixed_purl("crates.io", basename, Regexp.last_match(1))
         when %r{\Ahttps://rubygems\.org/(?:downloads|gems)/}
           name, version = gem_name_version(basename)
           return if name.nil?
 
           ["RubyGems", purl_for("RubyGems", name:, version:)]
         when %r{\Ahttps://hackage\.haskell\.org/package/([^/]+)}
-          match = Regexp.last_match(1)&.match(HACKAGE_PKGID)
-          return if match.nil?
-
-          name, version = match.captures
-          return if name.nil?
-
-          ["Hackage", purl_for("Hackage", name:, version:)]
+          matched_purl("Hackage", Regexp.last_match(1)&.match(HACKAGE_PKGID))
         when %r{\Ahttps://repo\.hex\.pm/tarballs/}
           # Hex package names are `[a-z][a-z0-9_]*` so the first hyphen delimits.
           name, sep, version = basename.partition("-")
@@ -254,13 +231,9 @@ module Homebrew
           ["Hex", purl_for("Hex", name:, version:)]
         when %r{/authors/id/[A-Z]/[A-Z]{2}/([A-Z][A-Z0-9-]+)/}
           author = Regexp.last_match(1)
-          match = basename.match(CPAN_DISTNAME)
-          return if author.nil? || match.nil?
+          return if author.nil?
 
-          name, version = match.captures
-          return if name.nil?
-
-          ["CPAN", purl_for("CPAN", namespace: author, name:, version:)]
+          matched_purl("CPAN", basename.match(CPAN_DISTNAME), namespace: author)
         # Maven Central only: OSV's bare `Maven` ecosystem is Central-scoped,
         # so third-party repositories (Google, fabricmc, jfrog, ...) are skipped.
         when %r{\Ahttps://repo1?\.maven\.(?:apache\.)?org/maven2/(.+)/([^/]+)/([^/]+)/\2-\3[.-][^/]+\z},
@@ -272,17 +245,43 @@ module Homebrew
 
           ["Maven", purl_for("Maven", namespace: group_id.tr("/", "."), name: artifact_id, version:)]
         when %r{\Ahttps://(?:cran|cloud)\.r-project\.org/src/contrib/(?:Archive/[^/]+/)?([^/_]+)_([^/]+)\.tar\.gz\z}
-          name = Regexp.last_match(1)
-          return if name.nil?
-
-          ["CRAN", purl_for("CRAN", name:, version: Regexp.last_match(2))]
+          matched_purl("CRAN", Regexp.last_match)
         when %r{\Ahttps://(?:api|www)\.nuget\.org/(?:v3-flatcontainer|api/v2/package)/([^/]+)/([^/]+)(?:/|\z)}
-          name = Regexp.last_match(1)
-          return if name.nil?
-
-          ["NuGet", purl_for("NuGet", name:, version: Regexp.last_match(2))]
+          matched_purl("NuGet", Regexp.last_match)
         end
       end
+
+      sig {
+        params(ecosystem: String, match: T.nilable(MatchData), namespace: T.nilable(String))
+          .returns(T.nilable([String, Purl]))
+      }
+      def self.matched_purl(ecosystem, match, namespace: nil)
+        return unless match
+
+        name, version = match.captures
+        return if name.nil?
+
+        [ecosystem, purl_for(ecosystem, namespace:, name:, version:)]
+      end
+      private_class_method :matched_purl
+
+      sig {
+        params(ecosystem: String, basename: String, name: T.nilable(String), namespace: T.nilable(String))
+          .returns(T.nilable([String, Purl]))
+      }
+      def self.prefixed_purl(ecosystem, basename, name, namespace: nil)
+        return if name.nil?
+
+        if namespace
+          decoded = decode(namespace)
+          namespace = "@#{decoded.delete_prefix("@")}"
+        end
+        name = decode(name)
+        return unless (version = version_after_prefix(basename, name))
+
+        [ecosystem, purl_for(ecosystem, namespace:, name:, version:)]
+      end
+      private_class_method :prefixed_purl
 
       # Percent-decode a URL path segment. Unlike `decode_www_form_component`
       # this leaves `+` alone and unlike `decode_uri_component` (missing from

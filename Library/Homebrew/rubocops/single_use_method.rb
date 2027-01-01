@@ -52,6 +52,8 @@ module RuboCop
         ].freeze
 
         # Expose RuboCop's own complexity scoring so inlining is checked against the same limits.
+        # These methods are inherited, so there are no definitions to move into a `public` section.
+        # rubocop:disable Style/AccessModifierDeclarations
         class CyclomaticComplexityScore < Metrics::CyclomaticComplexity
           exclude_from_registry
           public :complexity, :reset_repeated_csend
@@ -70,6 +72,7 @@ module RuboCop
           sig { returns(T::Hash[String, T.anything]) }
           def cop_config = config.for_cop("Metrics/BlockNesting")
         end
+        # rubocop:enable Style/AccessModifierDeclarations
 
         class << self
           # Counting names across the project index is shared by every file checked against it.
@@ -109,25 +112,37 @@ module RuboCop
           return if call.each_ancestor(:def).include?(node)
 
           # A method-level `rescue` or `ensure` needs a `begin` block once inlined, which reads badly in a condition.
-          in_condition = [call, *call.each_ancestor].each_cons(2)
-                                                    .take_while { |_, parent| !parent.type?(:any_def, :any_block) }
-                                                    .any? do |child, parent|
-            parent.operator_keyword? || (parent.conditional? && parent.children.first.equal?(child))
-          end
-          return if in_condition && node.body&.type?(:rescue, :ensure)
+          return if node.body&.type?(:rescue, :ensure) && in_condition?(call)
 
           # `Naming/RescuedExceptionsVariableName` stops renaming a rescued variable the caller already uses.
-          caller_names = call.each_ancestor(:any_def, :any_block)
-                             .to_a
-                             .last
-                             &.each_descendant(:lvasgn, :argument)
-                             &.map(&:name)
-          return if caller_names&.intersect?(rescued_variable_names(node).to_a)
+          caller_scope = call.each_ancestor(:any_def, :any_block).to_a.last
+          if caller_scope
+            caller_names = caller_scope.each_descendant(:lvasgn, :argument).map(&:name)
+            return if caller_names.intersect?(rescued_variable_names(node).to_a)
+          end
 
           return if !formula_class?(namespace) && !single_use_in_project_index?(namespace, name)
+          return if inlining_exceeds_metrics?(call, node)
+
+          add_offense(node.loc.keyword.join(node.loc.name), message: format(MSG, method: name))
+        end
+
+        private
+
+        sig { params(call: RuboCop::AST::SendNode).returns(T::Boolean) }
+        def in_condition?(call)
+          [call, *call.each_ancestor].each_cons(2)
+                                     .take_while { |_, parent| !parent.type?(:any_def, :any_block) }
+                                     .any? do |child, parent|
+            parent.operator_keyword? || (parent.conditional? && parent.children.first.equal?(child))
+          end
+        end
+
+        sig { params(call: RuboCop::AST::SendNode, node: RuboCop::AST::DefNode).returns(T::Boolean) }
+        def inlining_exceeds_metrics?(call, node)
           # Inlining should not push any enclosing method or block over an enabled `Metrics` limit
           # that would then need suppressing.
-          return if call.each_ancestor(:any_def, :any_block).any? do |scope|
+          return true if call.each_ancestor(:any_def, :any_block).any? do |scope|
             if scope.any_block_type?
               next !scope.class_constructor? && inlining_exceeds_limit?("Metrics/BlockLength", scope, node)
             end
@@ -136,19 +151,15 @@ module RuboCop
           end
 
           max_nesting = config.for_enabled_cop("Metrics/BlockNesting")["Max"]
-          if max_nesting
-            nesting = BlockNestingScore.new(config)
-            nests = ->(nested) { nesting.consider_node?(nested) && nesting.count_if_block?(nested) }
-            method_nesting = node.each_descendant.select(&nests).map do |nested|
-              nested.each_ancestor.take_while { |ancestor| !ancestor.equal?(node) }.count(&nests) + 1
-            end.max.to_i
-            return if call.each_ancestor.count(&nests) + method_nesting > max_nesting
-          end
+          return false unless max_nesting
 
-          add_offense(node.loc.keyword.join(node.loc.name), message: format(MSG, method: name))
+          nesting = BlockNestingScore.new(config)
+          nests = ->(nested) { nesting.consider_node?(nested) && nesting.count_if_block?(nested) }
+          method_nesting = node.each_descendant.select(&nests).map do |nested|
+            nested.each_ancestor.take_while { |ancestor| !ancestor.equal?(node) }.count(&nests) + 1
+          end.max.to_i
+          call.each_ancestor.count(&nests) + method_nesting > max_nesting
         end
-
-        private
 
         sig { params(node: RuboCop::AST::DefNode).returns(T.nilable(RuboCop::AST::SendNode)) }
         def single_call(node)

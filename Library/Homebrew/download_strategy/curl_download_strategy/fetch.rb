@@ -20,8 +20,7 @@ class CurlDownloadStrategy
         # A slow download with another temporary path should not fail this one.
       end
 
-      @defer_filename = use_download_headers? && @cached_location.nil? && @resolved_info_cache.exclude?(url) &&
-                        cache_empty? && !temporary_path.exist?
+      @defer_filename = defer_filename?
       urls = download_urls
 
       begin
@@ -39,33 +38,9 @@ class CurlDownloadStrategy
         end
         @last_modified = last_modified
 
-        # Caller-supplied headers (e.g. tokens) are no longer valid after a
-        # redirect to another origin, and `Authorization` after any redirect.
-        if is_redirection
-          if resolved_url && !same_origin?(url, resolved_url)
-            meta.delete(:headers)
-          else
-            meta[:headers]&.delete_if { |header| header.match?(/\A\s*Authorization:/i) }
-          end
-        end
+        strip_redirect_headers(url, resolved_url) if is_redirection
 
-        # The cached location is no longer fresh if either:
-        # - Last-Modified value is newer than the file's timestamp
-        # - Content-Length value is different than the file's size
-        if cached_location_valid && (!content_type.is_a?(String) || !content_type.start_with?("text/"))
-          if last_modified && last_modified > cached_location.mtime
-            ohai "Ignoring #{cached_location}",
-                 "Cached modified time #{cached_location.mtime.iso8601} is before " \
-                 "Last-Modified header: #{last_modified.iso8601}"
-            cached_location_valid = false
-          end
-          if @file_size&.nonzero? && @file_size != cached_location.size
-            ohai "Ignoring #{cached_location}",
-                 "Cached size #{cached_location.size} differs from " \
-                 "Content-Length header: #{@file_size}"
-            cached_location_valid = false
-          end
-        end
+        cached_location_valid &&= cached_download_fresh?(last_modified, content_type)
 
         if cached_location_valid
           puts "Already downloaded: #{cached_location}"
@@ -102,6 +77,46 @@ class CurlDownloadStrategy
   end
 
   private
+
+  sig { returns(T::Boolean) }
+  def defer_filename?
+    use_download_headers? && @cached_location.nil? && @resolved_info_cache.exclude?(url) &&
+      cache_empty? && !temporary_path.exist?
+  end
+
+  sig { params(url: String, resolved_url: T.nilable(String)).void }
+  def strip_redirect_headers(url, resolved_url)
+    # Caller-supplied headers (e.g. tokens) are no longer valid after a
+    # redirect to another origin, and `Authorization` after any redirect.
+    if resolved_url && !same_origin?(url, resolved_url)
+      meta.delete(:headers)
+    else
+      meta[:headers]&.delete_if { |header| header.match?(/\A\s*Authorization:/i) }
+    end
+  end
+
+  sig { params(last_modified: T.nilable(Time), content_type: T.nilable(String)).returns(T::Boolean) }
+  def cached_download_fresh?(last_modified, content_type)
+    return true if content_type&.start_with?("text/")
+
+    # The cached location is no longer fresh if either:
+    # - Last-Modified value is newer than the file's timestamp
+    # - Content-Length value is different than the file's size
+    fresh = true
+    if last_modified && last_modified > (mtime = cached_location.mtime)
+      ohai "Ignoring #{cached_location}",
+           "Cached modified time #{mtime.iso8601} is before " \
+           "Last-Modified header: #{last_modified.iso8601}"
+      fresh = false
+    end
+    if @file_size&.nonzero? && @file_size != (size = cached_location.size)
+      ohai "Ignoring #{cached_location}",
+           "Cached size #{size} differs from " \
+           "Content-Length header: #{@file_size}"
+      fresh = false
+    end
+    fresh
+  end
 
   sig { returns(T::Array[String]) }
   def download_urls

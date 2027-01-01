@@ -25,23 +25,21 @@ module Homebrew
   module TestBot
     extend Utils::Output::Mixin
 
-    module_function
-
     GIT = "/usr/bin/git"
 
     sig { params(args: Homebrew::Cmd::TestBotCmd::Args).returns(T::Boolean) }
-    def cleanup?(args)
+    def self.cleanup?(args)
       args.cleanup? || GitHub::Actions.env_set?
     end
 
     sig { params(args: Homebrew::Cmd::TestBotCmd::Args).returns(T::Boolean) }
-    def local?(args)
+    def self.local?(args)
       # Cask installers and GUI apps use the runner's actual home directory.
       args.local? || (GitHub::Actions.env_set? && !args.only_casks?)
     end
 
     sig { params(args: Homebrew::Cmd::TestBotCmd::Args).void }
-    def run!(args)
+    def self.run!(args)
       $stdout.sync = true
       $stderr.sync = true
 
@@ -67,14 +65,15 @@ module Homebrew
         gitconfig = "#{Dir.home}/.gitconfig"
         trust_file = Homebrew::Trust.trust_file
         ENV["HOMEBREW_HOME"] = ENV["HOME"] = home
-        ENV["HOMEBREW_USER_CONFIG_HOME"] = "#{home}/.homebrew"
+        config_home = "#{home}/.homebrew"
+        ENV["HOMEBREW_USER_CONFIG_HOME"] = config_home
         ENV["HOMEBREW_LOGS"] = logs
         FileUtils.mkdir_p home
-        FileUtils.mkdir_p ENV.fetch("HOMEBREW_USER_CONFIG_HOME")
-        FileUtils.chmod 0700, ENV.fetch("HOMEBREW_USER_CONFIG_HOME")
+        FileUtils.mkdir_p config_home
+        FileUtils.chmod 0700, config_home
         FileUtils.mkdir_p logs
         FileUtils.cp gitconfig, home if File.exist?(gitconfig)
-        FileUtils.cp trust_file, ENV.fetch("HOMEBREW_USER_CONFIG_HOME") if trust_file.exist?
+        FileUtils.cp trust_file, config_home if trust_file.exist?
       end
 
       tap = resolve_test_tap(args.tap)
@@ -107,12 +106,13 @@ module Homebrew
       ).strip
       puts Formatter.headline("Using Homebrew/brew #{brew_version} (#{brew_commit_subject})", color: :cyan)
 
-      if tap.to_s != CoreTap.instance.name && CoreTap.instance.installed?
+      core = CoreTap.instance
+      if tap.to_s != core.name && core.installed?
         core_revision = Utils.safe_popen_read(
-          GIT, "-C", CoreTap.instance.path.to_s,
+          GIT, "-C", core.path.to_s,
           "log", "-1", "--format=%h (%s)"
         ).strip
-        puts Formatter.headline("Using #{CoreTap.instance.full_name} #{core_revision}", color: :cyan)
+        puts Formatter.headline("Using #{core.full_name} #{core_revision}", color: :cyan)
       end
 
       if tap
@@ -131,10 +131,10 @@ module Homebrew
       Homebrew.failed = true unless TestRunner.run!(tap, git: GIT, args:)
     end
 
-    HOMEBREW_TAP_REGEX = %r{^([\w-]+)/homebrew-([\w-]+)$}
+    HOMEBREW_TAP_REGEX = %r{\A([\w-]+)/homebrew-([\w-]+)\z}
 
     sig { params(tap: T.nilable(Tap)).void }
-    def trust_test_tap!(tap)
+    def self.trust_test_tap!(tap)
       return if tap.nil? || tap.official?
 
       action = Homebrew::Trust.trust!(:tap, tap) ? "Trusted" : "Already trusted"
@@ -142,7 +142,7 @@ module Homebrew
     end
 
     sig { params(tap: T.nilable(String)).returns(T.nilable(Tap)) }
-    def resolve_test_tap(tap = nil)
+    def self.resolve_test_tap(tap = nil)
       return Tap.fetch(tap) if tap
 
       # Get tap from GitHub Actions GITHUB_REPOSITORY

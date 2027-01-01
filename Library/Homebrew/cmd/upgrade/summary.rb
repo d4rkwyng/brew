@@ -47,9 +47,7 @@ module Homebrew
       sig { params(dry_run: T::Boolean, show_upgrade_summary: T::Boolean).void }
       def show_final_upgrade_summary(dry_run: args.dry_run?, show_upgrade_summary: args.dry_run?)
         summary = final_upgrade_summary
-        return if summary.all_version_changes.empty? &&
-                  summary.pinned_formulae.empty? && summary.pinned_casks.empty? &&
-                  summary.deprecated.empty? && summary.disabled.empty? && summary.source_build_formulae.empty?
+        return if summary.empty?
 
         package_count = Homebrew.messages.package_count - @initial_package_count
         @displayed_upgrade_summary_sections.clear if package_count >= 2
@@ -58,35 +56,36 @@ module Homebrew
         named = args.named.present?
         version_changes = named ? summary.version_changes : summary.all_version_changes
         action = dry_run ? "Would upgrade" : "Upgraded"
+        sections = T.let([], T::Array[[String, T::Array[VersionChange]]])
         if show_upgrade_summary && version_changes.present?
           version_change_count = version_changes.uniq.count
           requested_prefix = named ? "requested " : ""
-          show_final_upgrade_summary_section(
+          sections << [
             "#{action} #{version_change_count} " \
             "#{requested_prefix}outdated #{Utils.pluralize("package", version_change_count)}",
-            Formatter.version_changes(version_changes),
-          )
+            version_changes.uniq,
+          ]
         end
         if show_upgrade_summary && named && summary.dependent_version_changes.present?
           dependent_count = summary.dependent_version_changes.uniq.count
-          show_final_upgrade_summary_section(
+          sections << [
             "#{action} #{dependent_count} #{Utils.pluralize("dependent", dependent_count)}",
-            Formatter.version_changes(summary.dependent_version_changes),
-          )
+            summary.dependent_version_changes.uniq,
+          ]
         end
-        if summary.pinned_formulae.present?
-          pinned_count = summary.pinned_formulae.uniq.count
-          show_final_upgrade_summary_section(
-            "#{pinned_count} Pinned #{Utils.pluralize("formula", pinned_count)}",
-            Formatter.version_changes(summary.pinned_formulae.uniq),
-          )
+        { "formula" => summary.pinned_formulae, "cask" => summary.pinned_casks }.each do |type, pinned|
+          next if pinned.empty?
+
+          changes = pinned.uniq
+          sections << ["#{changes.size} Pinned #{Utils.pluralize(type, changes.size)}", changes]
         end
-        if summary.pinned_casks.present?
-          pinned_count = summary.pinned_casks.uniq.count
-          show_final_upgrade_summary_section(
-            "#{pinned_count} Pinned #{Utils.pluralize("cask", pinned_count)}",
-            Formatter.version_changes(summary.pinned_casks.uniq),
-          )
+        sections.reject! { |title, changes| @displayed_upgrade_summary_sections[title] == changes }
+        aligned_with = summary.dependencies.values.flatten + sections.flat_map(&:last)
+        Install.print_dry_run_dependency_summary(summary.dependencies, aligned_with:)
+        sections.each do |title, changes|
+          oh1 title
+          puts Formatter.version_changes(changes, aligned_with:)
+          @displayed_upgrade_summary_sections[title] = changes
         end
         deprecate_disable_summary = summary.deprecated.map { |item| "#{item} (deprecated)" } +
                                     summary.disabled.map { |item| "#{item} (disabled)" }

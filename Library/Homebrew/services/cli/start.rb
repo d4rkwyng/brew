@@ -25,7 +25,9 @@ module Homebrew
 
           odie "Formula `#{service.name}` is not installed." unless service.installed?
 
-          file ||= if service.source_service_file.exist? || System.systemctl?
+          # A file found in one keg must not be installed for the next target.
+          target_file = file
+          target_file ||= if service.source_service_file.exist? || System.systemctl?
             nil
           elsif service.formula.opt_prefix.exist? &&
                 (keg = Keg.for service.formula.opt_prefix) &&
@@ -34,9 +36,9 @@ module Homebrew
             Pathname.new service_file if service_file.present?
           end
 
-          install_service_file(service, file)
+          install_service_file(service, target_file)
 
-          if !file && verbose
+          if !target_file && verbose
             ohai "Generated service file for #{service.formula.name}:"
             unit_contents = service.dest.read.gsub("\n", "\n   ")
             puts "   #{unit_contents}"
@@ -82,19 +84,7 @@ module Homebrew
 
       sig { params(service: Services::FormulaWrapper, file: T.nilable(Pathname), enable: T::Boolean).void }
       def self.service_load(service, file, enable:)
-        if System.root? && !service.service_startup? && !sudo_service_user
-          opoo <<~EOS
-            `#{service.name}` must be run as non-root to start at user login.
-            The service will run as root unless configured otherwise.
-          EOS
-        elsif !System.root? && service.service_startup?
-          opoo "`#{service.name}` must be run as root to start at system startup."
-        end
-
-        if (service_user = sudo_service_user) && !System.user_exists?(service_user)
-          function = enable ? "start" : "run"
-          odie "Cannot #{function} `#{service.name}` as `#{service_user}` is not a user!"
-        end
+        check_service_user(service, enable:)
 
         loaded_service_name = service.service_name
         if System.launchctl?
@@ -120,6 +110,23 @@ module Homebrew
 
         function = enable ? "started" : "ran"
         ohai("Successfully #{function} `#{service.name}` (label: #{loaded_service_name})")
+      end
+
+      sig { params(service: Services::FormulaWrapper, enable: T::Boolean).void }
+      private_class_method def self.check_service_user(service, enable:)
+        if System.root? && !service.service_startup? && !sudo_service_user
+          opoo <<~EOS
+            `#{service.name}` must be run as non-root to start at user login.
+            The service will run as root unless configured otherwise.
+          EOS
+        elsif !System.root? && service.service_startup?
+          opoo "`#{service.name}` must be run as root to start at system startup."
+        end
+
+        if (service_user = sudo_service_user) && !System.user_exists?(service_user)
+          function = enable ? "start" : "run"
+          odie "Cannot #{function} `#{service.name}` as `#{service_user}` is not a user!"
+        end
       end
     end
   end

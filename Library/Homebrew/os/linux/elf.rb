@@ -3,6 +3,8 @@
 
 require "os/linux/ld"
 
+autoload :PatchELF, "patchelf"
+
 # {Pathname} extension for dealing with ELF files.
 # @see https://en.wikipedia.org/wiki/Executable_and_Linkable_Format#File_header
 module ELFShim
@@ -58,9 +60,10 @@ module ELFShim
     super
   end
 
-  sig { params(offset: Integer).returns(Integer) }
+  sig { params(offset: Integer).returns(T.nilable(Integer)) }
   def read_uint8(offset)
-    read(1, offset).unpack1("C")
+    # `read` returns `nil` at the end of a truncated file.
+    read(1, offset).to_s.unpack1("C")
   end
 
   sig { params(offset: Integer).returns(Integer) }
@@ -337,6 +340,18 @@ module ELFShim
         return Fields.new(dynamic_elf: false, dylib_id: nil, needed: [], interpreter:, rpath: nil, dt_flags_1: nil)
       end
 
+      read_dynamic_fields(file, dynamic_header, program_headers, address, interpreter)
+    rescue EOFError
+      nil
+    end
+
+    sig {
+      params(file: File, dynamic_header: T::Hash[Symbol, Integer],
+             program_headers: T::Array[T::Hash[Symbol, Integer]], address: String,
+             interpreter: T.nilable(String))
+        .returns(T.nilable(Fields))
+    }
+    def read_dynamic_fields(file, dynamic_header, program_headers, address, interpreter)
       # The dynamic section's [d_tag, d_val] pairs up to DT_NULL. Like elftools,
       # use the first entry for each tag, which is the one `assoc` finds.
       entries = read_bytes(file, dynamic_header.fetch(:p_offset), dynamic_header.fetch(:p_filesz))
@@ -370,8 +385,6 @@ module ELFShim
         rpath:       (read_string(file, strtab_offset + rpath_index) if rpath_index),
         dt_flags_1:  entries.assoc(DT_FLAGS_1)&.last,
       )
-    rescue EOFError
-      nil
     end
 
     sig { params(file: File, offset: Integer, bytesize: Integer).returns(String) }
@@ -470,19 +483,10 @@ module ELFShim
   # Don't cache the patcher; it keeps the ELF file open so long as it is alive.
   # Instead, for read-only access to the ELF file's metadata, fetch it and cache
   # it with {Metadata}.
-  # PatchELF is loaded lazily inside this method, so avoid evaluating its return
-  # type at runtime before the constant is defined.
-  T::Sig::WithoutRuntime.sig { returns(::PatchELF::Patcher) }
+  sig { returns(::PatchELF::Patcher) }
   def patchelf_patcher
-    require "patchelf"
     ::PatchELF::Patcher.new to_s, on_error: :silent
   end
-
-  sig { returns(Metadata) }
-  def metadata
-    @metadata ||= Metadata.new(self)
-  end
-  private :metadata
 
   sig { returns(T.nilable(String)) }
   def dylib_id
@@ -492,6 +496,13 @@ module ELFShim
   sig { params(except: Symbol, resolve_variable_references: T::Boolean).returns(T::Array[String]) }
   def dynamically_linked_libraries(except: :none, resolve_variable_references: true)
     metadata.dylibs
+  end
+
+  private
+
+  sig { returns(Metadata) }
+  def metadata
+    @metadata ||= Metadata.new(self)
   end
 end
 require "os/linux/elf/os"

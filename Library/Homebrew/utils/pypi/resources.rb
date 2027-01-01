@@ -46,20 +46,20 @@ module PyPI
       if package_error.blank?
         # Fail if unable to find name, url or checksum for any resource
         if name.blank?
-          if ignore_errors
-            package_error = "unknown failure"
-          else
+          unless ignore_errors
             odie "Unable to resolve some dependencies. Please update the resources for \"#{@formula_name}\" manually."
           end
+
+          package_error = "unknown failure"
         elsif url.blank? || checksum.blank?
-          if ignore_errors
-            package_error = "unable to find URL and/or sha256"
-          else
+          unless ignore_errors
             odie <<~EOS
               Unable to find the URL and/or sha256 for the "#{name}" resource.
               Please update the resources for "#{@formula_name}" manually.
             EOS
           end
+
+          package_error = "unable to find URL and/or sha256"
         else
           existing_is_non_pypi = !@non_pypi_resource_names.delete?(name).nil?
 
@@ -175,17 +175,12 @@ module PyPI
       end
     end
 
-    python_deps = formula.deps
-                         .select { |d| d.name.match?(/^python(@.+)?$/) }
-                         .map(&:to_formula)
-                         .sort_by(&:version)
-                         .reverse
-    python_name = (python_deps.find(&:any_version_installed?) || python_deps.first)&.name || "python"
+    python_name, newest_python = python_interpreter(formula)
     main_package.python_name = python_name if main_package
 
     extra_packages = Array(extra_packages).map { |p| Package.new p }
     exclude_packages = (Array(exclude_packages) + %w[argparse pip wsgiref]).map { |p| Package.new p }
-    if (newest_python = python_deps.first) && newest_python.version < Version.new("3.12")
+    if newest_python && newest_python.version < Version.new("3.12")
       exclude_packages.append(Package.new("setuptools"))
     end
     # remove packages from the exclude list if we've explicitly requested them as an extra package
@@ -207,6 +202,34 @@ module PyPI
     found_packages = pip_report(input_packages, python_name:, print_stderr:,
                                 ignore_cooldown_package: ignore_main_package_cooldown ? main_package : nil)
     # Resolve the dependency tree of excluded packages to prune the above
+    populate_resources(section, found_packages, exclude_packages, extra_packages, main_package,
+                       python_name:, print_stderr:, show_info:, ignore_errors:)
+
+    section.write(formula, print_only:, quiet:)
+
+    true
+  end
+
+  sig { params(formula: Formula).returns([String, T.nilable(Formula)]) }
+  def self.python_interpreter(formula)
+    python_deps = formula.deps
+                         .select { |d| d.name.match?(/^python(@.+)?$/) }
+                         .map(&:to_formula)
+                         .sort_by(&:version)
+                         .reverse
+    python_name = (python_deps.find(&:any_version_installed?) || python_deps.first)&.name || "python"
+    [python_name, python_deps.first]
+  end
+  private_class_method :python_interpreter
+
+  sig {
+    params(section: ResourceSection, found_packages: T::Array[Package], exclude_packages: T::Array[Package],
+           extra_packages: T::Array[Package], main_package: T.nilable(Package), python_name: String,
+           print_stderr: T::Boolean, show_info: T::Boolean, ignore_errors: T::Boolean)
+      .void
+  }
+  def self.populate_resources(section, found_packages, exclude_packages, extra_packages, main_package,
+                              python_name:, print_stderr:, show_info:, ignore_errors:)
     exclude_packages.delete_if { |package| found_packages.exclude? package }
     if exclude_packages.present?
       ohai "Retrieving PyPI dependencies for excluded \"#{exclude_packages.join(" ")}\"..." if show_info
@@ -225,11 +248,8 @@ module PyPI
     end
 
     odie "Excluded superfluous packages: #{exclude_packages.join(", ")}" if exclude_packages.any?
-
-    section.write(formula, print_only:, quiet:)
-
-    true
   end
+  private_class_method :populate_resources
 
   sig { params(formula_name: String, dependencies: T::Array[String], install_dependencies: T::Boolean).void }
   private_class_method def self.ensure_dependencies(formula_name, dependencies, install_dependencies:)

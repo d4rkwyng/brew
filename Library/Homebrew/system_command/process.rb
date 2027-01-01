@@ -15,7 +15,7 @@ class SystemCommand
   def exec3(env, executable, *args, **options)
     # Read the width before opening our pipes, as reading it may need a
     # `tput` subprocess and so more file descriptors of its own.
-    exec_env = env.merge({ "COLUMNS" => Tty.width.to_s })
+    exec_env = env.transform_values { |value| value&.to_s }.merge({ "COLUMNS" => Tty.width.to_s })
 
     in_r, in_w = IO.pipe
     options[:in] = in_r

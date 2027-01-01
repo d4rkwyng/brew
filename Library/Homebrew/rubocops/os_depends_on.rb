@@ -55,23 +55,7 @@ module RuboCop
         # rubocop:disable InternalAffairs/OnSendWithoutOnCSend
         sig { params(node: RuboCop::AST::SendNode).void }
         def on_send(node)
-          depends_on_pairs(node).each do |pair|
-            key = symbol_key(pair)
-            next unless MACOS_DEPENDENCY_STANZAS.include?(key)
-
-            match = pair.value.str_content&.match(/\A\s*(?<comparator>>=|<=)\s*:(?<version>\S+)\s*\z/)
-            next unless match
-
-            replacement_key = if match[:comparator] == "<="
-              :maximum_macos
-            else
-              :macos
-            end
-            message = "Use `depends_on #{replacement_key}: :#{match[:version]}`."
-            add_offense(pair.value, message:) do |corrector|
-              corrector.replace(pair, "#{replacement_key}: :#{match[:version]}")
-            end
-          end
+          check_macos_comparators(node)
           check_redundant_bare_macos(node)
           check_conflicting_os_requirements(node)
 
@@ -89,15 +73,7 @@ module RuboCop
             comment.source_range.line.between?(node.first_line, node.last_line)
           end
           macos_pairs.each do |pair|
-            value = pair.value
-            if value.array_type? && (value.child_nodes.one? || node.each_ancestor(:class).any?)
-              value = value.child_nodes.first
-            end
-            next unless value.is_a?(RuboCop::AST::SymbolNode)
-
-            version = MacOSVersion::RELEASES[value.value]
-            next unless version
-            next if MacOSVersion.new(version) > oldest_macos
+            next unless redundant_macos_version?(node, pair.value, oldest_macos)
 
             hash = pair.parent
             next unless hash.is_a?(RuboCop::AST::HashNode)
@@ -122,6 +98,43 @@ module RuboCop
         # rubocop:enable InternalAffairs/OnSendWithoutOnCSend
 
         private
+
+        sig {
+          params(node: RuboCop::AST::SendNode, value: RuboCop::AST::Node, oldest_macos: MacOSVersion)
+            .returns(T::Boolean)
+        }
+        def redundant_macos_version?(node, value, oldest_macos)
+          if value.array_type? && (value.child_nodes.one? || node.each_ancestor(:class).any?)
+            value = value.child_nodes.first
+          end
+          return false unless value.is_a?(RuboCop::AST::SymbolNode)
+
+          version = MacOSVersion::RELEASES[value.value]
+          return false unless version
+
+          MacOSVersion.new(version) <= oldest_macos
+        end
+
+        sig { params(node: RuboCop::AST::SendNode).void }
+        def check_macos_comparators(node)
+          depends_on_pairs(node).each do |pair|
+            key = symbol_key(pair)
+            next unless MACOS_DEPENDENCY_STANZAS.include?(key)
+
+            match = pair.value.str_content&.match(/\A\s*(?<comparator>>=|<=)\s*:(?<version>\S+)\s*\z/)
+            next unless match
+
+            replacement_key = if match[:comparator] == "<="
+              :maximum_macos
+            else
+              :macos
+            end
+            message = "Use `depends_on #{replacement_key}: :#{match[:version]}`."
+            add_offense(pair.value, message:) do |corrector|
+              corrector.replace(pair, "#{replacement_key}: :#{match[:version]}")
+            end
+          end
+        end
 
         sig { params(node: RuboCop::AST::SendNode).void }
         def check_redundant_bare_macos(node)
@@ -175,10 +188,11 @@ module RuboCop
           os_stanza = stanzas.find { |stanza| os_only_stanza?(stanza, os) }
           return unless os_stanza
 
-          macos = os == :macos
-          os_name = macos ? "macOS" : "Linux"
-          other_os = macos ? :linux : :macos
-          other_os_block = macos ? :on_linux : :on_macos
+          os_name, other_os, other_os_block = if os == :macos
+            ["macOS", :linux, :on_linux]
+          else
+            ["Linux", :macos, :on_macos]
+          end
           # `on_system` always spans both operating systems, so it can never imply a bare OS dependency.
           if stanzas.any? { |stanza| stanza.method?(:on_system) || stanza.method?(other_os_block) } ||
              stanzas.any? { |stanza| os_only_stanza?(stanza, other_os) }
@@ -210,11 +224,6 @@ module RuboCop
               corrector.insert_after(
                 range_by_whole_lines(full_stanza_source_range(preceding_stanza), include_final_newline: true),
                 "\n  depends_on :#{os}\n",
-              )
-            else
-              corrector.insert_before(
-                range_by_whole_lines(os_stanza.source_range, include_final_newline: false),
-                "  depends_on :#{os}\n\n",
               )
             end
           end

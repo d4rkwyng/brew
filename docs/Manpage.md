@@ -1201,7 +1201,7 @@ installs it if needed and runs that executable.
 Example: `brew exec --formulae=jq,yq -- ./script.sh`
 
 Scripts can also use a shebang on systems with `env -S`: `#!/usr/bin/env -S brew
-exec --formulae=jq,yq --`
+exec --formulae=jq,yq -- bash`
 
 `--formulae`
 
@@ -5171,6 +5171,13 @@ For MDM configuration, package restrictions and policy ownership, see:
   resources.
   
   *Default:* `https://pypi.org/simple`.
+
+`HOMEBREW_RELEASE_COOLDOWN_NOW`
+
+: If set to an ISO 8601 time, delay npm and PyPI packages published within the
+  day before it rather than before the current time, so every build in a CI run
+  resolves the same dependency versions. Times without an offset are UTC. Times
+  in the future use the current time, so the delay is never shorter.
 
 `HOMEBREW_SIMULATE_MACOS_ON_LINUX`
 

@@ -72,15 +72,7 @@ module Homebrew
 
       sig { override.void }
       def run
-        if args.formula_list && !args.reconcile_history? && !args.new_history?
-          raise UsageError, "`--formula-list` requires `--new-history` or `--reconcile-history`"
-        end
-        if args.reconcile_history? && !args.overrides
-          raise UsageError, "`--reconcile-history` requires an explicit `--overrides` file"
-        end
-        if args.formula_list && args.named.any?
-          raise UsageError, "`--formula-list` does not take named arguments"
-        end
+        validate_args
 
         formula_names = if (list = args.formula_list)
           File.readlines(list, chomp: true).reject(&:empty?).uniq
@@ -208,8 +200,8 @@ module Homebrew
         sig { void }
         def record_history_walk; end
 
-        sig { params(_formula_name: String).void }
-        def record_history_unavailable(_formula_name); end
+        sig { params(_formula_name: String, _reasons: T::Array[Symbol]).void }
+        def record_held(_formula_name, _reasons); end
 
         sig { params(_record_id: String).returns(T.nilable(Symbol)) }
         def reviewed_range_state(_record_id); end
@@ -247,7 +239,8 @@ module Homebrew
           @skipped_generated = T.let(0, Integer)
           @basis_changed = T.let(0, Integer)
           @history_walks = T.let(0, Integer)
-          @history_unavailable_by_formula = T.let({}, T::Hash[String, Integer])
+          @held = T.let(0, Integer)
+          @held_by_reason = T.let({}, T::Hash[Symbol, T::Hash[String, Integer]])
           @alias_targets = T.let({}, T::Hash[String, T::Array[String]])
           @protected_aliases = T.let({}, T::Hash[String, T::Boolean])
           @alias_records = T.let({}, T::Hash[String, T.untyped])
@@ -289,10 +282,11 @@ module Homebrew
 
         sig { override.void }
         def finish
-          history_unavailable = @history_unavailable_by_formula.values.sum
+          # Reconciliation counts the records that it holds in its own summary.
+          held = "#{@held} held, " unless @reconcile_history
           Utils::Output.ohai "#{@written} records written to #{@dir} " \
                              "(#{@unchanged} unchanged, #{@skipped_generated} generated left as-is, " \
-                             "#{@history_walks} history walks, #{history_unavailable} history-unavailable skips, " \
+                             "#{@history_walks} history walks, #{held}" \
                              "#{@basis_changed} range-basis skips)"
           if @reconcile_history
             ensure_alias_index
@@ -306,10 +300,13 @@ module Homebrew
             puts "  Reconciliation: #{@deleted} deleted; #{unmatched} matched records not revisited"
             @reconciliation_skips.sort.each { |reason, count| puts "    #{reason}: #{count}" }
           end
-          return if @history_unavailable_by_formula.empty?
+          return if @held_by_reason.empty?
 
-          puts "  Unavailable history by formula:"
-          @history_unavailable_by_formula.sort.each { |formula, count| puts "    #{formula}: #{count}" }
+          puts "  Held candidates by reason:"
+          @held_by_reason.sort.each do |reason, formulae|
+            puts "    #{reason}: #{formulae.values.sum}"
+            formulae.sort.each { |formula, count| puts "      #{formula}: #{count}" }
+          end
         end
       end
 
@@ -358,6 +355,21 @@ module Homebrew
         def finish
           Utils::Output.ohai "#{@count} candidate records"
         end
+      end
+
+      private
+
+      sig { void }
+      def validate_args
+        if args.formula_list && !args.reconcile_history? && !args.new_history?
+          raise UsageError, "`--formula-list` requires `--new-history` or `--reconcile-history`"
+        end
+        if args.reconcile_history? && !args.overrides
+          raise UsageError, "`--reconcile-history` requires an explicit `--overrides` file"
+        end
+        return if !args.formula_list || args.named.empty?
+
+        raise UsageError, "`--formula-list` does not take named arguments"
       end
     end
 

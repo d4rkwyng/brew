@@ -83,42 +83,17 @@ module Homebrew
 
       sig { params(files: T.nilable(T::Array[String])).void }
       def run_specs(files)
-        parallel = !args.no_parallel?
+        files, parallel = spec_files(files)
 
-        only = args.only
-        files ||= if only
-          only.split(",").flat_map do |test|
-            test_name, line = test.split(":", 2)
-            tests = if line.present?
-              parallel = false
-              ["test/#{test_name}_spec.rb:#{line}"]
-            else
-              Dir.glob("test/{#{test_name},#{test_name}/**/*}_spec.rb")
-            end
-            raise UsageError, "Invalid `--only` argument: #{test}" if tests.blank?
+        return opoo "No tests are directly associated with the changed files." if args.changed? && files.blank?
 
-            tests
-          end
+        log_dir, parallel_args = if ENV["CI"]
+          ["tests", %w[--combine-stderr --serialize-stdout]]
         else
-          Dir.glob("test/**/*_spec.rb")
+          [HOMEBREW_CACHE, %w[--nice]]
         end
-
-        if only && files.blank?
-          raise UsageError, "The `--only` argument requires a valid file or folder name!"
-        end
-
-        if args.changed? && files.blank?
-          opoo "No tests are directly associated with the changed files."
-          return
-        end
-
-        parallel_rspec_log_name = [
-          "parallel_runtime_rspec", ("generic" if args.generic?), ("online" if args.online?), "log"
-        ].compact.join(".")
-
-        parallel_rspec_log_path = File.join(ENV["CI"] ? "tests" : HOMEBREW_CACHE, parallel_rspec_log_name)
+        parallel_rspec_log_path = File.join(log_dir, runtime_log_name)
         worker_log_path = parallel_rspec_log_path
-        parallel_args = ENV["CI"] ? %w[--combine-stderr --serialize-stdout] : %w[--nice]
 
         # Generate seed ourselves and output later to avoid multiple different
         # seeds being output when running parallel tests.
@@ -130,31 +105,21 @@ module Homebrew
           files, worker_log_path = shard_files(files, shard, parallel_rspec_log_path)
         end
         if files.blank?
-          raise UsageError, "No tests are available to run on this operating system." unless args.changed?
+          message = "No tests are available to run on this operating system."
+          raise UsageError, message unless args.changed?
 
-          opoo "No tests are available to run on this operating system."
-          return
+          return opoo message
         end
 
         parallel_args += ["--runtime-log", File.file?(worker_log_path) ? worker_log_path : parallel_rspec_log_path]
-        worker_log_path += ".partial" if only || args.changed? || args.fail_fast?
+        worker_log_path += ".partial" if args.only || args.changed? || args.fail_fast?
         ENV["PARALLEL_RSPEC_LOG_PATH"] = worker_log_path
 
         puts "Randomized with seed #{seed}"
 
         ENV["HOMEBREW_DEBUG"] = "1" if args.debug? # Used in spec_helper.rb to require the "debug" gem.
 
-        test_prof = "#{HOMEBREW_LIBRARY_PATH}/tmp/test_prof"
-        if args.stackprof?
-          ENV["TEST_STACK_PROF"] = "1"
-          prof_input_filename = "#{test_prof}/stack-prof-report-wall-raw-total.dump"
-          prof_filename = "#{test_prof}/stack-prof-report-wall-raw-total.html"
-        elsif args.vernier?
-          ENV["TEST_VERNIER"] = "1"
-        elsif args.ruby_prof?
-          ENV["TEST_RUBY_PROF"] = "call_stack"
-          prof_filename = "#{test_prof}/ruby-prof-report-call_stack-wall-total.html"
-        end
+        prof_input_filename, prof_filename = setup_profiler
 
         if args.load_only?
           # RSpec line selectors do not affect dry runs, and parallel_tests
@@ -165,12 +130,8 @@ module Homebrew
           parallel = true
         end
 
-        if parallel
-          system("bundle", "exec", "parallel_rspec", *parallel_args,
-                 "--", *bundle_args, "--", *files)
-        else
-          system("bundle", "exec", "rspec", *bundle_args, "--", *files)
-        end
+        command = parallel ? ["parallel_rspec", *parallel_args, "--"] : ["rspec"]
+        system("bundle", "exec", *command, *bundle_args, "--", *files)
         Homebrew.failed = true unless $CHILD_STATUS.success?
 
         if args.stackprof?
@@ -247,7 +208,9 @@ module Homebrew
         ENV["HOMEBREW_VERBOSE_TESTS"] = "1" if args.debug? || args.verbose?
 
         if args.coverage?
-          ENV["HOMEBREW_TESTS_COVERAGE"] = "1"
+          # Only a run of every test can reach the minimum in `.simplecov`.
+          partial_run = args.changed? || args.load_only? || args.only || args.shard
+          ENV["HOMEBREW_TESTS_COVERAGE"] = partial_run ? "partial" : "full"
           FileUtils.rm_f "test/coverage/.resultset.json"
         end
 
@@ -270,8 +233,7 @@ module Homebrew
         odebug "No files have been changed from the default branch." if changed_files.empty?
         return [] if changed_files.empty?
 
-        filestub_regex = %r{Library/Homebrew/([\w/-]+).rb}
-        changed_files.filter_map { |file| file[filestub_regex, 1] }
+        changed_files.filter_map { |file| file[%r{Library/Homebrew/([\w/-]+).rb}, 1] }
                      .flat_map do |filestub|
           shared_context_tests = case filestub
           when "test/support/helper/spec/shared_context/integration_test"
@@ -296,6 +258,58 @@ module Homebrew
       end
 
       private
+
+      sig { returns(String) }
+      def runtime_log_name
+        [
+          "parallel_runtime_rspec", ("generic" if args.generic?), ("online" if args.online?), "log"
+        ].compact.join(".")
+      end
+
+      sig { returns([T.nilable(String), T.nilable(String)]) }
+      def setup_profiler
+        test_prof = "#{HOMEBREW_LIBRARY_PATH}/tmp/test_prof"
+        if args.stackprof?
+          ENV["TEST_STACK_PROF"] = "1"
+          prof_input_filename = "#{test_prof}/stack-prof-report-wall-raw-total.dump"
+          prof_filename = "#{test_prof}/stack-prof-report-wall-raw-total.html"
+        elsif args.vernier?
+          ENV["TEST_VERNIER"] = "1"
+        elsif args.ruby_prof?
+          ENV["TEST_RUBY_PROF"] = "call_stack"
+          prof_filename = "#{test_prof}/ruby-prof-report-call_stack-wall-total.html"
+        end
+        [prof_input_filename, prof_filename]
+      end
+
+      sig { params(files: T.nilable(T::Array[String])).returns([T::Array[String], T::Boolean]) }
+      def spec_files(files)
+        parallel = !args.no_parallel?
+
+        only = args.only
+        files ||= if only
+          only.split(",").flat_map do |test|
+            test_name, line = test.split(":", 2)
+            tests = if line.present?
+              parallel = false
+              ["test/#{test_name}_spec.rb:#{line}"]
+            else
+              Dir.glob("test/{#{test_name},#{test_name}/**/*}_spec.rb")
+            end
+            raise UsageError, "Invalid `--only` argument: #{test}" if tests.blank?
+
+            tests
+          end
+        else
+          Dir.glob("test/**/*_spec.rb")
+        end
+
+        if only && files.blank?
+          raise UsageError, "The `--only` argument requires a valid file or folder name!"
+        end
+
+        [files, parallel]
+      end
 
       sig { params(seed: T.any(Integer, String)).returns(T::Array[String]) }
       def rspec_args(seed)

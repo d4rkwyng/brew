@@ -229,6 +229,21 @@ RSpec.describe Homebrew::Bundle::Remover do
       RUBY
     end
 
+    it "keeps the entry after an endless method whose entry is removed" do
+      brewfile.write(<<~RUBY)
+        def tools = brew("foo")
+        brew "bar"
+      RUBY
+      brewfile.rewind
+
+      remover.remove("foo", type: :none, global: false, file: brewfile.path)
+
+      expect(File.read(brewfile.path)).to eq(<<~RUBY)
+        def tools = nil
+        brew "bar"
+      RUBY
+    end
+
     it "only removes entries matching the specified type" do
       brewfile.write(<<~RUBY)
         # cask "foo"
@@ -243,6 +258,26 @@ RSpec.describe Homebrew::Bundle::Remover do
         # cask "foo"
         brew "foo"
       RUBY
+    end
+
+    it "refuses to leave invalid Ruby behind", :aggregate_failures do
+      brewfile.write(%Q(brew "foo"\n))
+      brewfile.rewind
+      allow(Prism).to receive(:parse_success?).and_return(false)
+
+      expect { remover.remove("foo", type: :none, global: false, file: brewfile.path) }
+        .to raise_error(RuntimeError, /\ARemoving these entries would leave invalid Ruby syntax in .+\.\z/)
+      expect(File.read(brewfile.path)).to eq(%Q(brew "foo"\n))
+    end
+
+    it "suggests `--formula` when only a formula alias could match", :aggregate_failures do
+      allow(Formulary).to receive(:factory).with("foo-alias").and_return(formula("foo", url: "foo-1.0"))
+      brewfile.write(%Q(brew "foo"\n))
+      brewfile.rewind
+
+      expect { remover.remove("foo-alias", type: :none, global: false, file: brewfile.path) }
+        .to output(/No matching entries found in Brewfile\. Try again with `--formula`/).to_stderr
+      expect(File.read(brewfile.path)).to eq(%Q(brew "foo"\n))
     end
   end
 end

@@ -13,11 +13,12 @@ SimpleCov.configure do
   # enables branch coverage as well as, the default, line coverage
   enable_coverage :branch
 
-  # enables coverage for `eval`ed code
-  enable_coverage :eval
-
   # ensure that we always default to line coverage
   primary_coverage :line
+
+  # Lower than the target in `.github/codecov.yml`, which applies to the
+  # coverage of every platform combined rather than to a single run.
+  minimum_coverage line: 96 if ENV["HOMEBREW_TESTS_COVERAGE"] == "full"
 
   # We manage the result cache ourselves and the default of 10 minutes can be
   # too low causing results from some integration tests to be dropped. This

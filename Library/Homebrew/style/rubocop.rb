@@ -35,29 +35,7 @@ module Homebrew
       args += ["--extra-details"] if verbose
 
       rubocop_command = [*HOMEBREW_RUBY_EXEC_ARGS, "--", RUBOCOP]
-      files.map!(&:expand_path)
-      base_dir = Dir.pwd
-      if files.blank? || files == [HOMEBREW_REPOSITORY]
-        files = [HOMEBREW_LIBRARY_PATH]
-        base_dir = HOMEBREW_LIBRARY_PATH
-      elsif files.any? { |f| f.to_s.start_with?("#{HOMEBREW_REPOSITORY}/docs") || (f.basename.to_s == "docs") }
-        args << "--config" << "#{HOMEBREW_REPOSITORY}/docs/docs_rubocop_style.yml"
-      elsif files.any? { |f| f.to_s.start_with? HOMEBREW_LIBRARY_PATH.to_s }
-        base_dir = HOMEBREW_LIBRARY_PATH
-      elsif (tap_paths = single_tap_paths(files))
-        # RuboCop roots its project index at the working directory for this
-        # config (see `tap_rubocop_style.yml`). A tap has to be indexed on its
-        # own: rooted at `Library`, the index spans every installed tap and the
-        # cross-file cops pair one tap's constants and methods with another's as
-        # reassignments and duplicates. Use installed paths so the shared
-        # config's `Taps/...` exclusions keep matching a symlinked tap.
-        args << "--config" << "#{HOMEBREW_LIBRARY}/tap_rubocop_style.yml"
-        base_dir, files = tap_paths
-        rubocop_command.push("--tap-root", base_dir) if base_dir.symlink?
-      else
-        args << "--config" << "#{HOMEBREW_LIBRARY}/.rubocop.yml"
-        base_dir = HOMEBREW_LIBRARY if files.any? { |f| f.to_s.start_with? HOMEBREW_LIBRARY.to_s }
-      end
+      base_dir, files = rubocop_target(files, args, rubocop_command)
 
       registry = RuboCop::Cop::Registry.global
       # Only the default configuration, `Library/Homebrew/.rubocop.yml`, loads this plugin.
@@ -75,19 +53,7 @@ module Homebrew
         end
       end
 
-      HOMEBREW_CACHE.mkpath
-      cache_dir = HOMEBREW_CACHE.realpath/"style"
-      cache_env = if (!cache_dir.exist? && cache_dir.parent.writable?) || cache_dir.writable?
-        args << "--parallel"
-
-        FileUtils.rm_rf cache_dir if reset_cache
-
-        { "XDG_CACHE_HOME" => cache_dir.to_s }
-      else
-        args << "--cache" << "false"
-
-        {}
-      end
+      cache_env = rubocop_cache_env(args, reset_cache:)
 
       args += files
 
@@ -114,6 +80,57 @@ module Homebrew
         end
       end
     end
+
+    sig { params(args: T::Array[String], reset_cache: T::Boolean).returns(T::Hash[String, String]) }
+    def self.rubocop_cache_env(args, reset_cache:)
+      HOMEBREW_CACHE.mkpath
+      cache_dir = HOMEBREW_CACHE.realpath/"style"
+      if (!cache_dir.exist? && cache_dir.parent.writable?) || cache_dir.writable?
+        args << "--parallel"
+
+        FileUtils.rm_rf cache_dir if reset_cache
+
+        { "XDG_CACHE_HOME" => cache_dir.to_s }
+      else
+        args << "--cache" << "false"
+
+        {}
+      end
+    end
+    private_class_method :rubocop_cache_env
+
+    sig {
+      params(files: T::Array[Pathname], args: T::Array[String],
+             rubocop_command: T::Array[T.any(String, Pathname)])
+        .returns([T.any(String, Pathname), T::Array[Pathname]])
+    }
+    def self.rubocop_target(files, args, rubocop_command)
+      files.map!(&:expand_path)
+      base_dir = Dir.pwd
+      if files.blank? || files == [HOMEBREW_REPOSITORY]
+        files = [HOMEBREW_LIBRARY_PATH]
+        base_dir = HOMEBREW_LIBRARY_PATH
+      elsif files.any? { |f| f.to_s.start_with?("#{HOMEBREW_REPOSITORY}/docs") || (f.basename.to_s == "docs") }
+        args << "--config" << "#{HOMEBREW_REPOSITORY}/docs/docs_rubocop_style.yml"
+      elsif files.any? { |f| f.to_s.start_with? HOMEBREW_LIBRARY_PATH.to_s }
+        base_dir = HOMEBREW_LIBRARY_PATH
+      elsif (tap_paths = single_tap_paths(files))
+        # RuboCop roots its project index at the working directory for this
+        # config (see `tap_rubocop_style.yml`). A tap has to be indexed on its
+        # own: rooted at `Library`, the index spans every installed tap and the
+        # cross-file cops pair one tap's constants and methods with another's as
+        # reassignments and duplicates. Use installed paths so the shared
+        # config's `Taps/...` exclusions keep matching a symlinked tap.
+        args << "--config" << "#{HOMEBREW_LIBRARY}/tap_rubocop_style.yml"
+        base_dir, files = tap_paths
+        rubocop_command.push("--tap-root", base_dir) if base_dir.symlink?
+      else
+        args << "--config" << "#{HOMEBREW_LIBRARY}/.rubocop.yml"
+        base_dir = HOMEBREW_LIBRARY if files.any? { |f| f.to_s.start_with? HOMEBREW_LIBRARY.to_s }
+      end
+      [base_dir, files]
+    end
+    private_class_method :rubocop_target
 
     sig { params(files: T::Array[Pathname]).returns(T.nilable([Pathname, T::Array[Pathname]])) }
     def self.single_tap_paths(files)

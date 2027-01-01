@@ -21,6 +21,10 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     EOS
   end
 
+  specify "#fatal_setup_build_environment_checks only has checks on macOS" do
+    expect(checks.fatal_setup_build_environment_checks.empty?).to be(!OS.mac?)
+  end
+
   describe "#examine_git_origin" do
     let(:git) { HOMEBREW_SHIMS_PATH/"shared/git" }
     let(:repository) { GitRepository.new(mktmpdir) }
@@ -498,6 +502,15 @@ RSpec.describe Homebrew::Diagnostic::Checks do
     allow(Cask::Caskroom).to receive(:casks).and_return([cask])
 
     expect(checks.check_cask_deprecated_disabled&.affects).to eq(["foo"])
+  end
+
+  specify "#check_for_unreadable_installed_formula names an unreadable installed formula" do
+    rack = HOMEBREW_CELLAR/"unreadable"
+    (rack/"1.0").mkpath
+    allow(Formulary).to receive(:from_rack).with(rack)
+                                           .and_raise(FormulaUnreadableError.new("unreadable", RuntimeError.new))
+
+    expect(checks.check_for_unreadable_installed_formula&.affects).to eq(["unreadable"])
   end
 
   describe "#check_for_unlinked_but_not_keg_only" do

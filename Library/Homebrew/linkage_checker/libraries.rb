@@ -20,27 +20,10 @@ class LinkageChecker
       keg_files_dylibs = store.fetch(:keg_files_dylibs)
     end
 
-    keg_files_dylibs_was_empty = false
     keg_files_dylibs ||= {}
-    if keg_files_dylibs.empty?
-      keg_files_dylibs_was_empty = true
-      @keg.find do |file|
-        next if file.symlink? || file.directory?
-
-        file = begin
-          BinaryPathname.wrap(file)
-        rescue NotImplementedError
-          next
-        end
-
-        next if !file.dylib? && !file.binary_executable? && !file.mach_o_bundle?
-        next unless file.arch_compatible?(Hardware::CPU.arch)
-
-        # weakly loaded dylibs may not actually exist on disk, so skip them
-        # when checking for broken linkage
-        keg_files_dylibs[file] =
-          file.dynamically_linked_libraries(except: :DYLIB_USE_WEAK_LINK)
-      end
+    keg_files_dylibs_was_empty = keg_files_dylibs.empty?
+    if keg_files_dylibs_was_empty
+      scan_linked_libraries(keg_files_dylibs)
     end
 
     checked_dylibs = Set.new
@@ -54,8 +37,11 @@ class LinkageChecker
         # least one rpath in order to resolve it.
         if !file_has_any_rpath_dylibs && (dylib.start_with? "@rpath/")
           file_has_any_rpath_dylibs = true
-          pathname = Pathname(file)
-          @files_missing_rpaths << file if pathname.rpaths.empty? && !broken_dylibs_allowed?(file.to_s)
+          # Cached files are strings, so wrap them to read their rpaths. They may also have been removed since.
+          binary = BinaryPathname.wrap(file)
+          if binary.exist? && binary.rpaths.empty? && !broken_dylibs_allowed?(file.to_s)
+            @files_missing_rpaths << file.to_s
+          end
         end
 
         next unless checked_dylibs.add?(dylib)
@@ -72,6 +58,27 @@ class LinkageChecker
     return unless keg_files_dylibs_was_empty
 
     store.update!(keg_files_dylibs:)
+  end
+
+  sig { params(keg_files_dylibs: T::Hash[T.any(MachOShim, ELFShim), T::Array[String]]).void }
+  def scan_linked_libraries(keg_files_dylibs)
+    @keg.find do |file|
+      next if file.symlink? || file.directory?
+
+      file = begin
+        BinaryPathname.wrap(file)
+      rescue NotImplementedError
+        next
+      end
+
+      next if !file.dylib? && !file.binary_executable? && !file.mach_o_bundle?
+      next unless file.arch_compatible?(Hardware::CPU.arch)
+
+      # weakly loaded dylibs may not actually exist on disk, so skip them
+      # when checking for broken linkage
+      keg_files_dylibs[file] =
+        file.dynamically_linked_libraries(except: :DYLIB_USE_WEAK_LINK)
+    end
   end
 
   sig { params(file: Pathname, dylib: String).void }

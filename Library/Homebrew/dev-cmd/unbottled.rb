@@ -90,29 +90,7 @@ module Homebrew
           formulae = all_formulae = Formula.all
           @sort = T.let(" (sorted by number of dependents)", T.nilable(String)) if args.dependents?
         else
-          formula_installs = {}
-
-          ohai "Getting analytics data..."
-          analytics = Homebrew::API::Analytics.fetch "install", 90
-
-          if analytics.blank?
-            raise UsageError,
-                  "default sort by analytics data requires " \
-                  "`$HOMEBREW_NO_GITHUB_API` and `$HOMEBREW_NO_ANALYTICS` to be unset."
-          end
-
-          formulae = analytics["items"].filter_map do |i|
-            f = i["formula"].split.first
-            next if f.include?("/")
-            next if formula_installs[f].present?
-
-            formula_installs[f] = i["count"]
-            begin
-              Formula[f]
-            rescue FormulaUnavailableError
-              nil
-            end
-          end
+          formulae, formula_installs = most_installed_formulae
           @sort = T.let(" (sorted by installs in the last 90 days; top 10,000 only)", T.nilable(String))
 
           all_formulae = Formula.all
@@ -137,7 +115,7 @@ module Homebrew
 
         if args.dependents?
           formula_dependents = {}
-          formulae = formulae.sort_by { |f| formula_dependents[f.name] = uses_hash[f.name]&.length || 0 }.reverse
+          formulae = formulae.sort_by { |f| formula_dependents[f.name] = uses_hash.fetch(f.name, []).length }.reverse
         elsif use_all_formulae
           output_total(formulae)
           return
@@ -154,6 +132,34 @@ module Homebrew
         return if hash.nil?
 
         output_unbottled(formulae, deps_hash, noun, hash)
+      end
+
+      sig { returns([T::Array[Formula], T::Hash[String, T.any(String, Integer)]]) }
+      def most_installed_formulae
+        formula_installs = {}
+
+        ohai "Getting analytics data..."
+        analytics = Homebrew::API::Analytics.fetch "install", 90
+
+        if analytics.blank?
+          raise UsageError,
+                "default sort by analytics data requires " \
+                "`$HOMEBREW_NO_GITHUB_API` and `$HOMEBREW_NO_ANALYTICS` to be unset."
+        end
+
+        formulae = analytics["items"].filter_map do |i|
+          f = i["formula"].split.first
+          next if f.include?("/")
+          next if formula_installs[f].present?
+
+          formula_installs[f] = i["count"]
+          begin
+            Formula[f]
+          rescue FormulaUnavailableError
+            nil
+          end
+        end
+        [formulae, formula_installs]
       end
 
       # Portable formulae are handled separately.
@@ -186,10 +192,6 @@ module Homebrew
 
         formulae.each do |f|
           name = f.name.downcase
-          if f.disabled?
-            puts "#{Tty.bold}#{Tty.green}#{name}#{Tty.reset}: formula disabled" if args.named.present?
-            next
-          end
           if (reason = unsupported_reason(f))
             puts "#{Tty.bold}#{Tty.red}#{name}#{Tty.reset}: #{reason}" if args.named.present?
             next

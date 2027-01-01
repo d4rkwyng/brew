@@ -118,17 +118,7 @@ module Homebrew
         elsif args.no_named?
           list_installation_directories(one_per_line:)
         else
-          kegs, casks = args.named.to_kegs_to_casks
-
-          if args.verbose? || !$stdout.tty?
-            find_args = %w[-not -type d -not -name .DS_Store -print]
-            system_command! "find", args: kegs.map(&:to_s) + find_args, print_stdout: true if kegs.present?
-            casks.each { |cask| raise Cask::CaskNotInstalledError, cask unless cask.installed? }
-            system_command! "find", args: casks.map(&:caskroom_path) + find_args, print_stdout: true if casks.present?
-          else
-            kegs.each { |keg| PrettyListing.new keg }
-            Cask::List.list_casks(*casks, one: one_per_line) if casks.present?
-          end
+          list_package_files(one_per_line:)
         end
       end
 
@@ -151,40 +141,58 @@ module Homebrew
           end
           entries
         else
-          args.named.filter_map do |name|
-            entry = T.let(nil, T.nilable(String))
-            package_name = T.let(nil, T.nilable(String))
-
-            unless args.cask?
-              rack = Formulary.to_rack(name)
-              if rack.exist?
-                package_name = rack.basename.to_s
-                entry ||= pinned_formula_entry(package_name)
-              end
-            end
-
-            unless args.formula?
-              token = ::Utils.name_from_full_name(name).to_s
-              caskroom_path = Cask::Caskroom.path/token
-              if caskroom_path.exist? || caskroom_path.symlink?
-                package_name ||= token
-                entry ||= pinned_cask_entry(token)
-              end
-            end
-
-            if package_name
-              opoo "#{package_name} not pinned" unless entry
-            else
-              Homebrew.failed = true
-            end
-            entry
-          end
+          args.named.filter_map { |name| named_pinned_entry(name) }
         end
 
         puts pinned.sort(&Cask::List::TAP_AND_NAME_COMPARISON)
       end
 
       private
+
+      sig { params(name: String).returns(T.nilable(String)) }
+      def named_pinned_entry(name)
+        entry = T.let(nil, T.nilable(String))
+        package_name = T.let(nil, T.nilable(String))
+
+        unless args.cask?
+          rack = Formulary.to_rack(name)
+          if rack.exist?
+            package_name = rack.basename.to_s
+            entry ||= pinned_formula_entry(package_name)
+          end
+        end
+
+        unless args.formula?
+          token = ::Utils.name_from_full_name(name).to_s
+          caskroom_path = Cask::Caskroom.path/token
+          if caskroom_path.exist? || caskroom_path.symlink?
+            package_name ||= token
+            entry ||= pinned_cask_entry(token)
+          end
+        end
+
+        if package_name
+          opoo "#{package_name} not pinned" unless entry
+        else
+          Homebrew.failed = true
+        end
+        entry
+      end
+
+      sig { params(one_per_line: T::Boolean).void }
+      def list_package_files(one_per_line:)
+        kegs, casks = args.named.to_kegs_to_casks
+
+        if args.verbose? || !$stdout.tty?
+          find_args = %w[-not -type d -not -name .DS_Store -print]
+          system_command! "find", args: kegs.map(&:to_s) + find_args, print_stdout: true if kegs.present?
+          casks.each { |cask| raise Cask::CaskNotInstalledError, cask unless cask.installed? }
+          system_command! "find", args: casks.map(&:caskroom_path) + find_args, print_stdout: true if casks.present?
+        else
+          kegs.each { |keg| PrettyListing.new keg }
+          Cask::List.list_casks(*casks, one: one_per_line) if casks.present?
+        end
+      end
 
       sig { params(one_per_line: T::Boolean).void }
       def list_installation_directories(one_per_line:)

@@ -11,6 +11,19 @@ RSpec.describe Sandbox, :needs_macos do
 
   def file = dir/"foo"
 
+  sig { params(repository: Pathname).void }
+  def configure_install_hook(repository)
+    target = write_test_file(repository/"bin/brew", "#!/bin/sh\n")
+    (dir/"bin/brew").make_relative_symlink target if repository != dir
+    stub_const("HOMEBREW_PREFIX", dir)
+    stub_const("HOMEBREW_REPOSITORY", repository)
+    stub_const("HOMEBREW_LIBRARY", repository/"Library")
+    stub_const("HOMEBREW_BREW_FILE", dir/"bin/brew")
+    sandbox.add_install_hook_rules(network_access_allowed: false)
+    sandbox.allow_write_path dir/"bin"
+    sandbox.protect_homebrew_state
+  end
+
   define_negated_matcher :not_matching, :matching
 
   before do
@@ -43,6 +56,19 @@ RSpec.describe Sandbox, :needs_macos do
           ["^/private/var/folders/[^/]+/[^/]+/[C,T]/", :regex],
           [HOMEBREW_TEMP.to_s, :subpath],
         )
+    end
+
+    it "applies the brew file rules after granting install hooks access to bin" do
+      configure_install_hook(dir/"Homebrew")
+
+      rules = seatbelt_profile.partition("(allow file-write-mode (subpath \"#{dir}/bin\"))").last
+      expect(rules).to include(
+        "(deny file-write-unlink (literal \"#{dir}/bin\"))",
+        "(deny file-write* (literal \"#{dir}/bin/brew\"))",
+        "(deny file-write* (literal \"#{dir}/Homebrew/bin/brew\"))",
+        "(deny file-write-mode (literal \"#{dir}/Homebrew/bin/brew\"))",
+        "(deny file-write-setugid (literal \"#{dir}/Homebrew/bin/brew\"))",
+      )
     end
 
     it "restricts macOS services even when network access is allowed" do
@@ -192,6 +218,52 @@ RSpec.describe Sandbox, :needs_macos do
     it "identifies the group that prevents relying on an outer sandbox" do
       allow(Process).to receive(:groups).and_return([Etc.getgrnam("admin")&.gid].compact)
       expect(described_class.privileged_group).to eq("admin")
+    end
+  end
+
+  describe "#record_log", :no_sandbox_run do
+    it "writes the denials logged while the sandbox ran to the given file" do
+      denial = "kernel[0]: Sandbox: deny(1) file-write-create /foo\n"
+      allow(Utils).to receive(:safe_fork)
+      allow(Utils).to receive(:popen_read).and_call_original
+      allow(Utils).to receive(:popen_read).with("syslog", any_args).and_return(denial)
+      sandbox.record_log(file)
+
+      sandbox.run("true", passthrough_stdin: false)
+
+      expect(file.read).to start_with(denial)
+    end
+  end
+
+  describe "#run without `sandbox-exec`", :no_sandbox_run do
+    before do
+      allow(described_class).to receive(:ruby_command) do |_file, _sandbox_exec, _flag, _profile, *command|
+        command
+      end
+    end
+
+    it "complains on failure", :fork_coverage do
+      ENV["HOMEBREW_VERBOSE"] = "1"
+
+      allow(Utils).to receive(:popen_read).and_call_original
+      allow(Utils).to receive(:popen_read).with("syslog", any_args).and_return("foo")
+
+      expect { sandbox.run "false" }
+        .to raise_error(ErrorDuringExecution).and output(/foo/).to_stdout
+    end
+  end
+
+  describe ".inherited_sandbox?", :no_sandbox_run do
+    it "trusts the inherited descriptor when writing to a writable `brew` is denied" do
+      brew_file = dir/"brew"
+      FileUtils.touch brew_file
+      stub_const("HOMEBREW_BREW_FILE", brew_file)
+      allow(IO).to receive(:new).with(Sandbox::INHERITANCE_FD, autoclose: false).and_return($stdin)
+      allow(File).to receive(:identical?).with($stdin, (HOMEBREW_LIBRARY_PATH/"sandbox.rb").to_s).and_return(true)
+      allow(File).to receive(:open).and_call_original
+      allow(File).to receive(:open).with(brew_file, File::WRONLY).and_raise(Errno::EROFS)
+
+      expect(described_class.inherited_sandbox?).to be(true)
     end
   end
 
@@ -520,6 +592,22 @@ RSpec.describe Sandbox, :needs_macos do
       end.not_to raise_error
     end
 
+    it "keeps bin/brew read-only while allowing install hooks to write other files in bin", :aggregate_failures do
+      configure_install_hook(dir)
+
+      expect { sandbox.run "touch", dir/"bin/other" }.not_to raise_error
+      expect { sandbox.run "/bin/sh", "-c", ': > "$1"', "--", dir/"bin/brew" }.to raise_error(ErrorDuringExecution)
+      expect { sandbox.run "chmod", "700", dir/"bin/brew" }.to raise_error(ErrorDuringExecution)
+      expect { sandbox.run "mv", dir/"bin", dir/"old-bin" }.to raise_error(ErrorDuringExecution)
+    end
+
+    it "keeps the bin/brew symlink and its target read-only for install hooks", :aggregate_failures do
+      configure_install_hook(dir/"Homebrew")
+
+      expect { sandbox.run "/bin/sh", "-c", ': > "$1"', "--", dir/"bin/brew" }.to raise_error(ErrorDuringExecution)
+      expect { sandbox.run "rm", "-f", dir/"bin/brew" }.to raise_error(ErrorDuringExecution)
+    end
+
     it "allows extended attribute changes in offline install hooks" do
       file.write("test")
       sandbox.add_install_hook_rules(network_access_allowed: false)
@@ -660,22 +748,12 @@ RSpec.describe Sandbox, :needs_macos do
       end
     end
 
-    it "fails when writing to file not specified with ##allow_write", :aggregate_failures do
+    it "fails when writing to file not specified with ##allow_write", :aggregate_failures, :fork_coverage do
       expect do
         sandbox.run "touch", file
       end.to raise_error(ErrorDuringExecution)
 
       expect(file).not_to exist
-    end
-
-    it "complains on failure" do
-      ENV["HOMEBREW_VERBOSE"] = "1"
-
-      allow(Utils).to receive(:popen_read).and_call_original
-      allow(Utils).to receive(:popen_read).with("syslog", any_args).and_return("foo")
-
-      expect { sandbox.run "false" }
-        .to raise_error(ErrorDuringExecution).and output(/foo/).to_stdout
     end
 
     it "does not raise getcwd EPERM when the parent CWD is sandbox-denied" do
@@ -738,19 +816,23 @@ RSpec.describe Sandbox, :needs_macos do
       allow(Dir).to receive(:home).with(ENV.fetch("USER")).and_return(home)
     end
 
-    it "allows writing to directories used by Xcode", :aggregate_failures do
-      developer = (home/"Library/Developer").mkpath
-      swiftpm = (home/"Library/Caches/org.swift.swiftpm").mkpath
-
+    it "only adds rules for the directories used by Xcode", :no_sandbox_run do
       sandbox.allow_write_xcode
 
       allow_rules = sandbox.profile.rules.select { |rule| rule.operation == "file-write*" }
       allow_paths = allow_rules.map { |rule| rule.filter&.path }
       expect(allow_paths).to eq [
-        developer.to_s,
-        swiftpm.to_s,
+        "#{home}/Library/Developer",
+        "#{home}/Library/Caches/org.swift.swiftpm",
         "^/private/var/folders/[^/]+/[^/]+/T/xcrun_db(-[^/]+)?$",
       ]
+    end
+
+    it "allows writing to directories used by Xcode", :aggregate_failures do
+      developer = (home/"Library/Developer").mkpath
+      swiftpm = (home/"Library/Caches/org.swift.swiftpm").mkpath
+
+      sandbox.allow_write_xcode
 
       # Skipping xcrun_db regex as we cannot mock the path
       expect { sandbox.run "touch", developer/"foo" }.not_to raise_error
